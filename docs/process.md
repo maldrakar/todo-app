@@ -1,6 +1,6 @@
 # Project Process
 
-Status: Approved v1, 2026-09-07. Owner: Artur. Author: Claude.
+Status: v2, 2026-12-07 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
 This document is the living description of how the project is run. It is
 the deliverable of milestone `M0 Process` and is revised whenever the
 process changes.
@@ -14,16 +14,60 @@ live in specs and ADRs (see sections 7 and 8).
 
 ## 2. Roles
 
-- **Owner (Artur):** sets product direction, reviews specs and pull
-  requests, has the final say on every merge.
-- **Engineer (Claude):** proposes designs, grooms the backlog, implements
-  tasks, opens pull requests, keeps the changelog and documentation
-  current.
+- **Owner (Artur):** sets product direction and takes the decisions
+  that are critical for the architecture: the owner's gates below.
+- **Engineer (Claude):** leads the project: designs, plans, files and
+  orders the backlog, implements, has every diff reviewed by a second
+  agent, merges, and keeps the changelog and documentation current.
 
-The engineer never merges into `main` without an explicit go-ahead from
-the owner. New issues are created only after agreement in chat, with one
-exception: a bug discovered mid-task is filed immediately with the `bug`
-label and mentioned in the conversation.
+**The owner's gates.** These wait for the owner, and nothing else does:
+
+- A spec for architectural work: its review in an Artifact and the
+  explicit "approved" in chat (section 7).
+- An ADR: only the owner's OK merges an `arch` pull request, which moves
+  the ADR to Accepted (section 8). The same holds for any change to the
+  module architecture of ADR-0006 and ADR-0007 or to an approved spec.
+- A product decision that neither the design canvas nor an approved
+  spec answers.
+- Closing a milestone and its release: the engineer prepares everything,
+  and the owner says go (section 9).
+- The principles of `docs/style.md`: a new rule or a changed one. An
+  example or a clarification under an existing rule is the engineer's
+  (section 6).
+- The process itself: this document and the process digest in
+  `CLAUDE.md`.
+
+**Everything else is the engineer's,** with no OK needed: the design of
+a bounded task, written into the issue or the pull request; a spike
+whose answer changes no architecture; implementation plans; filing
+issues and ordering the backlog; review, by a second agent over the
+finished diff; and the merge, once that review has passed and CI is
+green (section 6). A pull request that carries an owner's gate is never
+merged without the owner's explicit OK in chat, unless the owner merges
+it in GitHub. A bug discovered mid-task is filed at once with the `bug`
+label.
+
+**Standing permission.** On 2026-12-07 the owner asked that the
+engineer mostly lead the project on its own and that he take part in
+the decisions critical for the architecture. In the same conversation
+he allowed the engineer to merge any pull request whose review has
+passed and whose CI is green, no kind excluded beyond the gates above;
+to file issues and reorder the backlog without agreement in chat; and
+to delegate mechanical pieces, such as documents and renames, to a
+cheaper model, while code and every review stay on the default one. He
+removed his review of a plan's task table and interfaces. `CLAUDE.md`
+quotes his words. The permission holds until the owner changes it.
+
+**What the owner sees.** Three things show the owner what was decided
+without him and what waits for him:
+
+- The `needs-owner` label is the owner's one queue. The engineer sets it
+  on an issue or a pull request that waits for an owner's gate and
+  removes it when the owner has answered.
+- Every pull request has a section "Decisions made without the owner":
+  each judgment call with its reason and the alternative, or "None".
+- After every working session the engineer reports in chat what merged,
+  what was decided without the owner, and what waits for him.
 
 `CLAUDE.md` is a digest of this document, and it is the only one of the
 two that the engineer has in context by default. The digest therefore
@@ -36,11 +80,14 @@ there.
 
 ## 3. Repository
 
-- Private repository `maldrakar/todo-app`, default branch `main`.
-- `main` is never pushed to directly. The only exception is the
-  bootstrap commit that creates the initial structure. GitHub branch
-  protection is not available for private repositories on the free plan,
-  so this is a process rule, not an enforced one.
+- Public repository `maldrakar/todo-app` since 2026-10-24, default
+  branch `main`.
+- `main` is never pushed to directly; the bootstrap commit that created
+  the initial structure was the only exception. Since 2026-12-07 a
+  repository ruleset named `main` enforces it: changes reach `main` only
+  through a pull request, both CI jobs ("Build, test, wasm32 and the
+  size budget" and "iOS and watchOS, the app and Xcode's toolchain") are
+  required, and force pushes and deletion are blocked.
 - All artifacts in the repository and on GitHub (code, comments, commits,
   issues, docs) are written in English. Conversation happens in Russian.
 - Remote operations go through the GitHub CLI (`gh`).
@@ -80,6 +127,7 @@ appears.
 | ---- | ------ |
 | Type | `feature`, `bug`, `arch`, `infra`, `docs`, `spike`, `epic` |
 | Area | `core`, `ui-apple`, `ui-web` |
+| Queue | `needs-owner`: the item waits for an owner's gate (section 2) |
 
 **Epics.** A large theme is an issue labeled `epic`. It links to the
 spec and the plan, and its child tasks are attached as GitHub sub-issues,
@@ -123,14 +171,14 @@ progress and Linked pull requests.
 | ------ | ------- |
 | `Todo` | Not started |
 | `In progress` | The engineer is working on it |
-| `In review` | The owner's move: a spec, a plan, a pull request or a spike's answer waits for the owner |
+| `In review` | A pull request is open or an answer is awaited; the owner's move is marked by the `needs-owner` label, not by the status |
 | `Done` | Closed |
 
 The project has two views. `Backlog` is a table of every open issue
-grouped by milestone, and its row order is the priority: the owner
-reprioritizes by dragging rows, and the engineer reorders them when
-grooming and says so in chat. `Board` lays the current milestone's
-issues out by status.
+grouped by milestone, and its row order is the priority: the engineer
+reorders the rows when grooming, and the owner may reprioritize by
+dragging them. `Board` lays the current milestone's issues out by
+status.
 
 The project's workflows add every new issue of the repository and every
 sub-issue of an item, set `Todo` on an added or reopened item,
@@ -139,8 +187,8 @@ the issue closes; moving an item to `Done` closes its issue. The
 engineer moves the rest by hand:
 
 - `In progress` when work on the issue starts.
-- `In review` when a spec, a plan or a spike's answer is handed to the
-  owner.
+- `In review` when an answer is awaited and no pull request is linked,
+  such as a spec handed to the owner for review.
 - Out of `In review` when the owner answers and the issue stays open:
   back to `In progress` on a request for changes, and on an approval
   that leaves work to do, such as an approved spec whose issue becomes
@@ -156,15 +204,17 @@ said out loud in chat so the owner can override it.
 
 | Size | When | Produces |
 | ---- | ---- | -------- |
-| Spike | A feasibility question: "can we", "is it possible" | An answer written into the issue. Any code is throwaway. |
-| Bounded | A small change to a flow that already exists in the repo | A short design in chat, the owner's OK, then code |
-| Architectural | A new subsystem, a feature module, a change to interfaces others depend on | A spec (section 7), the owner's review of it, an implementation plan whose task table and interfaces the owner reviews; the issue becomes an epic and the plan's tasks become its sub-issues |
+| Spike | A feasibility question: "can we", "is it possible" | An answer written into the issue. Any code is throwaway. An answer that changes the architecture goes to the owner as a spec or an ADR. |
+| Bounded | A small change to a flow that already exists in the repo | A short design written into the issue or the pull request, then code; no owner's OK |
+| Architectural | A new subsystem, a feature module, a change to interfaces others depend on | A spec (section 7) and the owner's review of it, then the engineer's implementation plan; the issue becomes an epic and the plan's tasks become its sub-issues |
 
 When in doubt, the heavier size is chosen. If hidden complexity shows up
-mid-task, the task is upgraded, never downgraded.
+mid-task, the task is upgraded, never downgraded. A task that turns out
+mid-way to need an owner's gate is upgraded, labeled `needs-owner`, and
+stops for the owner.
 
-An architectural issue is not replaced by a new one. After the plan is
-approved, the same issue gets the `epic` label, the plan's tasks are
+An architectural issue is not replaced by a new one. Once the plan is
+written, the same issue gets the `epic` label, the plan's tasks are
 created as its sub-issues, and the spec and plan PRs reference it.
 
 ## 6. Task lifecycle
@@ -173,13 +223,16 @@ created as its sub-issues, and the spec and plan PRs reference it.
 flowchart LR
   I[Top Todo row<br/>in current milestone] --> C{Size?}
   C -->|spike| S[Investigate,<br/>answer in issue]
-  C -->|bounded| D[Short design in chat,<br/>owner OK]
-  C -->|architectural| B[Brainstorm, spec, review,<br/>plan, child issues]
-  D --> W[Branch, TDD,<br/>self-review]
-  B --> W
-  W --> P[PR with Closes #N]
-  P --> R[Owner reviews]
-  R -->|merge button, or OK in chat| M[Squash into main,<br/>issue closes]
+  C -->|bounded| D[Short design<br/>in issue or PR]
+  C -->|architectural| B[Brainstorm, spec,<br/>owner's review]
+  B --> L[Plan,<br/>child issues]
+  D --> W[Branch, TDD, self-review,<br/>second agent's review]
+  L --> W
+  W --> P[PR with Closes #N,<br/>CI green]
+  P --> G{Owner's gate?}
+  G -->|no: the engineer merges| M[Squash into main,<br/>issue closes]
+  G -->|yes: needs-owner| O[Owner decides]
+  O -->|OK in chat, or merge button| M
 ```
 
 1. **Pick.** The engineer takes the top `Todo` row of the current
@@ -187,27 +240,30 @@ flowchart LR
    and moves it to `In progress` (section 4).
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
-3. **Verify.** Before opening a PR: build, tests, a self-review of the
-   diff against the spec, the plan and `docs/style.md`, and a review
-   pass by a second agent over the finished diff, pointed at the same
-   three documents and asked to justify every finding with a line and a
-   failure scenario. A finding is confirmed by a failing test before the
-   code changes. A change to the list screen also runs its walks,
-   `scripts/ui-walks.sh` (`README.md`, "Walking the list screen"), and
-   the PR says which ran and how they ended.
+3. **Verify.** Before opening a PR: build and tests in one command,
+   `scripts/check.sh` (section 10), a self-review of the diff against the
+   spec, the plan and `docs/style.md`, and a review pass by a second
+   agent over the finished diff, pointed at the same three documents and
+   asked to justify every finding with a line and a failure scenario. A
+   finding is confirmed by a failing test before the code changes. A
+   change to the list screen also runs its walks, `scripts/ui-walks.sh`
+   (`README.md`, "Walking the list screen"), and the PR says which ran
+   and how they ended.
 4. **Pull request.** Follows the PR template: what changed, how it was
-   verified, `Closes #N`. The title uses Conventional Commits with a
-   scope, for example `feat(core): add task repository`. Scopes: `core`,
-   `apple`, `web`, `docs`, `infra`, `ci`. Linking the PR moves its issue
-   to `In review`.
-5. **Review and merge.** The owner reviews. When a review asks for
-   changes, the engineer moves the issue back to `In progress`, and to
-   `In review` again once they are pushed.
-   Merging happens either by the owner in GitHub or by the engineer via
-   `gh pr merge` after an explicit OK in chat. Squash merge, one commit
-   per issue, the branch is deleted and the issue closes automatically.
-   The squash commit message is the PR title, so `main` history reads as
-   a list of Conventional Commits.
+   verified, the decisions made without the owner, `Closes #N`. The
+   title uses Conventional Commits with a scope, for example
+   `feat(core): add task repository`. Scopes: `core`, `apple`, `web`,
+   `docs`, `infra`, `ci`. Linking the PR moves its issue to `In review`.
+   A PR that carries an owner's gate is labeled `needs-owner`.
+5. **Merge.** The engineer merges with `gh pr merge --squash` once the
+   second agent's review of the finished diff has passed and CI is
+   green. A PR labeled `needs-owner` waits for the owner's explicit OK in
+   chat, or the owner merges it in GitHub; when the owner asks for
+   changes, the issue goes back to `In progress`, and to `In review`
+   again once they are pushed. Squash merge, one commit per issue, the
+   branch is deleted and the issue closes automatically. The squash
+   commit message is the PR title, so `main` history reads as a list of
+   Conventional Commits.
 
 **Working from a plan.** A task that comes from a plan (section 7)
 starts by reading its section against the code its dependencies
@@ -218,24 +274,32 @@ rewritten to match: after the merge the code, the tests, the ADRs and
 the changelog are the record. What is updated, in the same PR, is the
 section of every later task that depends on the changed interface.
 
-**Open questions.** A question the engineer cannot settle alone is asked
-in chat before the PR is opened, or goes into a thread on the PR, where
-the reactions below track it. The PR body is not the place: text there
-carries no reaction, so a question written into it has no way to show
-that it is still open, and the ones written there so far went
-unanswered.
+**Open questions.** A question that is an owner's gate is asked in chat,
+or goes into a thread on an item labeled `needs-owner`, where the
+reactions below track it. Any other question the engineer settles, and
+records the decision in the PR's section "Decisions made without the
+owner". The PR body is not the place for a question: text there carries
+no reaction, so a question written into it has no way to show that it
+is still open, and the ones written there so far went unanswered.
 
 **Code rules.** `docs/style.md` holds the rules the owner's reviews have
 established: tightest visibility, no member without a caller, no policy
 of the client in a lower layer, immutable values, one shape everywhere
 it fits, no trap on data from outside. It is written for the engineer
 and for every agent that implements or reviews a diff, and both get it
-before they start. The owner edits it directly; a rule that a review
-establishes twice is added to it in the PR that got the review.
+before they start. The owner edits it directly. A new rule, or a change
+to one, is the owner's (section 2): the engineer proposes it in a pull
+request labeled `needs-owner`, for example when reviews find the same
+fault twice. An example or a clarification under an existing rule is
+the engineer's.
 
-**Reactions on review comments.** The reaction on a comment is left by
-its recipient, not by its author, and a comment without one has not been
-triaged yet.
+**Reactions on review comments.** They cover the threads the owner
+opens, on any pull request or issue, and the comments on items labeled
+`needs-owner`. On other pull requests the engineer does not park
+questions for the owner: it decides, and records the decision in the
+PR's section "Decisions made without the owner". The reaction on a
+comment is left by its recipient, not by its author, and a comment
+without one has not been triaged yet.
 
 | Reaction | From the owner, on the engineer's comment | From the engineer, on the owner's comment |
 | -------- | ----------------------------------------- | ----------------------------------------- |
@@ -320,23 +384,22 @@ held from the day they were approved. So a plan holds:
   measured query. Code that has not been executed is a draft, and a
   draft belongs in the task's branch, not in the plan.
 
-The owner reviews the task table, which becomes the child issues of the
-epic, and the interface of each task, because names, visibility and
-members without a caller are exactly what a code review would otherwise
-catch one task too late. Once a task ships, its section is history: a
-departure is stated in the PR and fixed forward into the sections that
-depend on it (section 6), never back into the shipped one.
-
-The spec template held through its first use in M1 without change. The
-plan template is untested until the first plan of M2 and is expected to
-change after it.
+The plan is the engineer's (section 2), and its PR merges like any
+other (section 6). The second agent's review of it covers the task
+table, which becomes the child issues of the epic, and the interface of
+each task, because names, visibility and members without a caller are
+exactly what a code review would otherwise catch one task too late.
+Once a task ships, its section is history: a departure is stated in the
+PR and fixed forward into the sections that depend on it (section 6),
+never back into the shipped one.
 
 ## 8. Architecture decision records
 
 A decision that constrains future work is recorded as an ADR in
 `docs/adr/NNNN-title.md` with Context, Decision and Consequences. An ADR
-is proposed through a PR labeled `arch`; merging the PR moves it from
-Proposed to Accepted. Superseded ADRs are kept and marked as such.
+is proposed through a PR labeled `arch` and `needs-owner`; merging the
+PR moves it from Proposed to Accepted, and only the owner's OK merges
+it (section 2). Superseded ADRs are kept and marked as such.
 
 ADRs appear at two moments:
 
@@ -369,6 +432,9 @@ A milestone is closed when all of the following hold:
   the repository with the process in place; for M1, the core test suite
   and a command-line demo of the core.
 
+Closing is an owner's gate: the engineer prepares all of it, and the tag
+and the release wait for the owner's go.
+
 Versions are `v0.N.0` with `N` equal to the milestone number until the
 first public release.
 
@@ -388,14 +454,21 @@ what shows that, from Xcode 27 on, the pinned toolchain and Xcode's are
 one version (ADR-0008). Its last step builds the iPhone and iPad app
 from the Xcode project for the simulator, unsigned, together with the
 list screen's walks, which CI builds and never runs: they are run by
-hand (section 6).
+hand (section 6). Both jobs are required checks of the `main` ruleset
+(section 3).
+
+The local check is one command, `scripts/check.sh`: it builds and tests
+the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
+project's build and the walks to CI and to `scripts/ui-walks.sh`. The
+orchestrator's test gate runs the same script, named in
+`.claude/test-command`.
 
 Constraint: the macOS job runs on pull requests only while the
 repository is public. The repository was made public on 2026-10-24, when
 the private plan's minutes ran out, and GitHub-hosted runners, the
-macOS one included, cost nothing on a public repository. A private
-repository on the free plan has 2000 Actions minutes per month, and
-macOS runners consume them at a 10x multiplier, which leaves roughly
+macOS one included, cost nothing on a public repository. On the free
+plan a repository that is private has 2000 Actions minutes per month,
+and macOS runners consume them at a 10x multiplier, which leaves roughly
 200 macOS minutes. If the repository goes private again, the macOS job
 goes back to `main` and on demand, and a change that needs it before a
 merge starts it from the Actions tab.
@@ -413,12 +486,13 @@ merge starts it from the Actions tab.
 
 ## 12. Known gaps
 
-- `main` is protected by convention only (section 3).
-- The plan template and the owner's review of task interfaces are
-  untested until the first plan of M2; section 7 is expected to change
-  after it.
+- The way of working in section 2, where the engineer leads and the
+  owner keeps the gates, is on trial over the bounded part of M4's
+  backlog, starting with PR #212, and is revisited with the owner after
+  it.
 - `docs/style.md` was written from the reviews of M1's first seven tasks
-  and is not complete; it grows with each review.
+  and is not complete; it grows with the rules the owner adds or accepts
+  (section 6).
 - Part of the project's setup lives only in GitHub's web interface. The
   API sets a field's options, an item's position and a view's name,
   layout, filter and visible fields, but not a view's grouping or

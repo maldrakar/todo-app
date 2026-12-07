@@ -11,68 +11,76 @@ Everything in the repository and on GitHub is in English. Conversation with the 
 
 ## Roles
 
-- Owner: Artur, GitHub `maldrakar`. Reviews specs and PRs and has the final say on every merge.
-- Engineer: Claude. Proposes designs, grooms the backlog, implements, opens PRs, keeps `CHANGELOG.md` and docs current.
+- Owner: Artur, GitHub `maldrakar`. Decides what is critical for the architecture.
+- Engineer: Claude. Leads the project, keeps `CHANGELOG.md` and docs current.
+
+Owner's gates, all that waits for him: a spec for architectural work; an ADR, or a change to ADR-0006/0007's module architecture or to an approved spec; a product decision neither the design canvas nor an approved spec answers; closing a milestone and its release (I prepare, he says go); a new or changed `docs/style.md` principle; the process. Everything else is mine, no OK needed: bounded designs, spikes that change no architecture, plans, issues, backlog order, review, merge.
+
+Standing permission, 2026-12-07, until the owner changes it (`docs/process.md` §2):
+
+- "Хочу перестроить работы так, чтобы в основном ты вел его самостоятельно, а я принимал участие в критичных с точки зрения архитектуры решений." ("I want to rearrange the work so that you mostly lead it on your own, and I take part in the decisions critical for the architecture.")
+- Merge any PR once its review has passed and CI is green, or are some kinds excluded? "да" (yes; none beyond the gates).
+- File issues and reorder the backlog without agreement in chat? "да" (yes).
+- Does his review of a plan's task interfaces stay? "убрать" (remove it).
+- Mechanical pieces (documents, renames) to a cheaper model, code and every review on the default one? "да" (yes).
+
+What the owner sees: `needs-owner`, his one queue (set on an issue or PR waiting for a gate, removed once he answers); each PR's "Decisions made without the owner"; my chat report after every session: what merged, what I decided without him, what waits for him.
 
 ## Rules that are never broken
 
-- Never push to `main`. Every change goes through a PR.
-- Never merge without an explicit OK from the owner in chat, unless the owner merges in GitHub.
-- Create issues only after agreement in chat. Exception: a bug found mid-task is filed at once with `bug` and mentioned in chat.
+- Never push to `main` (a ruleset enforces it). Every change goes through a PR.
+- I merge with `gh pr merge --squash` once the second agent's review has passed and CI is green. A PR carrying an owner's gate needs his explicit OK in chat, or he merges it in GitHub.
 - Remote operations go through `gh`.
 
 ## Backlog
 
 - GitHub Issues. Milestones are increments: `M0 Process`, `M1 Core architecture`, `M2 Feature-module architecture`, `M3 Navigation`, `M4 Product functionality`.
 - Issue body has four sections: Context, Goal, Acceptance criteria, Out of scope. Priority inside a milestone is the order of rows in the project's `Backlog` view, not a label.
-- Project: private `Todo app` (`users/maldrakar/projects/2`), issues only, every open issue, built-in fields only. Views: `Backlog` (open issues grouped by milestone, row order is priority; I reorder when grooming and say so in chat) and `Board` (current milestone by status). Status `Todo`, `In progress`, `In review` (the owner's move), `Done`. Workflows add new issues and sub-issues, set `Todo` on add or reopen, `In review` on a linked PR, `Done` on close. I move the rest: `In progress` when work starts; `In review` when a spec, a plan or a spike's answer goes to the owner; back to `In progress` when the owner asks for changes or approves with work left (an approved spec's epic); `In review` again when the changes are pushed. View grouping and workflows exist only in the web UI (`docs/process.md` §12).
-- Labels: type `feature` `bug` `arch` `infra` `docs` `spike` `epic`; area `core` `ui-apple` `ui-web`.
-- Epic: an issue labeled `epic` that links the spec and plan. Children are attached as sub-issues through `gh api graphql`; a task list in the epic body is the fallback.
+- Project: private `Todo app` (`users/maldrakar/projects/2`), every open issue, built-in fields. Views `Backlog` (by milestone, row order is priority), `Board` (current milestone by status). Status `Todo`, `In progress`, `In review` (a PR is open or an answer awaited), `Done`; workflows set `Todo` on add, `In review` on a linked PR, `Done` on close; I set `In progress` at the start and on changes asked, `In review` when an answer is awaited with no PR. Web-only settings: `docs/process.md` §12.
+- Labels: type `feature` `bug` `arch` `infra` `docs` `spike` `epic`; area `core` `ui-apple` `ui-web`; queue `needs-owner`.
+- Epic: an `epic` issue linking the spec and plan; children are sub-issues attached through `gh api graphql`, a task list in its body the fallback.
 
 ## Sizes of work
 
-Say the classification out loud before starting; when in doubt go heavier, never downgrade mid-task.
+Say the classification out loud before starting; when in doubt go heavier, never downgrade mid-task. A task that turns out to need an owner's gate is upgraded, labeled `needs-owner` and stops for him.
 
 - Spike: a feasibility question. The answer goes into the issue; any code is throwaway.
-- Bounded: a small change to an existing flow. Short design in chat, owner OK, then code.
-- Architectural: new subsystem or module. Brainstorm, spec in `docs/specs/`, Artifact review, plan in `docs/plans/` with its task table and interfaces reviewed by the owner. The same issue becomes the epic and the plan's tasks become its sub-issues.
+- Bounded: a small change to an existing flow. Short design in the issue or the PR, then code.
+- Architectural: new subsystem or module. Brainstorm, spec in `docs/specs/`, the owner's Artifact review, then my plan in `docs/plans/`. The issue becomes the epic, the plan's tasks its sub-issues.
 
 ## Task lifecycle
 
 1. Take the top `Todo` row of the current milestone in the project's `Backlog` view, classify it, move it to `In progress`.
 2. Branch `<type>/<issue>-<slug>`, for example `feature/12-task-repository`. Test-first.
-3. Before the PR: build, tests, self-review of the diff against the spec, the plan and `docs/style.md`, then a review pass by a second agent over the finished diff. Every finding is confirmed by a failing test before the code changes. A change to the list screen also runs `scripts/ui-walks.sh`, and the PR says which walks ran and how they ended.
+3. Before the PR: `scripts/check.sh` (build and tests), self-review against the spec, the plan and `docs/style.md`, then a second agent's review of the finished diff. Every finding is confirmed by a failing test before the code changes. A list-screen change also runs `scripts/ui-walks.sh`; the PR says which walks ran and how they ended.
 4. PR title in Conventional Commits with a scope from `core` `apple` `web` `docs` `infra` `ci`, for example `feat(core): add task repository`. Body follows the PR template and ends with `Closes #N`.
 5. Squash merge, one commit per issue, branch deleted. The squash message is the PR title.
 
-Working from a plan: read the task's section against what its dependencies actually shipped. A departure is made in the task's PR and stated in its body; the shipped section is not rewritten, the sections of later tasks that depend on it are.
+Working from a plan: read the task's section against what its dependencies shipped. A departure is made in the task's PR and stated in its body; the shipped section stays, later sections that depend on it are updated.
 
-Open questions go to chat before the PR or into a thread on it, never into the PR body: body text has no reaction and goes unanswered.
+Open questions: an owner's gate goes to chat or a thread on a `needs-owner` item, never the PR body (no reaction, goes unanswered); I settle the rest and record them in the PR.
 
-Review reactions (the reaction on a comment is left by its recipient and is the verdict):
-
-- Owner on my comment: 👍 accepted, do it; 👀 discussing, do not implement; 👎 rejected, drop it.
-- Me on the owner's comment: 👍 understood, implementing; 👀 counter-argument or question, into the thread and wait; 👎 the owner withdrew it after that discussion, never a refusal of my own.
-- Every comment gets a reaction, 👀 resolves into 👍 or 👎, only 👍 threads are implemented, a thread is resolved after the change is pushed. Pull requests and issues only; Artifact spec review has no reactions.
+Reactions cover the owner's threads and comments on `needs-owner` items; the recipient reacts. His on mine: 👍 do it, 👀 discussing, wait, 👎 dropped. Mine on his: 👍 implementing, 👀 counter-argument in the thread, wait, 👎 he withdrew it, never my refusal. 👀 resolves into 👍 or 👎, only 👍 is implemented, resolved once pushed. Not in Artifact review.
 
 Definition of Done: acceptance criteria met, tests green, CI green, diff holds to `docs/style.md`, spec or ADR updated if architecture changed, no `TODO` without a linked issue.
 
 ## Code rules
 
-`docs/style.md` holds the rules the owner's reviews established: tightest visibility, no member without a caller, no client policy in a lower layer, immutable values, one shape everywhere it fits, no trap on data from outside. Give it to every implementing and reviewing agent. A rule a review sets twice is added there in the same PR; the owner edits it directly.
+`docs/style.md` holds the rules the owner's reviews established: tightest visibility, no member without a caller, no client policy in a lower layer, immutable values, one shape everywhere it fits, no trap on data from outside. Give it to every implementing and reviewing agent. I propose a new or changed rule in a `needs-owner` PR, and may add examples and clarifications; the owner edits it directly.
 
 ## Specs and ADRs
 
 - Spec (`docs/specs/`, copy `TEMPLATE.md`) is written for the owner. Every type defined outside the document gets a one-line reminder at first mention and an entry in the glossary.
-- Review: publish the spec as an Artifact rendered from the markdown; the owner comments in threads; update the markdown, republish with a Revision notes block on top, reply and resolve. Approval is an explicit "approved" in chat; then the spec merges through a `docs` PR. Markdown is the source of truth, HTML is never committed.
-- Plan (`docs/plans/`, copy `TEMPLATE.md`) is written for the engineer: global constraints and a file map, then per task 50 to 100 lines with goal, files, interface as signatures, rules in prose, a test list and verified facts. Code only where it already ran. The owner reviews the task table and each task's interface.
-- ADR (`docs/adr/`, copy `0000-adr-template.md`): written after a spec is approved for decisions that constrain future work, and mid-implementation for unplanned decisions that are expensive to reverse. Proposed through an `arch` PR.
+- Review: an Artifact rendered from the markdown; the owner comments in threads; I update the markdown, republish with Revision notes on top, reply and resolve. Approval is an explicit "approved" in chat, then a `docs` PR. Markdown is the source of truth, HTML is never committed.
+- Plan (`docs/plans/`, copy `TEMPLATE.md`) is for the engineer: global constraints, a file map, per task 50 to 100 lines (goal, files, interface as signatures, rules in prose, tests, verified facts). Code only where it already ran.
+- ADR (`docs/adr/`, copy `0000-adr-template.md`): after a spec is approved for decisions that constrain future work, and mid-implementation for unplanned decisions expensive to reverse. Proposed through an `arch` PR with `needs-owner`; only the owner's OK merges it.
 
 ## Closing a milestone
 
-All issues closed, CI green, `CHANGELOG.md` moves Unreleased into `[0.N.0]`, tag `v0.N.0`, `gh release create`, the project's `Board` filtered to the next milestone, something runnable on at least one platform.
+All issues closed, CI green, `CHANGELOG.md` moves Unreleased into `[0.N.0]`, tag `v0.N.0`, `gh release create`, the project's `Board` filtered to the next milestone, something runnable on at least one platform. Tag and release wait for the owner's go.
 
 ## Toolchain notes
 
 - Toolchain: Swift 6.4.0 from swift.org, pinned in `.swift-version` and installed through swiftly; Xcode 27.1 supplies the Apple SDKs, and its own toolchain is the same Swift 6.4.0. The core is full Swift restricted to the standard library and FoundationEssentials (ADR-0001), built and tested with SwiftPM alone, and compiles for iOS, macOS, iPadOS, watchOS and WASM through the Swift SDK of the same version. The iPhone and iPad app is `Apps/Apple/Todo.xcodeproj`, a hand-written `project.xcproj` held canonical by `swift test` in `Apps/Apple`, and the Mac app is `swift run todo-mac` from `Apps/Apple`; `README.md` holds how to run both, the link form and `TODO_ROUTE`.
-- CI: the Linux job (build, tests, wasm32 tests, wasm size budget in `scripts/wasm-size.sh`) runs on every PR; the macOS job on the `xcode-27` image (first a check that Xcode's toolchain is the pinned version, then iOS and watchOS SDK compile checks, the Apple package's build and tests, builds with Xcode's toolchain, and last the iPhone and iPad app's build for the simulator from the Xcode project, with its UI-test target built but not run) runs on every PR too, because GitHub-hosted runners cost nothing on a public repository; if the repository goes private again, it goes back to `main` and on demand, because macOS minutes cost tenfold there.
+- CI: two jobs on every PR, both required by the `main` ruleset: Linux (build, tests, wasm32 tests, `scripts/wasm-size.sh`) and macOS on `xcode-27` (pinned-toolchain check, iOS and watchOS compile checks, the Apple package's tests, builds with Xcode's toolchain, the app's simulator build with UI tests built, not run). Free while the repository is public; if private again, macOS goes to `main` and on demand.
+- Local check: `scripts/check.sh` (no wasm32, xcodebuild or walks); the test gate runs it from `.claude/test-command`.
