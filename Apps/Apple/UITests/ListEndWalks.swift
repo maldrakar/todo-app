@@ -2,8 +2,8 @@ import XCTest
 
 /// Where a list scrolled to its end stops: its last element, Today's Done strip, ends as far above the screen's bottom
 /// as the content's bottom margin and the home indicator's inset make, and with the keyboard up, while a new list's
-/// name or a card's title is being typed, it ends the bottom margin above the keyboard, the field being typed in sight
-/// (#202).
+/// name or a card's title is being typed, it is in sight above the keyboard and ends no further above it than the
+/// bottom margin and the keyboard's suggestion bar make, `keyboardGap`, the field being typed in sight (#202).
 final class ListEndWalks: Walk {
     /// The phone's `contentBottom`, 116, of `phoneStyle` in `Sources/Features/TaskList/TaskList+Metrics.swift`: how far
     /// the list's content ends above what the safe area leaves it at the bottom.
@@ -35,8 +35,8 @@ final class ListEndWalks: Walk {
         )
     }
 
-    /// A new list's name being typed, then a fling to the end: the Done strip ends `keyboardGap` above the keyboard,
-    /// and the name field is in sight above it.
+    /// A new list's name being typed, then a fling to the end: the Done strip is above the keyboard and ends no further
+    /// above it than `keyboardGap`, and the name field is in sight above it.
     func testEndWhileAListNameIsTyped() {
         open("/view/" + Self.today)
         addList(named: "Named")
@@ -47,8 +47,8 @@ final class ListEndWalks: Walk {
         )
     }
 
-    /// A card's title being typed in the second-to-last row, then a fling to the end: the Done strip ends
-    /// `keyboardGap` above the keyboard, and the card's title field is in sight above it.
+    /// A card's title being typed in the second-to-last row, then a fling to the end: the Done strip is above the
+    /// keyboard and ends no further above it than `keyboardGap`, and the card's title field is in sight above it.
     func testEndWhileACardTitleIsTyped() {
         open("/view/" + Self.today)
         scroll(to: row("Filler 13"), "Filler 13")
@@ -66,7 +66,8 @@ final class ListEndWalks: Walk {
     /// The top of the keyboard on the screen.
     private var keyboardTop: CGFloat { app.keyboards.firstMatch.frame.minY }
 
-    /// The frames a failure names: the keyboard's, the list's scroll view's, the Done strip's and the fields'.
+    /// The frames a failure names: the keyboard's, the first scroll view's, which with the keyboard up is the
+    /// suggestion bar's 44 pt band and not the list, the Done strip's, the window's and the fields'.
     private var frames: String {
         let fields = app.textFields.allElementsBoundByIndex.map { "\($0.value as? String ?? "") \($0.frame)" }
         return "keyboard \(app.keyboards.firstMatch.frame), scroll view \(app.scrollViews.firstMatch.frame), "
