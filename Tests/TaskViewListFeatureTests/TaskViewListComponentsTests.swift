@@ -347,7 +347,7 @@ private func barOutsideEditMode(microphone: Bool = true) -> BarModel<Action> {
             ? IconModel(icon: .microphone, style: IconStyle(size: 17, weight: .regular, color: .ink2)) : nil,
         style: SearchFieldStyle(
             spacing: 8, leadingPadding: 15, trailingPadding: 6, fill: .container, cornerRadius: 24,
-            trailingGlyphCell: microphone ? 36 : nil
+            trailingGlyphCellSide: microphone ? 36 : nil
         )
     )
     let add = MenuButtonModel<Action>(
@@ -454,7 +454,7 @@ private func phoneDrag() -> DragStyle {
                 grip: IconModel(
                     icon: .grip,
                     style: IconStyle(size: 18, weight: .regular, color: .ink2)
-                ), gripCell: 40, minimumWidth: 120,
+                ), gripCellWidth: 40, minimumWidth: 120,
                 listHeight: 50, listInset: 2, listPadding: 12, listTrailingGap: 6, listCornerRadius: 14, lineHeight: 36,
                 lineInset: 8, lineTrailingGap: 8, lineCornerRadius: 12
             )
@@ -874,7 +874,7 @@ private func barWithoutEditMode() -> BarModel<Action> {
         trailingGlyph: nil,
         style: SearchFieldStyle(
             spacing: 6, leadingPadding: 9, trailingPadding: 4, fill: .color(.fill), cornerRadius: 8,
-            trailingGlyphCell: nil
+            trailingGlyphCellSide: nil
         )
     )
     let add = MenuButtonModel<Action>(

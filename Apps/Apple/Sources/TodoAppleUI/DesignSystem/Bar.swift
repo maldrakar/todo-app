@@ -122,9 +122,9 @@ struct Bar<Action: Equatable & Sendable>: View {
             Text(search.placeholder)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let trailing = search.trailingGlyph, let cell = search.style.trailingGlyphCell {
+            if let trailing = search.trailingGlyph, let cellSide = search.style.trailingGlyphCellSide {
                 Icon(trailing)
-                    .frame(width: cell, height: cell)
+                    .frame(width: cellSide, height: cellSide)
             }
         }
         .padding(.leading, search.style.leadingPadding)

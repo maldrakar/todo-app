@@ -13,7 +13,7 @@ public struct SearchFieldStyle: Equatable, Sendable {
 
     /// The side of the square cell the glyph at the field's end is centred in, wide and high, in points, and nil for a
     /// field with no such glyph.
-    public let trailingGlyphCell: Double?
+    public let trailingGlyphCellSide: Double?
 
     public init(
         spacing: Double,
@@ -21,13 +21,13 @@ public struct SearchFieldStyle: Equatable, Sendable {
         trailingPadding: Double,
         fill: ControlFillStyle,
         cornerRadius: Double,
-        trailingGlyphCell: Double?
+        trailingGlyphCellSide: Double?
     ) {
         self.spacing = spacing
         self.leadingPadding = leadingPadding
         self.trailingPadding = trailingPadding
         self.fill = fill
         self.cornerRadius = cornerRadius
-        self.trailingGlyphCell = trailingGlyphCell
+        self.trailingGlyphCellSide = trailingGlyphCellSide
     }
 }
