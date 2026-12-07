@@ -53,7 +53,7 @@ public final class DragStyle: Equatable, Sendable {
     ///
     /// A list's card is `listHeight` high, from `listInset` before the tile of the slot's depth to `listTrailingGap`
     /// short of the right edge of the tree on screen and at least `minimumWidth` wide; on it, `listPadding` in, stand
-    /// the lifted row's tile and title, its gap between them, and `grip` in a cell `gripCell` wide at its end; its
+    /// the lifted row's tile and title, its gap between them, and `grip` in a cell `gripCellWidth` wide at its end; its
     /// corners are of `listCornerRadius`. A line's card is `lineHeight` high, from `lineInset` to `lineTrailingGap`
     /// short of the right edge of the tree on screen and at least `minimumWidth` wide, with the lifted line on it as
     /// the line draws itself; its corners are of `lineCornerRadius`.
@@ -64,7 +64,7 @@ public final class DragStyle: Equatable, Sendable {
         public let shadow: DesignSystem.Shadow
         public let background: DesignSystem.Color
         public let grip: IconModel
-        public let gripCell: Double
+        public let gripCellWidth: Double
         public let minimumWidth: Double
         public let listHeight: Double
         public let listInset: Double
@@ -83,7 +83,7 @@ public final class DragStyle: Equatable, Sendable {
             shadow: DesignSystem.Shadow,
             background: DesignSystem.Color,
             grip: IconModel,
-            gripCell: Double,
+            gripCellWidth: Double,
             minimumWidth: Double,
             listHeight: Double,
             listInset: Double,
@@ -101,7 +101,7 @@ public final class DragStyle: Equatable, Sendable {
             self.shadow = shadow
             self.background = background
             self.grip = grip
-            self.gripCell = gripCell
+            self.gripCellWidth = gripCellWidth
             self.minimumWidth = minimumWidth
             self.listHeight = listHeight
             self.listInset = listInset

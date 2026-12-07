@@ -284,9 +284,10 @@ extension TaskViewList {
         let counted: AccessoryModel<UserAction> = if let count {
             .text(TextModel(text: String(count), style: TextStyle(font: .count, color: .ink2)))
         } else {
-            .space(metrics.countWidth)
+            .space(width: metrics.countWidth)
         }
-        let folds: AccessoryModel<UserAction> = if let chevron { .chevron(chevron) } else { .space(metrics.cellWidth) }
+        let folds: AccessoryModel<UserAction> =
+            if let chevron { .chevron(chevron) } else { .space(width: metrics.cellWidth) }
         return RowEnd(
             accessories: [counted, folds] + (hasGrip ? [.grip(grip)] : []), fadeWidth: metrics.fadeWidth,
             cellMinimumWidth: metrics.cellWidth, endGap: 4,
@@ -447,7 +448,7 @@ extension TaskViewList {
             trailingGlyph: trailingGlyph?.icon,
             style: SearchFieldStyle(
                 spacing: 8, leadingPadding: 15, trailingPadding: 6, fill: .container, cornerRadius: 24,
-                trailingGlyphCell: trailingGlyph?.cell
+                trailingGlyphCellSide: trailingGlyph?.cellSide
             )
         )
     }
@@ -462,7 +463,7 @@ extension TaskViewList {
         trailingGlyph: nil,
         style: SearchFieldStyle(
             spacing: 6, leadingPadding: 9, trailingPadding: 4, fill: .color(.fill), cornerRadius: 8,
-            trailingGlyphCell: nil
+            trailingGlyphCellSide: nil
         )
     )
 
@@ -573,7 +574,7 @@ extension TaskViewList {
         /// The glyph at the end of the bar's search capsule and the side of the cell it is centred in.
         struct SearchGlyph {
             let icon: IconModel
-            let cell: Double
+            let cellSide: Double
         }
 
         /// A field's height, the room between its edge and its text at either end, and its corners' radius.
@@ -712,7 +713,8 @@ extension TaskViewList {
                 fieldWidth: 160, field: FieldSize(height: 28, padding: 8, cornerRadius: 8), fieldFont: .areaLabel
             ),
             searchTrailingGlyph: SearchGlyph(
-                icon: IconModel(icon: .microphone, style: IconStyle(size: 17, weight: .regular, color: .ink2)), cell: 36
+                icon: IconModel(icon: .microphone, style: IconStyle(size: 17, weight: .regular, color: .ink2)),
+                cellSide: 36
             ),
             topLevelGlyphSize: 15, minimumOptionHeight: 36, drag: phoneDrag
         )
@@ -790,7 +792,7 @@ extension TaskViewList {
                 DragStyle.Card(
                     raise: 6, scale: 1.03, rotation: -1.5, shadow: .lifted, background: .surface,
                     grip: IconModel(icon: .grip, style: IconStyle(size: gripSize, weight: .regular, color: .ink2)),
-                    gripCell: 40,
+                    gripCellWidth: 40,
                     minimumWidth: 120, listHeight: 50, listInset: 2, listPadding: 12, listTrailingGap: 6,
                     listCornerRadius: 14, lineHeight: 36, lineInset: 8, lineTrailingGap: 8, lineCornerRadius: 12
                 )

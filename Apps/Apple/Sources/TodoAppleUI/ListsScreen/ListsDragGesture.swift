@@ -379,7 +379,7 @@ extension ListsDrag {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Icon(card.grip)
-                        .frame(width: card.gripCell, height: card.listHeight)
+                        .frame(width: card.gripCellWidth, height: card.listHeight)
                 }
                 .padding(.leading, card.listPadding)
                 .frame(

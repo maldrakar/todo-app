@@ -2,7 +2,7 @@
 
 /// A search field as every platform draws it: `leadingPadding` in from its start its leading glyph, then the
 /// placeholder, which takes the room left, then its trailing glyph where it has one, centred in a square cell
-/// `trailingGlyphCell` wide and high, and `trailingPadding` at its end, `spacing` apart, on what it stands on
+/// `trailingGlyphCellSide` wide and high, and `trailingPadding` at its end, `spacing` apart, on what it stands on
 /// (`ControlFillStyle`), with corners of `cornerRadius`, in points. It holds no action, so a platform draws the field
 /// and sends nothing from it. Its numbers, its fill and its trailing glyph's cell are the fields of its
 /// `SearchFieldStyle`.

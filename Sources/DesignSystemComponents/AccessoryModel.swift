@@ -40,7 +40,7 @@ public enum AccessoryModel<Action: Equatable & Sendable>: Equatable, Sendable {
     case check(IconModel)
 
     /// A cell kept empty, as wide as it says, in points.
-    case space(Double)
+    case space(width: Double)
 
     /// An accessory's room, kept as its platform draws it and left empty, so that a column holds by the accessory's
     /// own width, which only the platform knows: the check's room on a choice not marked. It takes no touch.

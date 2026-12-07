@@ -62,7 +62,7 @@ private let listRowStyle = ListRowStyle(
 private func listRow(
     tile: TileModel = TileModel(icon: .bullets, style: tileStyle), style: ListRowStyle = listRowStyle,
     title: TextModel = text, field: TextFieldModel<Action>? = nil,
-    accessories: [AccessoryModel<Action>] = [.space(20)], tap: Action = .first, menu: MenuModel<Action>? = nil
+    accessories: [AccessoryModel<Action>] = [.space(width: 20)], tap: Action = .first, menu: MenuModel<Action>? = nil
 ) -> ListRowModel<Action> {
     ListRowModel(tile: tile, style: style, title: title, field: field, accessories: accessories, tap: tap, menu: menu)
 }
@@ -79,7 +79,7 @@ private func listRow(
         )),
         "title": listRow(title: TextModel(text: "House", style: TextStyle(font: .rowTitle, color: .ink))),
         "field": listRow(field: field("Home")),
-        "accessories": listRow(accessories: [.space(20), .space(36)]),
+        "accessories": listRow(accessories: [.space(width: 20), .space(width: 36)]),
         "tap": listRow(tap: .second),
         "menu": listRow(menu: menu),
     ])
@@ -114,7 +114,7 @@ private let slot = DragStyle.Slot(
 )
 
 private let card = DragStyle.Card(
-    raise: 6, scale: 1.03, rotation: -1.5, shadow: .lifted, background: .surface, grip: icon, gripCell: 40,
+    raise: 6, scale: 1.03, rotation: -1.5, shadow: .lifted, background: .surface, grip: icon, gripCellWidth: 40,
     minimumWidth: 120, listHeight: 50, listInset: 2, listPadding: 12, listTrailingGap: 6, listCornerRadius: 14,
     lineHeight: 36, lineInset: 8, lineTrailingGap: 8, lineCornerRadius: 12
 )
@@ -147,7 +147,7 @@ private let indicatorCard = DragStyle.IndicatorCard(
         height: 50, inset: 6, trailingGap: 12, verticalInset: 4, cornerRadius: 13, fill: .accentSoft, stroke: stroke
     ), card)), "the slot is compared")
     #expect(drag(look: .slot(slot, card)) != drag(look: .slot(slot, DragStyle.Card(
-        raise: 8, scale: 1.03, rotation: -1.5, shadow: .lifted, background: .surface, grip: icon, gripCell: 40,
+        raise: 8, scale: 1.03, rotation: -1.5, shadow: .lifted, background: .surface, grip: icon, gripCellWidth: 40,
         minimumWidth: 120, listHeight: 50, listInset: 2, listPadding: 12, listTrailingGap: 6, listCornerRadius: 14,
         lineHeight: 36, lineInset: 8, lineTrailingGap: 8, lineCornerRadius: 12
     ))), "the card is compared")
@@ -159,7 +159,7 @@ private let topLevelStyle = PickerTopLevelStyle(
 )
 
 private let topLevel = PickerModel<Int, Action>.TopLevel(
-    icon: icon, title: text, accessories: [.space(18)], isChecked: false, action: .first, style: topLevelStyle
+    icon: icon, title: text, accessories: [.space(width: 18)], isChecked: false, action: .first, style: topLevelStyle
 )
 
 private let cancel = ChoiceModel<Action>(title: "Cancel", isDestructive: false, action: .second)
