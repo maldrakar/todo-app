@@ -535,6 +535,36 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(list.model == reference.model)
 }
 
+/// Every field the sidebar opens selects its draft as it takes the focus, so that what is typed replaces it, as the
+/// canvas's name inputs do (`Phone.dc.html`, `selectAll`; #192): New List's "New list", New Area's empty name, and a
+/// rename's name, by the menu on a list New List made, on a built-in and on an area, and by a tap in edit mode.
+@Test func everyTitleFieldSelectsItsDraft() throws {
+    let store = try makeStore()
+    let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
+    func selectsAll() throws -> Bool? {
+        switch try rowBeingNamed(in: list.model).kind {
+        case .area(let line): line.field?.selectsAllOnFocus
+        case .list(let list): list.field?.selectsAllOnFocus
+        }
+    }
+    _ = list.send(.action(.newListMenuItemChosen(in: nil)))
+    let made = try rowBeingNamed(in: list.model).id
+    #expect(try selectsAll() == true, "New List")
+    _ = list.send(.action(.titleFieldSubmitted))
+    _ = list.send(.action(.newAreaMenuItemChosen))
+    let area = try rowBeingNamed(in: list.model).id
+    #expect(try selectsAll() == true, "New Area")
+    _ = list.send(.action(.titleFieldSubmitted))
+    for id in [made, BuiltInTaskViews.today, area] {
+        _ = list.send(.action(.renameMenuItemChosen(id)))
+        #expect(try selectsAll() == true, "Rename")
+        _ = list.send(.action(.titleFieldCancelled))
+    }
+    _ = list.send(.action(.editMenuItemChosen))
+    _ = list.send(.action(.rowSelected(made)))
+    #expect(try selectsAll() == true, "a tap in edit mode")
+}
+
 /// An area may go unnamed and a list may not (Lists screen spec, sections 3 and 6): Return on the new area's empty
 /// field keeps it unnamed, a name given later is its label, and a name cleared, spaces and all, leaves it unnamed
 /// again, each without a sentence; the empty name on a list is refused with the sentence it is refused with today, and

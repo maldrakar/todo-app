@@ -26,13 +26,20 @@ public struct TextFieldModel<Action: Equatable & Sendable>: Equatable, Sendable 
     /// What the field sends when it loses focus, because the person went somewhere else on screen.
     public let focusLost: Action
 
+    /// Whether the field selects what it holds as it first takes the focus, so that what is typed replaces it: a list's
+    /// or an area's name, the one it was made with, "New list", and the one a rename opens on, and not a task's title,
+    /// notes or subtask (#192). iOS's field selects nothing of its own, so the views select there where this says so;
+    /// the Mac's selects its text as it takes the focus on its own.
+    public let selectsAllOnFocus: Bool
+
     public init(
         text: String,
         placeholder: String,
         style: FieldStyle,
         submitted: Action,
         cancelled: Action,
-        focusLost: Action
+        focusLost: Action,
+        selectsAllOnFocus: Bool
     ) {
         self.text = text
         self.placeholder = placeholder
@@ -40,5 +47,6 @@ public struct TextFieldModel<Action: Equatable & Sendable>: Equatable, Sendable 
         self.submitted = submitted
         self.cancelled = cancelled
         self.focusLost = focusLost
+        self.selectsAllOnFocus = selectsAllOnFocus
     }
 }

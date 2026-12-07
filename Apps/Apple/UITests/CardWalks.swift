@@ -169,8 +169,52 @@ final class CardWalks: Walk {
         XCTAssertEqual(app.buttons.matching(identifier: "Complete: q").count, 12, "subtasks in the store")
     }
 
+    /// On the Lists screen, "+", New List and a name typed: the new list's row reads that name alone, which replaced
+    /// "New list" as it was typed, on the screen and in the store (#192).
+    func testListsScreenNameReplacesNewList() {
+        app.buttons["Add"].firstMatch.tap()
+        let newList = app.buttons["New List"].firstMatch
+        XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
+        newList.tap()
+        settle(1)
+        app.typeText("Groceries\n")
+        XCTAssertTrue(
+            listNamed("Groceries").waitForExistence(timeout: 3),
+            "no list's row reads Groceries alone, the rows read \(titles(containing: "Groceries"))"
+        )
+        relaunch()
+        for _ in 0..<4 where !listNamed("Groceries").exists {
+            app.swipeUp()
+            settle(0.5)
+        }
+        XCTAssertTrue(
+            listNamed("Groceries").exists,
+            "the store did not keep Groceries, the rows read \(titles(containing: "Groceries"))"
+        )
+    }
+
+    /// On the Lists screen in edit mode, a tap on the list Spare and a name typed: the row reads that name alone, which
+    /// replaced "Spare" as it was typed, as a rename does on the canvas (#192).
+    func testListsScreenRenameReplacesTheName() {
+        app.buttons["More"].firstMatch.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 2), "… offers no Edit")
+        edit.tap()
+        settle(1)
+        let spare = listNamed("Spare")
+        scroll(to: spare, "Spare")
+        spare.tap()
+        settle(1)
+        app.typeText("Food\n")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(
+            listNamed("Food").waitForExistence(timeout: 3),
+            "no list's row reads Food alone, the rows read \(titles(containing: "Food"))"
+        )
+    }
+
     /// Ten lists named at test speed through the Lists screen's "+", New List: every letter of each name is kept, on
-    /// the screen and in the store. A name is read by its end, since the field adds it to "New list" (#192).
+    /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {
         let names = (0..<10).map { "Quick \($0)x" }
         var lost: [String] = []
@@ -276,8 +320,13 @@ final class CardWalks: Walk {
         app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", prefix)).firstMatch
     }
 
-    /// A list's line on the Lists screen, by the end of its name.
+    /// A list's line on the Lists screen, by its whole name.
     private func listNamed(_ name: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", name)).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// The texts on the screen that hold `part`, for a failure to say what a row reads instead.
+    private func titles(containing part: String) -> [String] {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).allElementsBoundByIndex.map(\.label)
     }
 }

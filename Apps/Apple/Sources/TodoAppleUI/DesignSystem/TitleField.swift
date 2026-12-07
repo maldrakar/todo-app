@@ -6,9 +6,10 @@ import SwiftUI
 /// The field a row draws while it is being renamed, a view of its own so that each field watches its own focus: the
 /// action a lost focus sends names no row, and one flag shared by every row could not tell the field that lost focus
 /// from the one a rename moved to. A list's row and an area's line draw it in its model's look (`fieldLook(_:)`), its
-/// text and its placeholder its model's. It sends its model's actions for Return, Esc and a lost focus, and for the
-/// text as it is typed what `changed` makes of it, which a model cannot hold (`TextFieldModel`; the owner, on #163's
-/// thread r4431104202).
+/// text and its placeholder its model's, its text selected as it opens where its model says so
+/// (`selectsAllOnFocus(_:)`). It sends its model's actions for Return, Esc and a lost focus, and for the text as it is
+/// typed what `changed` makes of it, which a model cannot hold (`TextFieldModel`; the owner, on #163's thread
+/// r4431104202).
 struct TitleField<Action: Equatable & Sendable>: View {
     private let model: TextFieldModel<Action>
     private let changed: (String) -> Action
@@ -38,6 +39,7 @@ struct TitleField<Action: Equatable & Sendable>: View {
             // Esc. iOS and watchOS lack the modifier; what cancels a rename there is decided when they arrive.
             .onExitCommand { send(model.cancelled) }
             #endif
+            .selectsAllOnFocus(model)
             // A field opens for a person to type in, whether a row's menu, the bar's "+" or the File menu opened it.
             .onAppear { isFocused = true }
             .onChange(of: isFocused) { _, focused in
@@ -57,6 +59,13 @@ struct TitleField<Action: Equatable & Sendable>: View {
 }
 
 extension View {
+    /// A field that selects what it holds as it first takes the focus where its model says so (`TextFieldModel`), so
+    /// that a list's name, "New list" or the one a rename opens on, is replaced as a name is typed (`Phone.dc.html`, the
+    /// name inputs' `selectAll`; #192).
+    func selectsAllOnFocus<Action>(_ field: TextFieldModel<Action>) -> some View {
+        modifier(SelectingAllOnFocus(selects: field.selectsAllOnFocus))
+    }
+
     /// A field in its model's look (`TextFieldModel`): its text in the model's font and colour, or the colour given, as
     /// a task's title has while its row leaves (`TaskLeavingStyle`), `padding` in from either end, at least `height`
     /// high, more for a field that grows down as it is typed in, on its background rounded by `cornerRadius`, with the
@@ -68,5 +77,34 @@ extension View {
             .frame(minHeight: field.style.height)
             .background(Color(field.style.background), in: .rect(cornerRadius: field.style.cornerRadius))
             .overlay { RoundedRectangle(cornerRadius: field.style.cornerRadius).stroke(field.style.ring) }
+    }
+}
+
+/// What `selectsAllOnFocus(_:)` does. SwiftUI can select a field's text from iOS 18 and the app runs on 17, so the
+/// selection is UIKit's, and on the next turn, since a field beginning to edit sets its own caret after this. The Mac's
+/// field selects its text as it takes the focus, so there it adds nothing. Once: the notification names any field, and
+/// the first to begin after this one appears is this one, where the field's focus cannot tell, being false through its
+/// own notification and true through another's, so that a card's title tapped after it lost its text to the next
+/// letter (the iOS 26.3 simulator, 2026-11-07); and a field that asks the caret back after a lost focus (`TitleField`)
+/// would select again what the person has typed.
+private struct SelectingAllOnFocus: ViewModifier {
+    let selects: Bool
+
+    #if os(iOS)
+    /// Whether the field has selected its text on taking the focus, which it does once.
+    @State private var hasSelectedAll = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+                guard selects, !hasSelectedAll, let field = note.object as? UITextField else { return }
+                hasSelectedAll = true
+                DispatchQueue.main.async { field.selectAll(nil) }
+            }
+        #else
+        content
+        #endif
     }
 }
