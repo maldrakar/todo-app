@@ -441,9 +441,12 @@ extension RowSystemDrag: UIDropInteractionDelegate {
     /// where the copy goes read from the layout the drop makes, which laying the window out now gives at once (the iOS
     /// 26.3 simulator, 2026-11-13). The frame the row it settles onto kept from before it left its block, if it did,
     /// is forgotten first, so that a row the drop does not lay out is not settled onto where it stood then. A release
-    /// with no row to settle from, its task completed in another window during the drag, settles nothing: its stage,
-    /// a cancel there (`RowDragSessions`), puts the lift down at once, its mark and its block's tint with it, where it
-    /// stood until the system's motion ended, a second later (#221).
+    /// with no row to settle its copy from hides no row and leaves the copy to the system's preview, and takes its
+    /// stage as `RowDragSessions` answers it (#221): a cancel where the row is drawn no longer as one that lifts, its
+    /// task completed in another window during the drag, which puts the lift down at once, its mark and its block's
+    /// tint with it, where they stood until the system's motion ended, a second later; and the drop itself where the
+    /// row is drawn and only its frame is missing, Show as changed during the drag and the new layout not yet laying
+    /// it out, sent where the mark showed it and with no impact.
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         if let point = point(of: session) { hear(.moved(point), session) }
         guard let screen, let dragState, let released = screen.lift.wrappedValue,

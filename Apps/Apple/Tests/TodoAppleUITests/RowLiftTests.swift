@@ -472,6 +472,9 @@ import TodoCore
     #expect(list.lift?.slot == .into(house))
     list.check(list.a)
     #expect(list.rowIDs(of: own).contains(list.a) == false)
+    let stage = sessions.phase(for: .released, session: session, lift: list.lift, among: list.blocks)
+    let isCancel = if case .cancelled? = stage { true } else { false }
+    #expect(isCancel, "the release is a cancel and not an end")
     list.hear(.released, session: session, in: sessions)
     #expect(list.lift == nil)
     #expect(list.drops.isEmpty)

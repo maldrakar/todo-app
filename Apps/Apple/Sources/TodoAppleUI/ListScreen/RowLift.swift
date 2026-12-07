@@ -329,9 +329,9 @@ struct RowLift: Equatable {
 /// which reaches the drop's delegate through the drag's local item, so that a lift is tied to its drag: a second finger
 /// pressing another row begins another session and takes nothing from the first, and another window's drag of the
 /// private type names a session this screen did not begin. What each call of the delegate means is one step,
-/// `phase(for:session:lift:)`, which knows no platform (`RowLiftTests`). A session is no drag until the delegate hears
-/// it; a drag's end forgets its own, and a drop all of them. A session outlives a lift that ended with no release, the
-/// drag having left the scroll view: it may come back.
+/// `phase(for:session:lift:among:)`, which knows no platform (`RowLiftTests`). A session is no drag until the delegate
+/// hears it; a drag's end forgets its own, and a drop all of them. A session outlives a lift that ended with no
+/// release, the drag having left the scroll view: it may come back.
 ///
 /// `RowDragSessions` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
 /// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.1 (2026-11-07).
