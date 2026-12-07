@@ -45,7 +45,7 @@ private func field(_ text: String) -> TextFieldModel<Action> {
             font: .rowTitle, color: .ink, placeholder: .placeholder, background: .surface, minimumWidth: 140,
             height: 34, padding: 10, cornerRadius: 10, ring: stroke
         ),
-        submitted: .first, cancelled: .first, focusLost: .first
+        submitted: .first, cancelled: .first, focusLost: .first, selectsAllOnFocus: false
     )
 }
 

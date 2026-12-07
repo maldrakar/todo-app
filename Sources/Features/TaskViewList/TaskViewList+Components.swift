@@ -351,8 +351,9 @@ extension TaskViewList {
 
     /// The title field, where a name is typed, a list's row's title or an area's line's name: the draft, in the ink on
     /// the surface with the accent's ring, 2 pt, at its minimum width and at its sizes, sending Return, Esc and a lost
-    /// focus as the field's three actions. What it sends as the person types is its view's to make from the text,
-    /// `titleFieldChanged`.
+    /// focus as the field's three actions, and selecting the draft as it takes the focus, so that what is typed replaces
+    /// it, whether New List, New Area or a rename opened it (`Phone.dc.html`, the name inputs' `selectAll`; #192). What
+    /// it sends as the person types is its view's to make from the text, `titleFieldChanged`.
     private static func titleField(
         _ draft: String, placeholder: String, font: DesignSystem.Font, minimumWidth: Double, _ size: Metrics.FieldSize
     ) -> TextFieldModel<UserAction> {
@@ -363,7 +364,8 @@ extension TaskViewList {
                 height: size.height, padding: size.padding, cornerRadius: size.cornerRadius,
                 ring: LineStyle(color: .accent, width: 2, dash: [])
             ),
-            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus
+            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus,
+            selectsAllOnFocus: true
         )
     }
 
