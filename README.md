@@ -32,13 +32,13 @@ as M2's do, the macOS app opens more than one window, and the iPhone and iPad ap
 
 ## Building
 
-The core is a SwiftPM package built with the swift.org toolchain pinned in `.swift-version` and installed through [swiftly](https://www.swift.org/install/); Xcode 27.1 supplies the Apple SDKs, and its own toolchain is the same Swift 6.4.0. Installing the pin needs swiftly 1.1.4 or later, because from 6.4 on swift.org names a release with its `.0`, and an older swiftly looks for `swift-6.4-RELEASE` and gets a 404.
+The core is a SwiftPM package built with the swift.org toolchain pinned in `.swift-version` and installed through [swiftly](https://www.swift.org/install/); Xcode 27.2 supplies the Apple SDKs, and its own toolchain is the same Swift 6.4.2. A pin that ends in `.0` needs swiftly 1.1.4 or later, because from 6.4 on swift.org names such a release with its `.0`, and an older swiftly looks for `swift-6.4-RELEASE` and gets a 404.
 
 ```sh
 swiftly install                      # reads .swift-version
 swift build
 swift test                           # host
-swift test --swift-sdk swift-6.4.0-RELEASE_wasm --disable-xctest   # the same suite on wasm32 under WasmKit
+swift test --swift-sdk swift-6.4.2-RELEASE_wasm --disable-xctest   # the same suite on wasm32 under WasmKit
 swift run todo --help                # command-line demo
 scripts/wasm-size.sh                 # release wasm build, measured against the size budget
 ```
@@ -57,8 +57,9 @@ scripts/check.sh
 
 It builds the root package and runs its suite on the host, and on macOS runs the suite of `Apps/Apple` too, each step
 announced as it starts; it stops at the first that fails, names it and exits non-zero, and ends with "check: every step
-passed". It runs them with swiftly's `swift` where swiftly is installed, which picks the toolchain `.swift-version`
-pins, and with the `swift` on the `PATH` otherwise, and refuses to start when that toolchain is not the pinned version.
+passed". It runs them with `~/.swiftly/bin/swift`, the proxy of a swiftly installed where it installs by default,
+which picks the toolchain `.swift-version` pins, and with the `swift` on the `PATH` when there is none there, and
+refuses to start when that toolchain is not the pinned version.
 The Apple SDK is the one `xcode-select` or `DEVELOPER_DIR` names. It leaves the wasm32 suite, the size budget and the
 Xcode project's build to CI, below, and the list screen's walks to `scripts/ui-walks.sh`. The orchestrator's test
 gate runs it in an implementer's worktree before it accepts the report, as `.claude/test-command` says.
@@ -277,7 +278,11 @@ what can be read from outside the app: an order of rows by their frames, an elem
 there after the app is launched again. What it cannot read, a drag's tint or its drop line, it names in its comment,
 and `--record` films the device's screen for a person to look at. The run prints each walk's result and the directory
 that keeps its log, its result bundle with a screenshot of every failure, each walk's store and the film. It runs
-with Xcode 27.1, as `xcode-select` or `DEVELOPER_DIR` names it; a run of every walk takes about half an hour.
+with Xcode 27.2, as `xcode-select` or `DEVELOPER_DIR` names it, and refuses an Xcode whose toolchain is not the
+pinned Swift 6.4.2. The device is an iPhone 17 unless `--device` names another type, and its runtime is the newest
+installed iOS runtime that offers that type, unless `--runtime` pins one. On the development Mac today that is iOS
+26.3, the runtime the walks were tuned on, since the newer iOS 27.1 offers no iPhone 17; a Mac that also has iOS 27.2,
+which offers one, gets 27.2. A run of every walk takes about half an hour.
 
 A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
 Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over, and CI
@@ -307,7 +312,7 @@ slack for the code the core would add. That code, with the JSON coding it pulls 
 SQLite and FoundationEssentials are inside the floor on both sides of the comparison rather than the difference
 between them. The ceiling that means something arrives with the web client, measured on its bundle.
 
-A second job, on GitHub's `xcode-27` macOS runner and with Xcode 27.1, the Xcode the app is built with, for
+A second job, on GitHub's `xcode-27` macOS runner and with Xcode 27.2, the Xcode the app is built with, for
 every step, first checks that Xcode's own toolchain is the version `.swift-version` pins, since the image is a
 preview whose Xcode can change under the job. It then compiles `TodoCore`, and `TodoAppleUI` from `Apps/Apple`,
 against the iOS and watchOS SDKs, builds and tests `Apps/Apple` with the pinned toolchain, and builds the root
