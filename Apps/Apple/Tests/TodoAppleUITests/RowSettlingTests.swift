@@ -207,17 +207,20 @@ import TodoCore
     )
 }
 
-/// A copy settled onto a row stands where the row does, turned into it; one going toward a point stands with its middle
-/// there, still lifted, and fades.
+/// A copy settled onto a row stands where the row does, as wide as it, turned into it; one going toward a point stands
+/// with its middle there, as wide as it was, still lifted, and fades.
 @Test func aSettledCopyStandsOnItsRowOrWithItsMiddleAtThePoint() {
     let row = BlockRowID(block: .own(nil), task: TaskID())
     let frame = CGRect(x: 10, y: 200, width: 380, height: 44)
     let size = CGSize(width: 380, height: 44)
+    let narrower = CGSize(width: 300, height: 44)
     let onto = RowLift.Settling.onto(row, frame)
     let toward = RowLift.Settling.toward(CGPoint(x: 200, y: 30))
     #expect(onto.origin(forCopyOf: size) == frame.origin)
+    #expect(onto.width(forCopyOf: narrower) == frame.width)
     #expect(onto.turnsIntoRow)
     #expect(toward.origin(forCopyOf: size) == CGPoint(x: 10, y: 8))
+    #expect(toward.width(forCopyOf: narrower) == narrower.width)
     #expect(!toward.turnsIntoRow)
 }
 
