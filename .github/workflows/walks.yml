@@ -1,0 +1,60 @@
+name: Walks
+
+# The list screen's walks, `scripts/ui-walks.sh`, on a simulator of the macOS runner: every night on `main`, and on
+# any branch from the Actions tab or `gh workflow run walks.yml --ref <branch>`, with the walks named or all of them.
+on:
+  push:
+    branches: [infra/206-walks-in-ci]
+  # 02:17 UTC, the runner's time zone: a run that crosses the simulator's midnight fails (#226), and one that starts
+  # here ends hours before the next midnight, since the job's time limit below ends it first. Off the top of the
+  # hour, when GitHub delays scheduled runs the most.
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      walks:
+        description: "Walk classes or single walks, separated by spaces: DropWalks SwipeWalks/testSwipeRules; empty runs every walk"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  walks:
+    name: The list screen's walks
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Simulator runtimes and devices on the runner
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes | grep -i iphone || true
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+
+      # The script keeps what a run leaves in a new directory under TMPDIR, so that the step below finds it there.
+      - name: Walk the list screen
+        timeout-minutes: 100
+        env:
+          TMPDIR: ${{ runner.temp }}/walks
+          WALKS: ${{ inputs.walks || 'ShowAsWalks' }}
+        run: |
+          set -eu
+          mkdir -p "$TMPDIR"
+          scripts/ui-walks.sh $WALKS
+
+      # The log, the result bundle with a screenshot of each failure, the build's log and each walk's store, also when
+      # a walk failed or the step ran out of time.
+      - name: Keep the run's log and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: walks
+          path: ${{ runner.temp }}/walks
+          if-no-files-found: warn
+          retention-days: 14
