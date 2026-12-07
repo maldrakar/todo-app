@@ -54,7 +54,7 @@ struct RowGestures {
 /// until the drop takes it away; one row where the task stays in its block. Gone by the lift alone, which the drop
 /// puts down, it faded where it stood as the rows under it closed up through it, and so it did with a removal at once
 /// set by the lift (the owner's iPhone and the iOS 26.3 simulator, 2026-11-14).
-struct RowSettling {
+struct RowSettling: Equatable {
     let onto: BlockRowID
     let from: BlockRowID
 }
@@ -140,9 +140,9 @@ final class RowDragState {
     var viewportSize = CGSize.zero
     var contentOrigin = CGPoint.zero
 
-    /// The part of the content in sight, in its own coordinates, its scroll view's margins included, which the
-    /// pointer's drag lets go of nothing outside: none until the scroll view reports its size, so that no press lifts
-    /// a row before.
+    /// The part of the content in sight, in its own coordinates, its scroll view's margins included, outside which
+    /// the pointer's drag lands nothing, and a release drops nothing: none until the scroll view reports its size, so
+    /// that no press lifts a row before.
     var viewport: CGRect {
         CGRect(origin: CGPoint(x: -contentOrigin.x, y: -contentOrigin.y), size: viewportSize)
     }

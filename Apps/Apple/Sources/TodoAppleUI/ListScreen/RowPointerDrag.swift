@@ -25,10 +25,11 @@ import TaskListFeature
 /// with the rows round it, from where it stood, and a copy that went by it went back to that place first (macOS 26,
 /// 2026-11-14). Where a person asked for less motion the copy goes at once and the mark moves at once.
 ///
-/// Outside the part of the content in sight (`RowDragState.viewport`), the pointer lets go of nothing: the lift is put
-/// down, and comes back when the pointer does (`RowPointerPress`; the controller's ruling R218). So a release over the
-/// sidebar, the window's bar or beyond the window drops nothing, nor one above the pane's top where the nearest block
-/// is scrolled out of sight.
+/// Outside the part of the content in sight (`RowDragState.viewport`), the pointer lands the lift nowhere: a release
+/// over the sidebar or the window's bar drops nothing, nor one above the pane's top where the nearest block is
+/// scrolled out of sight, and the copy goes back to its row, as from over a block that takes no drop (#220). Beyond
+/// the window, which the key window's frame and the pointer's place on the screen say, the lift is put down, and comes
+/// back when the pointer does (`RowPointerPress`; the controller's ruling R218).
 ///
 /// It scrolls nothing by itself, as the sidebar's does not (the controller's ruling R202): a scroll of the content
 /// under a held pointer, by the wheel or the trackpad, carries the copy with the content until the pointer next moves,
@@ -111,7 +112,14 @@ struct RowPointerDrag: ViewModifier {
     private var drag: some Gesture {
         DragGesture(coordinateSpace: .named(RowLift.contentSpace))
             .updating($pointer) { value, pointer, _ in pointer = value.location }
-            .onChanged { value in step(.moved(from: value.startLocation, to: value.location)) }
+            .onChanged { value in
+                let isInWindow = NSApp.keyWindow?.frame.contains(NSEvent.mouseLocation) == true
+                step(
+                    isInWindow
+                        ? .moved(from: value.startLocation, to: value.location)
+                        : .movedOutOfWindow(from: value.startLocation)
+                )
+            }
             .onEnded { value in release(at: value.location) }
     }
 
@@ -207,10 +215,10 @@ struct RowPointerDrag: ViewModifier {
     private var place: CopyPlace? {
         if let settle {
             let turnsIntoRow = settle.settling?.turnsIntoRow ?? false
-            let width = if case .onto(_, let frame)? = settle.settling { frame.width } else { settle.size.width }
             return CopyPlace(
                 task: settle.isGoing ? settle.row.rowModel(among: blocks) ?? settle.task : settle.task,
-                style: settle.style, column: settle.column, width: width,
+                style: settle.style, column: settle.column,
+                width: settle.settling?.width(forCopyOf: settle.size) ?? settle.size.width,
                 origin: settle.settling?.origin(forCopyOf: settle.size) ?? settle.origin,
                 scale: turnsIntoRow ? 1 : settle.style.scale, anchor: settle.anchor, isLifted: !turnsIntoRow,
                 isFading: settle.isGoing && !turnsIntoRow

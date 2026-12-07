@@ -148,20 +148,28 @@ import TaskListFeature
     #expect(list.drops.isEmpty)
 }
 
-/// Let go outside the part of the content in sight, over the sidebar at another block's height, or above the pane's
-/// top with the list scrolled down where the nearest block is out of sight, the drag lets go of nothing: the lift goes,
-/// and with it the mark and the tint, as soon as the pointer leaves, and the release drops nothing.
-@Test func aPointerReleasedOutsideThePaneDropsNothing() throws {
+/// Let go outside the part of the content in sight but in the window, over the sidebar at another block's height, or
+/// above the pane's top with the list scrolled down where the nearest block is out of sight, the drag drops nothing and
+/// its copy goes back to its own row, as over a block that takes no drop (#220): the lift stays, with no slot and so
+/// no mark and no tint, and the release ends it with no drop.
+@Test func aPointerReleasedOutsideThePaneGoesBackToItsRow() throws {
     var list = try LiftedList(pane: true)
     let house = TaskList.Model.BlockID.list(list.house)
     let office = TaskList.Model.BlockID.list(list.office)
     let start = list.centre(of: list.h1, in: house)
     let overTheSidebar = CGPoint(x: list.viewport.minX - 40, y: list.centre(of: list.o1, in: office).y)
+    list.pointer(.moved(from: start, to: list.centre(of: list.o1, in: office)))
+    #expect(list.lift?.slot == .into(office))
     list.pointer(.moved(from: start, to: overTheSidebar))
-    #expect(list.lift == nil)
+    #expect(list.lift?.task == list.h1, "still lifted")
+    #expect(list.lift?.slot == nil)
     list.pointer(.released)
     #expect(list.drops.isEmpty)
     #expect(list.rowIDs(of: house) == [list.h1, list.h2])
+    let h1 = BlockRowID(block: house, task: list.h1)
+    let released = try #require(list.pointerLetGo)
+    let h1Frame = try #require(list.frames.rows[h1])
+    #expect(released.settling(among: list.blocks, frames: list.frames, inSight: list.viewport) == .onto(h1, h1Frame))
 
     list.scroll(to: list.top(of: office).y - 1)
     let o1 = list.centre(of: list.o1, in: office)
@@ -170,14 +178,36 @@ import TaskListFeature
     let aboveTheTop = CGPoint(x: o1.x, y: list.viewport.minY - 30)
     #expect(list.frames.blocks[house]?.contains(aboveTheTop) == true, "the fixture's House under that point, unseen")
     list.pointer(.moved(from: o1, to: aboveTheTop))
-    #expect(list.lift == nil)
+    #expect(list.lift?.task == list.o1, "still lifted")
+    #expect(list.lift?.slot == nil)
     list.pointer(.released)
     #expect(list.drops.isEmpty)
     #expect(list.rowIDs(of: office) == [list.o1, list.o2])
+    let o1Row = BlockRowID(block: office, task: list.o1)
+    let goneBack = try #require(list.pointerLetGo)
+    let o1Frame = try #require(list.frames.rows[o1Row])
+    #expect(goneBack.settling(among: list.blocks, frames: list.frames, inSight: list.viewport) == .onto(o1Row, o1Frame))
 }
 
-/// A drag that leaves the content in sight and comes back lifts its row again, in the same press's session, and its
-/// release drops it once where it is let go.
+/// A drag that leaves the window puts its lift down, the mark and the tint with it, and a release out there drops
+/// nothing and settles no copy.
+@Test func aPointerThatLeavesTheWindowPutsItsLiftDown() throws {
+    var list = try LiftedList(pane: true)
+    let house = TaskList.Model.BlockID.list(list.house)
+    let office = TaskList.Model.BlockID.list(list.office)
+    let start = list.centre(of: list.h1, in: house)
+    list.pointer(.moved(from: start, to: list.centre(of: list.o1, in: office)))
+    #expect(list.lift?.slot == .into(office))
+    list.pointer(.movedOutOfWindow(from: start))
+    #expect(list.lift == nil)
+    list.pointer(.released)
+    #expect(list.pointerLetGo == nil)
+    #expect(list.drops.isEmpty)
+    #expect(list.rowIDs(of: house) == [list.h1, list.h2])
+}
+
+/// A drag that leaves the window has its lift put down, and when the pointer comes back the same press lifts its row
+/// again, in the same session; the release then drops it once, where it is let go.
 @Test func aPointerThatComesBackLiftsAgain() throws {
     var list = try LiftedList(pane: true)
     let house = TaskList.Model.BlockID.list(list.house)
@@ -186,6 +216,11 @@ import TaskListFeature
     list.pointer(.moved(from: start, to: list.centre(of: list.o1, in: office)))
     let session = try #require(list.lift?.session)
     list.pointer(.moved(from: start, to: CGPoint(x: list.viewport.maxX + 20, y: start.y)))
+    #expect(list.lift?.slot == nil)
+    list.pointer(.moved(from: start, to: list.centre(of: list.o1, in: office)))
+    #expect(list.lift?.session == session)
+    #expect(list.lift?.slot == .into(office))
+    list.pointer(.movedOutOfWindow(from: start))
     #expect(list.lift == nil)
     list.pointer(.moved(from: start, to: list.centre(of: list.o1, in: office)))
     #expect(list.lift?.task == list.h1)

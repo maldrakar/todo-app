@@ -20,8 +20,12 @@ struct LiftedList {
     /// The pointer's press under way, as the Mac's drag keeps it from its first move to its end.
     private(set) var pointerPress: RowPointerPress?
 
-    /// The part of the content in sight, in its own coordinates, which the Mac's drag lets go of nothing outside: the
-    /// whole of what the layout draws until a test scrolls it.
+    /// The lift the pointer's last event ended, as the release found it, whose copy the Mac's drag settles
+    /// (`RowPointerDrag`'s release), and nil after an event that ended none.
+    private(set) var pointerLetGo: RowLift?
+
+    /// The part of the content in sight, in its own coordinates, outside which the Mac's drag lands nothing, and a
+    /// release drops nothing: the whole of what the layout draws until a test scrolls it.
     private(set) var viewport: CGRect
 
     private var scrolled: [TaskList.Model.BlockID: CGFloat] = [:]
@@ -258,7 +262,7 @@ struct LiftedList {
     /// A call of the drop's delegate, in a session, handed on as the screen's delegate hands it, where it means a
     /// stage.
     mutating func hear(_ call: RowDragSessions.Call, session: String?, in sessions: RowDragSessions) {
-        if let phase = sessions.phase(for: call, session: session, lift: lift) { press(phase) }
+        if let phase = sessions.phase(for: call, session: session, lift: lift, among: blocks) { press(phase) }
     }
 
     /// One stage of the drag, as the screen's delegate hands it on, over the frames of what is drawn now.
@@ -275,6 +279,7 @@ struct LiftedList {
             event, from: pointerPress, lift: lift, among: blocks, frames: frames, viewport: viewport
         )
         pointerPress = step.press
+        pointerLetGo = if case .ended? = step.phase { lift } else { nil }
         if let phase = step.phase { press(phase) }
     }
 

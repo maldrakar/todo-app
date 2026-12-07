@@ -43,12 +43,14 @@ struct BlockRowID: Hashable {
 struct RowLift: Equatable {
     /// A stage of the drag, as its drop's delegate reports it (`RowDragSessions`) or the Mac's pointer does
     /// (`RowPointerPress`), with the point in the content's own coordinates where it has one: the drag is first seen,
-    /// moves, is let go once, or leaves. The drag's item says what is carried (`RowSystemDrag`) and the first point
-    /// over the scroll view says where, since the drag has no other beginning that a press which opens the menu instead
-    /// does not also have (spike #174); the pointer's press says both at its first move.
+    /// moves, moves outside the content in sight, where the Mac's pointer still carries it and it lands nowhere (#220),
+    /// is let go once, or leaves. The drag's item says what is carried (`RowSystemDrag`) and the first point over the
+    /// scroll view says where, since the drag has no other beginning that a press which opens the menu instead does not
+    /// also have (spike #174); the pointer's press says both at its first move.
     enum Phase {
         case began(task: TaskID, block: TaskList.Model.BlockID, session: String, at: CGPoint)
         case changed(CGPoint)
+        case outside
         case ended
         case cancelled
     }
@@ -163,8 +165,9 @@ struct RowLift: Equatable {
 
     /// The drag after a stage, among the blocks drawn and the frames they last reported, and the drop that stage
     /// reports: the first point lifts the row the drag's item named, where it is still drawn and lifts; a move moves
-    /// the slot; the release reports the drop once, where there is a slot, and puts the task down; and a cancel puts it
-    /// down and reports nothing. A stage with no task lifted moves nothing.
+    /// the slot, and one outside the content in sight takes it away, the task still lifted; the release reports the
+    /// drop once, where there is a slot, and puts the task down; and a cancel puts it down and reports nothing. A stage
+    /// with no task lifted moves nothing.
     static func after(
         _ phase: Phase, from lift: RowLift?, among blocks: [TaskList.Model.Block], frames: Frames
     ) -> (lift: RowLift?, drop: TaskList.UserAction?) {
@@ -177,6 +180,8 @@ struct RowLift: Equatable {
             )
         case .changed(let point):
             (lift?.moved(to: point, among: blocks, frames: frames), nil)
+        case .outside:
+            (lift?.moved(to: nil, among: blocks, frames: frames), nil)
         case .ended:
             (nil, lift?.drop)
         case .cancelled:
@@ -198,16 +203,23 @@ struct RowLift: Equatable {
         blocks.first { $0.id == source }?.rows.first { $0.id == task }
     }
 
-    private func moved(to point: CGPoint, among blocks: [TaskList.Model.Block], frames: Frames) -> RowLift {
+    /// The lift with the slot the point names, and with none where there is no point, the drag being outside the
+    /// content in sight.
+    private func moved(to point: CGPoint?, among blocks: [TaskList.Model.Block], frames: Frames) -> RowLift {
         var moved = self
-        moved.slot = Self.block(at: point, among: blocks, frames: frames).flatMap { block in
+        moved.slot = point.flatMap { slot(at: $0, among: blocks, frames: frames) }
+        return moved
+    }
+
+    /// Where the task would land with the drag at the point, among the blocks drawn and the frames they last reported.
+    private func slot(at point: CGPoint, among blocks: [TaskList.Model.Block], frames: Frames) -> Slot? {
+        Self.block(at: point, among: blocks, frames: frames).flatMap { block in
             guard block.takesDrop else { return nil }
             guard block.id == source else { return .into(block.id) }
             guard block.keepsDroppedPlace else { return nil }
             let rows = block.rows.map(\.id).filter { $0 != task }
             return .place(block.id, after: Self.place(at: point.y, among: rows, of: block, frames: frames))
         }
-        return moved
     }
 
     /// The block whose frame holds the point, or the nearest, and nil with no block laid out.
@@ -273,6 +285,14 @@ struct RowLift: Equatable {
             }
         }
 
+        /// How wide a copy of the size stands once it has settled: as wide as the row, or as it was.
+        func width(forCopyOf size: CGSize) -> CGFloat {
+            switch self {
+            case .onto(_, let frame): frame.width
+            case .toward: size.width
+            }
+        }
+
         /// Whether the copy settles turned into the row, neither lifted nor fading.
         var turnsIntoRow: Bool {
             switch self {
@@ -329,9 +349,9 @@ struct RowLift: Equatable {
 /// which reaches the drop's delegate through the drag's local item, so that a lift is tied to its drag: a second finger
 /// pressing another row begins another session and takes nothing from the first, and another window's drag of the
 /// private type names a session this screen did not begin. What each call of the delegate means is one step,
-/// `phase(for:session:lift:)`, which knows no platform (`RowLiftTests`). A session is no drag until the delegate hears
-/// it; a drag's end forgets its own, and a drop all of them. A session outlives a lift that ended with no release, the
-/// drag having left the scroll view: it may come back.
+/// `phase(for:session:lift:among:)`, which knows no platform (`RowLiftTests`). A session is no drag until the delegate
+/// hears it; a drag's end forgets its own, and a drop all of them. A session outlives a lift that ended with no
+/// release, the drag having left the scroll view: it may come back.
 ///
 /// `RowDragSessions` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
 /// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.1 (2026-11-07).
@@ -361,9 +381,13 @@ struct RowDragSessions {
         rows[session] = nil
     }
 
-    /// The stage a call of the delegate is, in the session it names, nil for one that moves nothing: a session this
-    /// screen did not begin, or any other than the one a lift stands for.
-    func phase(for call: Call, session: String?, lift: RowLift?) -> RowLift.Phase? {
+    /// The stage a call of the delegate is, in the session it names, among the blocks drawn, nil for one that moves
+    /// nothing: a session this screen did not begin, or any other than the one a lift stands for. A release whose row
+    /// the blocks no longer draw as one that lifts, its task completed in another window during the drag, is a cancel,
+    /// which puts the lift down at once and drops nothing, as the first point lifts no such row (#221).
+    func phase(
+        for call: Call, session: String?, lift: RowLift?, among blocks: [TaskList.Model.Block]
+    ) -> RowLift.Phase? {
         guard let session, let row = rows[session] else { return nil }
         let isItsLift = lift?.session == session
         switch call {
@@ -371,7 +395,8 @@ struct RowDragSessions {
             if lift == nil { return .began(task: row.task, block: row.block, session: session, at: point) }
             return isItsLift ? .changed(point) : nil
         case .released:
-            return isItsLift ? .ended : nil
+            guard isItsLift else { return nil }
+            return lift?.row(among: blocks)?.lift == nil ? .cancelled : .ended
         case .left:
             return isItsLift ? .cancelled : nil
         }
