@@ -34,9 +34,9 @@ extension UTType {
 /// sight or into its block's tinted area, fading as it goes. The system reports its motion done about a second after
 /// it looks done, and holds its preview over the window till then: a person who went back at once saw the copy over
 /// the next screen (the owner's iPhone, 2026-11-14). So the copy is put out, and its row shown, once the motion looks
-/// done (`glide`), and when the screen is taken down. A drop that lands plays the lift's impact; one that lands nothing
-/// plays none. The board, which the system's scroll left between two columns, comes to rest on one as the copy settles,
-/// and the copy goes where its card will stand.
+/// done (`TaskLiftStyle.systemSettleDuration`), and when the drag is taken down with its layout or its screen. A drop
+/// that lands plays the lift's impact; one that lands nothing plays none. The board, which the system's scroll left
+/// between two columns, comes to rest on one as the copy settles, and the copy goes where its card will stand.
 @MainActor
 final class RowSystemDrag: NSObject {
     /// What the screen hands the drag at each pass: the blocks drawn, the lift and the rows a copy settles between,
@@ -82,8 +82,8 @@ final class RowSystemDrag: NSObject {
     private lazy var drop = UIDropInteraction(delegate: self)
     private lazy var menu = UIContextMenuInteraction(delegate: self)
 
-    /// The row let go, as it stood before its drop, and where its copy goes, from the drop to the system's asking for
-    /// its preview.
+    /// The row let go, as it stood before its drop, and where its copy goes, from the drop to the start of the system's
+    /// motion of the copy, which goes on its lift's time (`settle`).
     private var dropped: (source: Source, settling: RowLift.Settling?)?
 
     /// How far the board will still move across once it settles, from the drop to the preview's target, whose place in
@@ -94,11 +94,6 @@ final class RowSystemDrag: NSObject {
     /// point. The system shows that preview's view as it stands, so hiding the picture puts the copy out at once,
     /// however long the system keeps the preview (the iOS 26.3 simulator, 2026-11-14).
     private var settlingCopy: (picture: UIView, fades: Bool)?
-
-    /// How long the system's motion of a copy let go looks to last, after which its copy is put out: it reached its row
-    /// within four tenths of a second, a card's in three, and reports that motion done about a second after (the iOS
-    /// 26.3 simulator, 2026-11-14).
-    private static let glide = Duration.milliseconds(500)
 
     /// The row the menu stands on, from the menu's configuration to its end.
     private var menuRow: Source?
@@ -121,11 +116,19 @@ final class RowSystemDrag: NSObject {
         self.scrollView = scrollView
     }
 
+    /// Takes the interactions off the scroll view they stood on, as the drag goes with its layout or moves to another.
+    /// A copy still settling goes with them, and the rows it settles between show again: the ends that would show them
+    /// reach this drag weakly, and the screen's state they stand hidden in outlives it, a change of Show as taking down
+    /// the layout that owns it and not the screen (#221). They show on the next turn of the main actor, this running as
+    /// SwiftUI takes the layout down, inside its update, and where they still stand hidden.
     func uninstall() {
-        // A copy still settling goes with the screen, and its rows show again on its end, whose state goes with the
-        // screen too, written to then.
         settlingCopy?.picture.isHidden = true
         settlingCopy = nil
+        if let settling = screen?.settling, let rows = settling.wrappedValue {
+            Task { @MainActor in
+                if settling.wrappedValue == rows { settling.wrappedValue = nil }
+            }
+        }
         guard let scrollView else { return }
         scrollView.removeInteraction(menu)
         scrollView.removeInteraction(drag)
@@ -255,15 +258,17 @@ final class RowSystemDrag: NSObject {
     }
 
     /// Fades the copy going toward a point with the system's motion, and puts the copy out and shows the row it settled
-    /// onto once that motion looks done (`glide`), or once the system says it is, if that comes first.
-    private func settle(with animator: UIDragAnimating, onto row: BlockRowID?) {
+    /// onto once that motion looks done, by the lift's time (`TaskLiftStyle.systemSettleDuration`), or once the system
+    /// says it is, if that comes first or no lift gives a time.
+    private func settle(with animator: UIDragAnimating, onto row: BlockRowID?, lift: TaskLiftStyle?) {
         let picture = settlingCopy?.picture
         if let picture, settlingCopy?.fades == true {
             animator.addAnimations { picture.alpha = 0 }
         }
         animator.addCompletion { [weak self] _ in self?.endSettling(picture, onto: row) }
+        guard let lift else { return }
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.glide)
+            try? await Task.sleep(for: .seconds(lift.systemSettleDuration))
             self?.endSettling(picture, onto: row)
         }
     }
@@ -293,7 +298,7 @@ final class RowSystemDrag: NSObject {
     private func hear(_ call: RowDragSessions.Call, _ session: UIDropSession) {
         guard let screen, let dragState,
               let phase = dragState.sessions.phase(
-                  for: call, session: self.session(of: session), lift: screen.lift.wrappedValue
+                  for: call, session: self.session(of: session), lift: screen.lift.wrappedValue, among: screen.blocks
               )
         else { return }
         step(phase)
@@ -387,7 +392,8 @@ extension RowSystemDrag: UIDragInteractionDelegate {
     func dragInteraction(
         _ interaction: UIDragInteraction, item: UIDragItem, willAnimateCancelWith animator: UIDragAnimating
     ) {
-        settle(with: animator, onto: (item.localObject as? Item)?.row)
+        let row = (item.localObject as? Item)?.row
+        settle(with: animator, onto: row, lift: row.flatMap(source(of:))?.lift)
     }
 
     /// The drag is over, dropped or not: its lift, where it still stands, is put down, as when it leaves the scroll
@@ -399,7 +405,9 @@ extension RowSystemDrag: UIDragInteractionDelegate {
         guard let screen, let dragState, let token = (session.items.first?.localObject as? Item)?.session else {
             return
         }
-        if let phase = dragState.sessions.phase(for: .left, session: token, lift: screen.lift.wrappedValue) {
+        if let phase = dragState.sessions.phase(
+            for: .left, session: token, lift: screen.lift.wrappedValue, among: screen.blocks
+        ) {
             step(phase)
         }
         dragState.sessions.forget(token)
@@ -432,13 +440,22 @@ extension RowSystemDrag: UIDropInteractionDelegate {
     /// hidden (`RowSettling`) before the drop is sent, the drop sent on the slot's motion and the board settled, and
     /// where the copy goes read from the layout the drop makes, which laying the window out now gives at once (the iOS
     /// 26.3 simulator, 2026-11-13). The frame the row it settles onto kept from before it left its block, if it did,
-    /// is forgotten first, so that a row the drop does not lay out is not settled onto where it stood then.
+    /// is forgotten first, so that a row the drop does not lay out is not settled onto where it stood then. A release
+    /// with no row to settle from, its task completed in another window during the drag, settles nothing: its stage,
+    /// a cancel there (`RowDragSessions`), puts the lift down at once, its mark and its block's tint with it, where it
+    /// stood until the system's motion ended, a second later (#221).
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         if let point = point(of: session) { hear(.moved(point), session) }
         guard let screen, let dragState, let released = screen.lift.wrappedValue,
-              let phase = dragState.sessions.phase(for: .released, session: self.session(of: session), lift: released),
-              let source = source(of: BlockRowID(block: released.source, task: released.task))
+              let phase = dragState.sessions.phase(
+                  for: .released, session: self.session(of: session), lift: released, among: screen.blocks
+              )
         else { return }
+        guard let source = source(of: BlockRowID(block: released.source, task: released.task)) else {
+            step(phase)
+            dragState.sessions.forget()
+            return
+        }
         if released.slot != nil { impact?.impactOccurred() }
         let row = BlockRowID(block: released.slot?.block ?? released.source, task: released.task)
         dragState.frames.forgetRow(row, notDrawnBy: screen.blocks)
@@ -461,10 +478,7 @@ extension RowSystemDrag: UIDropInteractionDelegate {
         _ interaction: UIDropInteraction, previewForDropping item: UIDragItem,
         withDefault defaultPreview: UITargetedDragPreview
     ) -> UITargetedDragPreview? {
-        defer {
-            dropped = nil
-            boardShift = 0
-        }
+        defer { boardShift = 0 }
         guard let dropped else { return defaultPreview }
         return preview(settling: dropped.settling, from: dropped.source) ?? defaultPreview
     }
@@ -472,7 +486,8 @@ extension RowSystemDrag: UIDropInteractionDelegate {
     func dropInteraction(
         _ interaction: UIDropInteraction, item: UIDragItem, willAnimateDropWith animator: UIDragAnimating
     ) {
-        settle(with: animator, onto: screen?.settling.wrappedValue?.onto)
+        settle(with: animator, onto: screen?.settling.wrappedValue?.onto, lift: dropped?.source.lift)
+        dropped = nil
     }
 }
 

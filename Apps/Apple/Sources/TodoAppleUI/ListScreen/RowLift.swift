@@ -361,9 +361,13 @@ struct RowDragSessions {
         rows[session] = nil
     }
 
-    /// The stage a call of the delegate is, in the session it names, nil for one that moves nothing: a session this
-    /// screen did not begin, or any other than the one a lift stands for.
-    func phase(for call: Call, session: String?, lift: RowLift?) -> RowLift.Phase? {
+    /// The stage a call of the delegate is, in the session it names, among the blocks drawn, nil for one that moves
+    /// nothing: a session this screen did not begin, or any other than the one a lift stands for. A release whose row
+    /// the blocks no longer draw as one that lifts, its task completed in another window during the drag, is a cancel,
+    /// which puts the lift down at once and drops nothing, as the first point lifts no such row (#221).
+    func phase(
+        for call: Call, session: String?, lift: RowLift?, among blocks: [TaskList.Model.Block]
+    ) -> RowLift.Phase? {
         guard let session, let row = rows[session] else { return nil }
         let isItsLift = lift?.session == session
         switch call {
@@ -371,7 +375,8 @@ struct RowDragSessions {
             if lift == nil { return .began(task: row.task, block: row.block, session: session, at: point) }
             return isItsLift ? .changed(point) : nil
         case .released:
-            return isItsLift ? .ended : nil
+            guard isItsLift else { return nil }
+            return lift?.row(among: blocks)?.lift == nil ? .cancelled : .ended
         case .left:
             return isItsLift ? .cancelled : nil
         }
