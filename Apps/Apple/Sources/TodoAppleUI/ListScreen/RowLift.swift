@@ -43,12 +43,14 @@ struct BlockRowID: Hashable {
 struct RowLift: Equatable {
     /// A stage of the drag, as its drop's delegate reports it (`RowDragSessions`) or the Mac's pointer does
     /// (`RowPointerPress`), with the point in the content's own coordinates where it has one: the drag is first seen,
-    /// moves, is let go once, or leaves. The drag's item says what is carried (`RowSystemDrag`) and the first point
-    /// over the scroll view says where, since the drag has no other beginning that a press which opens the menu instead
-    /// does not also have (spike #174); the pointer's press says both at its first move.
+    /// moves, moves outside the content in sight, where the Mac's pointer still carries it and it lands nowhere (#220),
+    /// is let go once, or leaves. The drag's item says what is carried (`RowSystemDrag`) and the first point over the
+    /// scroll view says where, since the drag has no other beginning that a press which opens the menu instead does not
+    /// also have (spike #174); the pointer's press says both at its first move.
     enum Phase {
         case began(task: TaskID, block: TaskList.Model.BlockID, session: String, at: CGPoint)
         case changed(CGPoint)
+        case outside
         case ended
         case cancelled
     }
@@ -163,8 +165,9 @@ struct RowLift: Equatable {
 
     /// The drag after a stage, among the blocks drawn and the frames they last reported, and the drop that stage
     /// reports: the first point lifts the row the drag's item named, where it is still drawn and lifts; a move moves
-    /// the slot; the release reports the drop once, where there is a slot, and puts the task down; and a cancel puts it
-    /// down and reports nothing. A stage with no task lifted moves nothing.
+    /// the slot, and one outside the content in sight takes it away, the task still lifted; the release reports the
+    /// drop once, where there is a slot, and puts the task down; and a cancel puts it down and reports nothing. A stage
+    /// with no task lifted moves nothing.
     static func after(
         _ phase: Phase, from lift: RowLift?, among blocks: [TaskList.Model.Block], frames: Frames
     ) -> (lift: RowLift?, drop: TaskList.UserAction?) {
@@ -177,6 +180,8 @@ struct RowLift: Equatable {
             )
         case .changed(let point):
             (lift?.moved(to: point, among: blocks, frames: frames), nil)
+        case .outside:
+            (lift?.moved(to: nil, among: blocks, frames: frames), nil)
         case .ended:
             (nil, lift?.drop)
         case .cancelled:
@@ -198,16 +203,23 @@ struct RowLift: Equatable {
         blocks.first { $0.id == source }?.rows.first { $0.id == task }
     }
 
-    private func moved(to point: CGPoint, among blocks: [TaskList.Model.Block], frames: Frames) -> RowLift {
+    /// The lift with the slot the point names, and with none where there is no point, the drag being outside the
+    /// content in sight.
+    private func moved(to point: CGPoint?, among blocks: [TaskList.Model.Block], frames: Frames) -> RowLift {
         var moved = self
-        moved.slot = Self.block(at: point, among: blocks, frames: frames).flatMap { block in
+        moved.slot = point.flatMap { slot(at: $0, among: blocks, frames: frames) }
+        return moved
+    }
+
+    /// Where the task would land with the drag at the point, among the blocks drawn and the frames they last reported.
+    private func slot(at point: CGPoint, among blocks: [TaskList.Model.Block], frames: Frames) -> Slot? {
+        Self.block(at: point, among: blocks, frames: frames).flatMap { block in
             guard block.takesDrop else { return nil }
             guard block.id == source else { return .into(block.id) }
             guard block.keepsDroppedPlace else { return nil }
             let rows = block.rows.map(\.id).filter { $0 != task }
             return .place(block.id, after: Self.place(at: point.y, among: rows, of: block, frames: frames))
         }
-        return moved
     }
 
     /// The block whose frame holds the point, or the nearest, and nil with no block laid out.
@@ -270,6 +282,14 @@ struct RowLift: Equatable {
             switch self {
             case .onto(_, let frame): frame.origin
             case .toward(let point): CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+            }
+        }
+
+        /// How wide a copy of the size stands once it has settled: as wide as the row, or as it was.
+        func width(forCopyOf size: CGSize) -> CGFloat {
+            switch self {
+            case .onto(_, let frame): frame.width
+            case .toward: size.width
             }
         }
 

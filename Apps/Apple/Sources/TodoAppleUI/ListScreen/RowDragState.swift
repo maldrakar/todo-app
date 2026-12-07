@@ -140,9 +140,9 @@ final class RowDragState {
     var viewportSize = CGSize.zero
     var contentOrigin = CGPoint.zero
 
-    /// The part of the content in sight, in its own coordinates, its scroll view's margins included, which the
-    /// pointer's drag lets go of nothing outside: none until the scroll view reports its size, so that no press lifts
-    /// a row before.
+    /// The part of the content in sight, in its own coordinates, its scroll view's margins included, outside which
+    /// the pointer's drag lands nothing, and a release drops nothing: none until the scroll view reports its size, so
+    /// that no press lifts a row before.
     var viewport: CGRect {
         CGRect(origin: CGPoint(x: -contentOrigin.x, y: -contentOrigin.y), size: viewportSize)
     }

@@ -11,18 +11,21 @@ import TaskListFeature
 /// `after(_:from:lift:among:frames:viewport:)`, which knows no platform (`RowPointerTests`): a press that began on no
 /// row lifts nothing at any move, nor does one that began on a row that does not lift, an open card.
 ///
-/// Outside the part of the content in sight, over the sidebar, the window's bar or beyond the window, the pointer lets
-/// go of nothing, as the system's drag does once it leaves the screen's scroll view: its lift is put down, the mark and
-/// the tint with it, and a release there drops nothing; come back, it lifts the row again in the same session (the
-/// controller's ruling R218). The nearest block, which a point in sight lands in, may be out of sight from there.
+/// Outside the part of the content in sight, over the sidebar or the window's bar, the pointer still carries its lift
+/// and lands it nowhere, as over a block that takes no drop: the mark and the tint go, and a release there drops
+/// nothing and the copy goes back to its row (#220). The nearest block, which a point in sight lands in, may be out of
+/// sight from there. Beyond the window, the lift is put down, as the system's drag puts it down once it leaves the
+/// screen's scroll view, and a release there settles nothing; come back, the pointer lifts the row again in the same
+/// session (the controller's ruling R218).
 ///
 /// `RowPointerPress` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
 /// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.1 (2026-11-09).
 struct RowPointerPress {
     /// An event of the pointer's drag, as the gesture hands it on: the pointer, pressed at a point, has moved to
-    /// another past SwiftUI's distance; it is let go; or SwiftUI has cancelled the drag.
+    /// another past SwiftUI's distance, or out of the window; it is let go; or SwiftUI has cancelled the drag.
     enum Event {
         case moved(from: CGPoint, to: CGPoint)
+        case movedOutOfWindow(from: CGPoint)
         case released
         case cancelled
     }
@@ -62,6 +65,9 @@ struct RowPointerPress {
         case .moved(let start, let point):
             let press = press ?? RowPointerPress(at: start, among: blocks, frames: frames)
             return (press, press.phase(at: point, lift: lift, viewport: viewport))
+        case .movedOutOfWindow(let start):
+            let press = press ?? RowPointerPress(at: start, among: blocks, frames: frames)
+            return (press, press.phase(at: nil, lift: lift, viewport: viewport))
         case .released:
             let isItsLift = lift != nil && lift?.session == press?.session
             return (nil, isItsLift ? .ended : .cancelled)
@@ -70,13 +76,15 @@ struct RowPointerPress {
         }
     }
 
-    /// The stage a move of the pointer to the point is: outside the content in sight the press's lift put down; in it
-    /// the press's row lifted where no task is, the lift moved where it is the press's; and nothing for a press that
-    /// began on no row or for another session's lift.
-    private func phase(at point: CGPoint, lift: RowLift?, viewport: CGRect) -> RowLift.Phase? {
+    /// The stage a move of the pointer to the point is, nil being out of the window: there the press's lift put down;
+    /// outside the content in sight the lift carried where nothing lands, where it is the press's; in it the press's row
+    /// lifted where no task is, the lift moved where it is the press's; and nothing for a press that began on no row or
+    /// for another session's lift.
+    private func phase(at point: CGPoint?, lift: RowLift?, viewport: CGRect) -> RowLift.Phase? {
         guard let row else { return nil }
         let isItsLift = lift?.session == session
-        guard viewport.contains(point) else { return isItsLift ? .cancelled : nil }
+        guard let point else { return isItsLift ? .cancelled : nil }
+        guard viewport.contains(point) else { return isItsLift ? .outside : nil }
         guard lift != nil else { return .began(task: row.task, block: row.block, session: session, at: point) }
         return isItsLift ? .changed(point) : nil
     }
