@@ -47,6 +47,22 @@ The WebAssembly SDK is installed once with `swift sdk install <url> --checksum <
 
 `--disable-xctest` skips nothing, since every test here is swift-testing. It keeps the wasm32 run working on macOS when `--filter` is added: without it, a filtered run there calls Xcode's `swiftpm-xctest-helper` on the test bundle, which cannot load one built for wasm32 (#76).
 
+## Checking a change
+
+One command runs the local checks of the whole repository, from any directory:
+
+```sh
+scripts/check.sh
+```
+
+It builds the root package and runs its suite on the host, and on macOS runs the suite of `Apps/Apple` too, each step
+announced as it starts; it stops at the first that fails, names it and exits non-zero, and ends with "check: every step
+passed". It runs them with swiftly's `swift` where swiftly is installed, which picks the toolchain `.swift-version`
+pins, and with the `swift` on the `PATH` otherwise, and refuses to start when that toolchain is not the pinned version.
+The Apple SDK is the one `xcode-select` or `DEVELOPER_DIR` names. It leaves the wasm32 suite, the size budget and the
+Xcode project's build to CI, below, and the list screen's walks to `scripts/ui-walks.sh`. The orchestrator's test
+gate runs it in an implementer's worktree before it accepts the report, as `.claude/test-command` says.
+
 ## Trying the core
 
 `todo` is the command-line demo of the core and the runnable part of `M1`: every command goes through the
