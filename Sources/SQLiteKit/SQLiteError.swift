@@ -11,8 +11,18 @@ public struct SQLiteError: Error, Equatable, Sendable {
     }
 
     /// Builds the error for the last failed call on a connection.
+    ///
+    /// The message is the connection's only when the connection holds the code the call returned. Some calls refuse
+    /// without writing their error to the connection, `sqlite3_create_function_v2` with a name over 255 bytes among
+    /// them, and the connection then still holds the call before it, its success or another failure. The error then
+    /// takes SQLite's text for its own code, as it does when there is no connection at all. The primary codes are
+    /// compared so that the rule does not depend on whether extended result codes are on.
     init(handle: OpaquePointer?, code: Int32) {
         self.code = code
-        self.message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite error \(code)"
+        guard let handle, sqlite3_errcode(handle) & 0xff == code & 0xff else {
+            self.message = String(cString: sqlite3_errstr(code))
+            return
+        }
+        self.message = String(cString: sqlite3_errmsg(handle))
     }
 }
