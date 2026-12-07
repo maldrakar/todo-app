@@ -1,6 +1,6 @@
 # Plan: Topic
 
-- Status: Draft | Approved
+- Status: Draft | Merged YYYY-MM-DD
 - Spec: `docs/specs/<topic>.md`, approved YYYY-MM-DD
 - Epic: #N
 
@@ -12,14 +12,26 @@ section is history; a departure is stated in the task's pull request and
 fixed forward into the sections that depend on it, never back into the
 shipped one (`docs/process.md`, sections 6 and 7).
 
-> Written by hand from this template, not from superpowers:writing-plans,
-> whose task format is the full code of every step. From that skill keep
-> the file map, the task right-sizing, the consumed and produced
-> interfaces and the self-review against the spec. Executed task by
-> task, one sub-issue per branch and pull request, with
-> superpowers:subagent-driven-development or superpowers:executing-plans,
-> which read the global constraints, the spec and the task's section and
-> need no step-level code.
+A plan is written by hand from this template, and it holds four things
+besides the task sections:
+
+- A file map: for every file the plan creates or changes, the tasks that
+  change it, so that a task knows who else touches its files.
+- Tasks sized so that one is one issue, one branch and one pull request,
+  and its section stays within 50 to 100 lines. A task that needs more
+  is split; one that is a few lines is folded into its neighbour.
+- For every task, the interfaces it produces for later tasks, as
+  signatures, and the ones it consumes from earlier tasks, named by task
+  and symbol.
+- A self-review against the spec at the end, which names the task that
+  covers each section of the spec and states every deviation.
+
+A plan is executed task by task, as `docs/process.md` describes (section
+5: the tasks become the sub-issues of the epic; section 6: branch,
+test-first work, the second agent's review, the pull request that closes
+the issue, and "Working from a plan"). The implementer, and the second
+agent that reviews its diff, read the global constraints, the spec, the
+task's section and `docs/style.md`. The section needs no step-level code.
 
 ## Global constraints
 
@@ -40,7 +52,8 @@ from.
 | - | ----- | ----- | ------ | ---------- |
 | 1 |       |       |        |            |
 
-The owner reviews this table and the interface of every task below.
+The second agent's review of the plan covers this table and the
+interface of every task below (`docs/process.md`, section 7).
 
 ### Task 1: Title
 
@@ -50,7 +63,9 @@ The owner reviews this table and the interface of every task below.
 
 **Interface.** Signatures only: the types, methods, errors and their
 visibility that later tasks or the outside call. Nothing without a
-caller in this task or in a named later one.
+caller in this task or in a named later one. What the task consumes from
+earlier tasks is named here by task and symbol, not repeated as
+signatures.
 
 ```swift
 public struct Example {

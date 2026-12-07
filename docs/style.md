@@ -3,9 +3,11 @@
 Rules the owner's reviews have established, written down so that a diff
 meets them before the owner sees it. They bind the engineer and every
 agent that implements or reviews a diff, and both get this file before
-they start. The owner edits it directly. A rule that a review
-establishes twice is added here in the pull request that got the review.
-Each rule names the review that set it.
+they start. The owner edits it directly. A new rule, or a change to one,
+is the owner's: the engineer proposes it in a pull request labeled
+`needs-owner`, for example when reviews find the same fault twice. An
+example or a clarification under an existing rule is the engineer's to
+add. Each rule names the review that set it.
 
 ## Surface
 
