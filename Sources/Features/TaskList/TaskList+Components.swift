@@ -164,7 +164,7 @@ extension TaskList {
                 naming.draft, placeholder: "", font: .sectionTitle, color: block.color.glyph, background: background,
                 height: style.height - style.topPadding - style.bottomPadding, padding: 0,
                 submitted: .listNameFieldSubmitted, cancelled: .listNameFieldCancelled,
-                focusLost: .listNameFieldLostFocus
+                focusLost: .listNameFieldLostFocus, selectsAllOnFocus: true
             )
         } else {
             nil
@@ -252,11 +252,11 @@ extension TaskList {
     }
 
     /// A field with no ring of its own, on what it stands on, drawn by the line of what it stands in: a card's three
-    /// and a list's name's.
+    /// and a list's name's, which alone selects what it holds as it takes the focus.
     static func plainField(
         _ text: String, placeholder: String, font: DesignSystem.Font, color: DesignSystem.Color,
         background: DesignSystem.Color, height: Double, padding: Double, submitted: UserAction, cancelled: UserAction,
-        focusLost: UserAction
+        focusLost: UserAction, selectsAllOnFocus: Bool
     ) -> TextFieldModel<UserAction> {
         TextFieldModel(
             text: text, placeholder: placeholder,
@@ -265,7 +265,7 @@ extension TaskList {
                 height: height, padding: padding, cornerRadius: 0,
                 ring: LineStyle(color: background, width: 0, dash: [])
             ),
-            submitted: submitted, cancelled: cancelled, focusLost: focusLost
+            submitted: submitted, cancelled: cancelled, focusLost: focusLost, selectsAllOnFocus: selectsAllOnFocus
         )
     }
 

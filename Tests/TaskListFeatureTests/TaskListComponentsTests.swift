@@ -680,7 +680,7 @@ private func deleteMenu(_ id: TaskID) -> MenuModel<Action> {
                 font: font, color: color, placeholder: .placeholder, background: .surface, minimumWidth: 0,
                 height: height, padding: padding, cornerRadius: 0, ring: LineStyle(color: .surface, width: 0, dash: [])
             ),
-            submitted: submitted, cancelled: cancelled, focusLost: focusLost
+            submitted: submitted, cancelled: cancelled, focusLost: focusLost, selectsAllOnFocus: false
         )
     }
     func pill(_ icon: DesignSystem.Icon, size: Double, iconColor: DesignSystem.Color, _ text: String, font: DesignSystem.Font = .pill) -> PillModel {
@@ -792,7 +792,8 @@ private func deleteMenu(_ id: TaskID) -> MenuModel<Action> {
 }
 
 /// A list being named has the field in its header's place, in the list's glyph colour in the section title, with no
-/// placeholder, in a list and in a column (`Phone.dc.html`, the block's and the column's name field).
+/// placeholder, selecting "New list" so that what is typed replaces it, in a list and in a column (`Phone.dc.html`, the
+/// block's and the column's name field, and its `selectAll`).
 @Test func theNameFieldStandsInTheHeadersPlace() throws {
     let store = try makeStore()
     let parent = try store.createView(NewTaskView(title: "Projects", color: .indigo, filter: .status([.open])))
@@ -807,7 +808,8 @@ private func deleteMenu(_ id: TaskID) -> MenuModel<Action> {
                 minimumWidth: 0, height: height, padding: 0, cornerRadius: 0,
                 ring: LineStyle(color: background, width: 0, dash: [])
             ),
-            submitted: .listNameFieldSubmitted, cancelled: .listNameFieldCancelled, focusLost: .listNameFieldLostFocus
+            submitted: .listNameFieldSubmitted, cancelled: .listNameFieldCancelled, focusLost: .listNameFieldLostFocus,
+            selectsAllOnFocus: true
         )
     }
     #expect(block(.list(made), of: module.model)?.header?.field == field(background: .paper, height: 31))

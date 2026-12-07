@@ -17,7 +17,8 @@ extension TaskViewList {
     /// The rows a person sees as the screen draws them, an area's line or a list's row each, with the window and this
     /// person's session projected onto them: the numbers of the width; the counts, the grips and the menus as edit
     /// mode shows them, the menus with Open in New Window where a window can open beside this one; the folds; the
-    /// highlight on the row `highlighted` names; and the field, with its draft, on the row being renamed.
+    /// highlight on the row `highlighted` names; and the field, with its draft and whether it selects it as it takes
+    /// the focus, on the row being renamed.
     ///
     /// One pass in tree order, like the read, carrying the centres of the tiles of the branch it is in, so that each
     /// list's row has a guide under every ancestor's tile (`Phone.dc.html`, `guidesFor`): in tree order a row's
@@ -25,7 +26,7 @@ extension TaskViewList {
     /// line's own depth, so the line takes no guide and its lists stand under none.
     static func drawnRows(
         _ rows: [ReadRow], in width: WindowWidth, isEditing: Bool, counts: [ViewID: Int], collapsedViews: Set<ViewID>,
-        highlighted: ViewID?, rename: (id: ViewID, draft: String)?, opensWindowsBeside: Bool
+        highlighted: ViewID?, rename: (id: ViewID, draft: Draft)?, opensWindowsBeside: Bool
     ) -> [Model.Row] {
         let metrics = Metrics.of(width)
         var centres: [Double] = []
@@ -225,7 +226,7 @@ extension TaskViewList {
     /// the picker's. The picker draws no guides, so there `guides` is nil and the row and a row under it stand under
     /// none.
     private static func listRow(
-        _ row: ReadRow, _ metrics: Metrics, guides: [Double]?, end: RowEnd, draft: String?, isHighlighted: Bool,
+        _ row: ReadRow, _ metrics: Metrics, guides: [Double]?, end: RowEnd, draft: Draft?, isHighlighted: Bool,
         background: RowBackground, tap: UserAction, menu: MenuModel<UserAction>?
     ) -> ListRowModel<UserAction> {
         let level = metrics.level(atDepth: row.depth)
@@ -313,7 +314,7 @@ extension TaskViewList {
     /// area has none, the line alone being the whole of how it looks, but in edit mode, where it reads "Area", the
     /// label a tap renames it by (Lists screen spec, sections 1 and 3).
     private static func areaLine(
-        _ row: ReadRow, _ metrics: Metrics, isEditing: Bool, draft: String?, end: LineEnd, tap: UserAction,
+        _ row: ReadRow, _ metrics: Metrics, isEditing: Bool, draft: Draft?, end: LineEnd, tap: UserAction,
         menu: MenuModel<UserAction>?
     ) -> AreaLineModel<UserAction> {
         let line = metrics.line
@@ -349,21 +350,25 @@ extension TaskViewList {
         let endGap: Double
     }
 
+    /// What a row's field holds: the draft, and whether the field selects it as it takes the focus (`State.Rename`).
+    typealias Draft = (text: String, selectsAllOnFocus: Bool)
+
     /// The title field, where a name is typed, a list's row's title or an area's line's name: the draft, in the ink on
     /// the surface with the accent's ring, 2 pt, at its minimum width and at its sizes, sending Return, Esc and a lost
     /// focus as the field's three actions. What it sends as the person types is its view's to make from the text,
     /// `titleFieldChanged`.
     private static func titleField(
-        _ draft: String, placeholder: String, font: DesignSystem.Font, minimumWidth: Double, _ size: Metrics.FieldSize
+        _ draft: Draft, placeholder: String, font: DesignSystem.Font, minimumWidth: Double, _ size: Metrics.FieldSize
     ) -> TextFieldModel<UserAction> {
         TextFieldModel(
-            text: draft, placeholder: placeholder,
+            text: draft.text, placeholder: placeholder,
             style: FieldStyle(
                 font: font, color: .ink, placeholder: .placeholder, background: .surface, minimumWidth: minimumWidth,
                 height: size.height, padding: size.padding, cornerRadius: size.cornerRadius,
                 ring: LineStyle(color: .accent, width: 2, dash: [])
             ),
-            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus
+            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus,
+            selectsAllOnFocus: draft.selectsAllOnFocus
         )
     }
 

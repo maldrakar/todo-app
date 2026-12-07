@@ -35,19 +35,19 @@ extension TaskList {
                 card.typedTitle ?? task.title, placeholder: newTaskTitle, font: .rowTitleEmphasized,
                 color: isOpen ? .ink : .ink2, background: .surface, height: metrics.titleHeight,
                 padding: metrics.titlePadding, submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled,
-                focusLost: .titleFieldLostFocus
+                focusLost: .titleFieldLostFocus, selectsAllOnFocus: false
             ),
             notes: plainField(
                 card.typedNotes ?? card.notes, placeholder: "Notes", font: .notes, color: .ink2, background: .surface,
                 height: metrics.notesHeight, padding: 0, submitted: .notesFieldLostFocus, cancelled: .escapeKeyPressed,
-                focusLost: .notesFieldLostFocus
+                focusLost: .notesFieldLostFocus, selectsAllOnFocus: false
             ),
             subtasks: card.subtasks.map { subtask(of: $0, color, metrics) },
             subtaskField: card.subtaskDraft.map { draft in
                 plainField(
                     draft, placeholder: "Subtask", font: .notes, color: .ink, background: .surface,
                     height: metrics.subtaskFieldHeight, padding: 0, submitted: .subtaskFieldSubmitted,
-                    cancelled: .subtaskFieldCancelled, focusLost: .subtaskFieldLostFocus
+                    cancelled: .subtaskFieldCancelled, focusLost: .subtaskFieldLostFocus, selectsAllOnFocus: false
                 )
             },
             addSubtask: addRow(title: "Add subtask", action: .addSubtaskTapped, metrics.addSubtask),

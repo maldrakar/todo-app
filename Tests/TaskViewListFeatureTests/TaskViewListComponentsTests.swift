@@ -113,7 +113,8 @@ private func field(
             height: height, padding: padding, cornerRadius: cornerRadius,
             ring: LineStyle(color: .accent, width: 2, dash: [])
         ),
-        submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus
+        submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus,
+        selectsAllOnFocus: false
     )
 }
 

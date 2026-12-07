@@ -295,7 +295,7 @@ public final class TaskViewList: Routable {
             // report after a refused Return would clear the sentence the refusal had just set, and "A title
             // cannot be empty." would never stay on screen.
             guard let rename = state.rename, text != rename.draft else { return nil }
-            state.rename = State.Rename(id: rename.id, draft: text)
+            state.rename = State.Rename(id: rename.id, draft: text, selectsAllOnFocus: rename.selectsAllOnFocus)
             state.problem = nil
             return nil
         case .action(.titleFieldSubmitted), .action(.titleFieldLostFocus):
@@ -643,7 +643,7 @@ public final class TaskViewList: Routable {
     /// a second row move the field rather than open another one.
     private func openTitleField(on id: ViewID) {
         guard let row = state.rows.first(where: { $0.id == id }) else { return }
-        state.rename = State.Rename(id: id, draft: row.title)
+        state.rename = State.Rename(id: id, draft: row.title, selectsAllOnFocus: false)
         state.problem = nil
     }
 
@@ -825,7 +825,7 @@ public final class TaskViewList: Routable {
         // A peer can have deleted the view between the write and this read, and a field on a row that came
         // back deleted is a field on nothing.
         guard state.rows.contains(where: { $0.id == id }) else { return }
-        state.rename = State.Rename(id: id, draft: new.title)
+        state.rename = State.Rename(id: id, draft: new.title, selectsAllOnFocus: true)
     }
 
     /// The name a new list is born with. A constant because the row a person reads and the draft in the
@@ -884,7 +884,7 @@ public final class TaskViewList: Routable {
             let renaming = rename.flatMap { rename in shown.rows.contains { $0.id == rename.id } ? rename.id : nil }
             let drawn = TaskViewList.drawnRows(
                 shown.rows, in: width, isEditing: isEditing, counts: counts, collapsedViews: collapsedViews,
-                highlighted: highlighted, rename: rename.map { ($0.id, $0.draft) },
+                highlighted: highlighted, rename: rename.map { ($0.id, ($0.draft, $0.selectsAllOnFocus)) },
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
             return Model(
@@ -935,6 +935,10 @@ public final class TaskViewList: Routable {
         struct Rename {
             let id: ViewID
             let draft: String
+
+            /// Whether the field selects its draft as it takes the focus: the name a New List or a New Area made the
+            /// row with, which what is typed replaces, and not a name a Rename opened on (#192).
+            let selectsAllOnFocus: Bool
         }
     }
 
