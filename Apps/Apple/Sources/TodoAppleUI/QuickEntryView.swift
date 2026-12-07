@@ -30,6 +30,14 @@ struct QuickEntryView: View {
             HStack {
                 Spacer()
                 Button("Cancel") { send(.cancelButtonTapped) }
+                    #if !os(watchOS)
+                    // The cancel action, which the system defines as Esc on the Mac and on the iPad's keyboard,
+                    // untried there (#199). On macOS 27.2.1 (2026-12-08, Esc posted through the system's event tap)
+                    // the sheet closed itself on an Esc with the caret in the field, which is the binding's write of
+                    // false and so this Cancel too, and the shortcut heard an Esc with the focus off the field; on
+                    // macOS 26.7.1 the sheet stayed open on it. Left out on the watch, which has no keyboard shortcut.
+                    .keyboardShortcut(.cancelAction)
+                    #endif
                 Button("Add") { send(.addButtonTapped) }
             }
         }
