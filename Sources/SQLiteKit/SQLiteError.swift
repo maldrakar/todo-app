@@ -16,7 +16,7 @@ public struct SQLiteError: Error, Equatable, Sendable {
     /// without writing their error to the connection, `sqlite3_create_function_v2` with a name over 255 bytes among
     /// them, and the connection then still holds the call before it, its success or another failure. The error then
     /// takes SQLite's text for its own code, as it does when there is no connection at all. The primary codes are
-    /// compared, since a call may return a code its connection holds in extended form or the other way round.
+    /// compared so that the rule does not depend on whether extended result codes are on.
     init(handle: OpaquePointer?, code: Int32) {
         self.code = code
         guard let handle, sqlite3_errcode(handle) & 0xff == code & 0xff else {
