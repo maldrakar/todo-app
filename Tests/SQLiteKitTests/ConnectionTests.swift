@@ -248,3 +248,28 @@ let SQLITE_OK_CODE: Int32 = 0
     do { _ = try db.rows("SELECT y FROM v") } catch { caught = error }
     #expect(caught?.message.contains("unsafe use of shout()") == true)
 }
+
+/// `SQLITE_MISUSE` and the text SQLite gives for it, as the wrapper sees them, without importing the C module.
+private let misuseCode: Int32 = 21
+private let misuseText = "bad parameter or other API misuse"
+
+/// SQLite refuses a function name longer than 255 bytes before it touches the connection (`sqlite3CreateFunc`), so
+/// the connection still holds the success of the call before. The error says what the refusal was, and not "not an
+/// error".
+@Test func aRefusedDefinitionSaysWhatTheRefusalWas() throws {
+    let db = try Connection.openInMemory()
+    var caught: SQLiteError?
+    do { try db.defineFunction(String(repeating: "f", count: 256)) { $0 } } catch { caught = error }
+    #expect(caught == SQLiteError(code: misuseCode, message: misuseText))
+}
+
+/// The same refusal after a statement that failed: the connection still holds that statement's error, and the
+/// refusal's error does not carry it. The statement fails with `SQLITE_ERROR` and not with `SQLITE_MISUSE`, since a
+/// connection holding the refusal's own code could not be told apart from one that holds the refusal.
+@Test func aRefusedDefinitionDoesNotCarryAnEarlierFailure() throws {
+    let db = try Connection.openInMemory()
+    #expect(throws: SQLiteError.self) { try db.rows("SELECT * FROM missing") }
+    var caught: SQLiteError?
+    do { try db.defineFunction(String(repeating: "f", count: 256)) { $0 } } catch { caught = error }
+    #expect(caught == SQLiteError(code: misuseCode, message: misuseText))
+}
