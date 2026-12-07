@@ -3,10 +3,10 @@ import DesignSystem
 
 /// How a task looks while it is lifted to be moved (`Phone.dc.html`, `.tlift`): grown to `scale` and on `background`
 /// with corners of `cornerRadius`, casting `shadow`, and dimmed to `opacity` where it is dragged from; how its slot moves,
-/// and the impact felt as it is lifted and as it lands, on a device that plays one (#211). The lift itself,
-/// which task is lifted and where it would land, is the platform's, since only the platform has the finger or the
-/// pointer; this is its look, as `DragStyle` is a tree's. The mark of where it would land is its block's
-/// (`TaskList.Model.Block`).
+/// how long its copy let go looks to settle where the platform moves it, and the impact felt as it is lifted and as it
+/// lands, on a device that plays one (#211). The lift itself, which task is lifted and where it would land, is the
+/// platform's, since only the platform has the finger or the pointer; this is its look, as `DragStyle` is a tree's. The
+/// mark of where it would land is its block's (`TaskList.Model.Block`).
 public struct TaskLiftStyle: Equatable, Sendable {
     public let scale: Double
 
@@ -27,6 +27,11 @@ public struct TaskLiftStyle: Equatable, Sendable {
     /// copy itself.
     public let slotAnimation: DesignSystem.Animation
 
+    /// How long, in seconds, the platform's own motion of a copy let go looks to last, where the platform's drag moves
+    /// the copy itself, after which the copy is put out and the row under it shown: the platform reports that motion
+    /// done well after it looks done, and holds the copy over the window till then (#211).
+    public let systemSettleDuration: Double
+
     /// What is felt as it is lifted and as it lands, where a drag lands it.
     public let impact: DesignSystem.Impact
 
@@ -38,6 +43,7 @@ public struct TaskLiftStyle: Equatable, Sendable {
         shadow: DesignSystem.Shadow,
         dimAnimation: DesignSystem.Animation,
         slotAnimation: DesignSystem.Animation,
+        systemSettleDuration: Double,
         impact: DesignSystem.Impact
     ) {
         self.scale = scale
@@ -47,6 +53,7 @@ public struct TaskLiftStyle: Equatable, Sendable {
         self.shadow = shadow
         self.dimAnimation = dimAnimation
         self.slotAnimation = slotAnimation
+        self.systemSettleDuration = systemSettleDuration
         self.impact = impact
     }
 }
