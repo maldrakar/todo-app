@@ -20,6 +20,10 @@ struct LiftedList {
     /// The pointer's press under way, as the Mac's drag keeps it from its first move to its end.
     private(set) var pointerPress: RowPointerPress?
 
+    /// The lift the pointer's last event ended, as the release found it, whose copy the Mac's drag settles
+    /// (`RowPointerDrag`'s release), and nil after an event that ended none.
+    private(set) var pointerLetGo: RowLift?
+
     /// The part of the content in sight, in its own coordinates, which the Mac's drag lets go of nothing outside: the
     /// whole of what the layout draws until a test scrolls it.
     private(set) var viewport: CGRect
@@ -275,6 +279,7 @@ struct LiftedList {
             event, from: pointerPress, lift: lift, among: blocks, frames: frames, viewport: viewport
         )
         pointerPress = step.press
+        pointerLetGo = if case .ended? = step.phase { lift } else { nil }
         if let phase = step.phase { press(phase) }
     }
 
