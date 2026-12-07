@@ -266,7 +266,7 @@ back with a card open, and the sentence strip under the floating "+". They are `
 `Todo.xcodeproj`, with their sources and their seed in `Apps/Apple/UITests`, and one script runs them:
 
 ```sh
-scripts/ui-walks.sh                                   # every walk, on a new iPhone 17 on iOS 26.3
+scripts/ui-walks.sh                                   # every walk, on a new iPhone 17
 scripts/ui-walks.sh DropWalks SwipeWalks/testSwipeRules
 scripts/ui-walks.sh --device "iPhone 17 Pro Max" --record BackWalks
 ```
@@ -279,9 +279,10 @@ there after the app is launched again. What it cannot read, a drag's tint or its
 and `--record` films the device's screen for a person to look at. The run prints each walk's result and the directory
 that keeps its log, its result bundle with a screenshot of every failure, each walk's store and the film. It runs
 with Xcode 27.2, as `xcode-select` or `DEVELOPER_DIR` names it, and refuses an Xcode whose toolchain is not the
-pinned Swift 6.4.2. The device is an iPhone 17 unless `--device` names another type, on the newest installed iOS
-runtime that offers that type unless `--runtime` names one: iOS 26.3, the runtime the walks were tuned on, since the
-newer iOS 27.1 offers no iPhone 17. A run of every walk takes about half an hour.
+pinned Swift 6.4.2. The device is an iPhone 17 unless `--device` names another type, and its runtime is the newest
+installed iOS runtime that offers that type, unless `--runtime` pins one. On the development Mac today that is iOS
+26.3, the runtime the walks were tuned on, since the newer iOS 27.1 offers no iPhone 17; a Mac that also has iOS 27.2,
+which offers one, gets 27.2. A run of every walk takes about half an hour.
 
 A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
 Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over, and CI

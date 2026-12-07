@@ -8,8 +8,8 @@
 #   CLASS[/TEST]  a walk class of Apps/Apple/UITests, DropWalks, or one walk, DropWalks/testDropInsideABlock;
 #                 none runs them all
 #   --device      the simulator's device type, "iPhone 17" unless given
-#   --runtime     the iOS runtime's id, unless given the newest installed that offers the device type: iOS 26.3 for
-#                 an iPhone 17 beside iOS 27.1, which offers none, and the runtime the walks were tuned on
+#   --runtime     the iOS runtime's id, unless given the newest installed that offers the device type; on the
+#                 development Mac today that is iOS 26.3 for an iPhone 17, the runtime the walks were tuned on
 #   --record      records the device's screen to walks.mp4, for what a walk cannot assert, such as a tint
 #
 # It runs with the Xcode `xcode-select` or DEVELOPER_DIR names, whose toolchain must be the Swift .swift-version pins:
@@ -45,7 +45,7 @@ esac
 # The newest runtime need not offer the device type: iOS 27.1 offers the iPhone Duo alone.
 if [ -z "$runtime" ]; then
   runtime=$(xcrun simctl list runtimes -j available | jq -r --arg device "$device" '
-    [.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]; .name == $device or .identifier == $device))]
+    [.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]?; .name == $device or .identifier == $device))]
     | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')
   if [ -z "$runtime" ]; then
     echo "ui-walks: no installed iOS runtime offers the device type $device" >&2
