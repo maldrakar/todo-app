@@ -284,9 +284,10 @@ extension TaskViewList {
         let counted: AccessoryModel<UserAction> = if let count {
             .text(TextModel(text: String(count), style: TextStyle(font: .count, color: .ink2)))
         } else {
-            .space(metrics.countWidth)
+            .space(width: metrics.countWidth)
         }
-        let folds: AccessoryModel<UserAction> = if let chevron { .chevron(chevron) } else { .space(metrics.cellWidth) }
+        let folds: AccessoryModel<UserAction> =
+            if let chevron { .chevron(chevron) } else { .space(width: metrics.cellWidth) }
         return RowEnd(
             accessories: [counted, folds] + (hasGrip ? [.grip(grip)] : []), fadeWidth: metrics.fadeWidth,
             cellMinimumWidth: metrics.cellWidth, endGap: 4,

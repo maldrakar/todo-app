@@ -82,8 +82,8 @@ private func accessories(
     count: String?, chevron: AccessoryModel<Action>.Chevron?, isEditing: Bool = false
 ) -> [AccessoryModel<Action>] {
     [
-        count.map { .text(TextModel(text: $0, style: TextStyle(font: .count, color: .ink2))) } ?? .space(20),
-        chevron.map { .chevron($0) } ?? .space(36),
+        count.map { .text(TextModel(text: $0, style: TextStyle(font: .count, color: .ink2))) } ?? .space(width: 20),
+        chevron.map { .chevron($0) } ?? .space(width: 36),
     ] + (isEditing ? [.grip(grip)] : [])
 }
 
@@ -626,8 +626,8 @@ private func sidebarAccessories(
     count: String?, chevron: AccessoryModel<Action>.Chevron?, isEditing: Bool = false
 ) -> [AccessoryModel<Action>] {
     [
-        count.map { .text(TextModel(text: $0, style: TextStyle(font: .count, color: .ink2))) } ?? .space(18),
-        chevron.map { .chevron($0) } ?? .space(20),
+        count.map { .text(TextModel(text: $0, style: TextStyle(font: .count, color: .ink2))) } ?? .space(width: 18),
+        chevron.map { .chevron($0) } ?? .space(width: 20),
     ] + (isEditing ? [.grip(grip)] : [])
 }
 
