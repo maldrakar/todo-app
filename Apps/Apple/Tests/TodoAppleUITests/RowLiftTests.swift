@@ -459,6 +459,24 @@ import TodoCore
     #expect(list.lift == nil, "the first drag's session is forgotten")
 }
 
+/// A release whose row is drawn no longer, its task completed in another window during the drag, is a cancel: the lift
+/// goes down at once, its mark and its block's tint with it, and nothing drops (#221).
+@Test func aReleaseOfARowDrawnNoLongerPutsTheLiftDownAndDropsNothing() throws {
+    var list = try LiftedList()
+    let own = TaskList.Model.BlockID.own(nil)
+    let house = TaskList.Model.BlockID.list(list.house)
+    var sessions = RowDragSessions()
+    let session = sessions.begin(BlockRowID(block: own, task: list.a))
+    list.hear(.moved(list.centre(of: list.a, in: own)), session: session, in: sessions)
+    list.hear(.moved(list.centre(of: list.h1, in: house)), session: session, in: sessions)
+    #expect(list.lift?.slot == .into(house))
+    list.check(list.a)
+    #expect(list.rowIDs(of: own).contains(list.a) == false)
+    list.hear(.released, session: session, in: sessions)
+    #expect(list.lift == nil)
+    #expect(list.drops.isEmpty)
+}
+
 // MARK: - A list's block's frame
 
 /// A list's block stands in a lazy stack as its parts, its header, each row and its "+ Add task", each of which reports
