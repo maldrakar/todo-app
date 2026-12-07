@@ -60,7 +60,8 @@ struct TitleField<Action: Equatable & Sendable>: View {
 
 extension View {
     /// A field that selects what it holds as it first takes the focus where its model says so (`TextFieldModel`), so
-    /// that a list's new name replaces "New list" as it is typed (`Phone.dc.html`, the name field's `selectAll`; #192).
+    /// that a list's name, "New list" or the one a rename opens on, is replaced as a name is typed (`Phone.dc.html`, the
+    /// name inputs' `selectAll`; #192).
     func selectsAllOnFocus<Action>(_ field: TextFieldModel<Action>) -> some View {
         modifier(SelectingAllOnFocus(selects: field.selectsAllOnFocus))
     }

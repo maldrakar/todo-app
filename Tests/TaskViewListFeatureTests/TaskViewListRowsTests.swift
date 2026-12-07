@@ -432,9 +432,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     )
-    // With the field closed on the new row, since a rename's selects nothing
-    // (`aNewRowsFieldSelectsItsNameAndARenamesDoesNot`).
-    _ = list.send(.action(.titleFieldCancelled))
+    _ = reference.send(.action(.renameMenuItemChosen(made.id)))
     #expect(list.model == reference.model)
 }
 
@@ -463,9 +461,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     )
-    // With the field closed on the new row, since a rename's selects nothing
-    // (`aNewRowsFieldSelectsItsNameAndARenamesDoesNot`).
-    _ = list.send(.action(.titleFieldCancelled))
+    _ = reference.send(.action(.renameMenuItemChosen(made.id)))
     #expect(list.model == reference.model, "a module made anew reads the branch unfolded")
 }
 
@@ -489,9 +485,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     )
-    // With the field closed on the new row, since a rename's selects nothing
-    // (`aNewRowsFieldSelectsItsNameAndARenamesDoesNot`).
-    _ = list.send(.action(.titleFieldCancelled))
+    _ = reference.send(.action(.renameMenuItemChosen(made.id)))
     #expect(list.model == reference.model)
 }
 
@@ -515,10 +509,8 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(list.destination.pushed == route.list)
     #expect(list.route == route)
     let reference = try TaskViewList(store: store, route: route, width: .narrow, day: testDay, capabilities: iPhone)
-    // With the field closed on the new row, since a rename's selects nothing
-    // (`aNewRowsFieldSelectsItsNameAndARenamesDoesNot`).
-    _ = list.send(.action(.titleFieldCancelled))
-    #expect(list.model == reference.model, "the highlight on the Inbox, and nothing said")
+    _ = reference.send(.action(.renameMenuItemChosen(made.id)))
+    #expect(list.model == reference.model, "the field on the new row, the highlight on the Inbox, and nothing said")
 }
 
 /// "+ → New area" adds the line at the root's end, after every list and area there, with its name field open and
@@ -539,39 +531,38 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     )
-    // With the field closed on the new row, since a rename's selects nothing
-    // (`aNewRowsFieldSelectsItsNameAndARenamesDoesNot`).
-    _ = list.send(.action(.titleFieldCancelled))
+    _ = reference.send(.action(.renameMenuItemChosen(made.id)))
     #expect(list.model == reference.model)
 }
 
-/// The field New List and New Area open selects the name the row was made with, so that what is typed replaces "New
-/// list" (#192), and keeps saying so as the person types; a rename's field selects nothing, a list's and an area's
-/// alike, the row New List made among them once its first field has closed.
-@Test func aNewRowsFieldSelectsItsNameAndARenamesDoesNot() throws {
+/// Every field the sidebar opens selects its draft as it takes the focus, so that what is typed replaces it, as the
+/// canvas's name inputs do (`Phone.dc.html`, `selectAll`; #192): New List's "New list", New Area's empty name, and a
+/// rename's name, by the menu on a list New List made, on a built-in and on an area, and by a tap in edit mode.
+@Test func everyTitleFieldSelectsItsDraft() throws {
     let store = try makeStore()
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
-    func selectsAll(_ row: TaskViewList.Model.Row) -> Bool? {
-        switch row.kind {
+    func selectsAll() throws -> Bool? {
+        switch try rowBeingNamed(in: list.model).kind {
         case .area(let line): line.field?.selectsAllOnFocus
         case .list(let list): list.field?.selectsAllOnFocus
         }
     }
     _ = list.send(.action(.newListMenuItemChosen(in: nil)))
     let made = try rowBeingNamed(in: list.model).id
-    #expect(selectsAll(try rowBeingNamed(in: list.model)) == true)
-    _ = list.send(.action(.titleFieldChanged("Groceries")))
-    #expect(selectsAll(try rowBeingNamed(in: list.model)) == true, "the field is still the one New List opened")
+    #expect(try selectsAll() == true, "New List")
     _ = list.send(.action(.titleFieldSubmitted))
     _ = list.send(.action(.newAreaMenuItemChosen))
     let area = try rowBeingNamed(in: list.model).id
-    #expect(selectsAll(try rowBeingNamed(in: list.model)) == true)
+    #expect(try selectsAll() == true, "New Area")
     _ = list.send(.action(.titleFieldSubmitted))
     for id in [made, BuiltInTaskViews.today, area] {
         _ = list.send(.action(.renameMenuItemChosen(id)))
-        #expect(selectsAll(try rowBeingNamed(in: list.model)) == false, "a rename selects nothing")
+        #expect(try selectsAll() == true, "Rename")
         _ = list.send(.action(.titleFieldCancelled))
     }
+    _ = list.send(.action(.editMenuItemChosen))
+    _ = list.send(.action(.rowSelected(made)))
+    #expect(try selectsAll() == true, "a tap in edit mode")
 }
 
 /// An area may go unnamed and a list may not (Lists screen spec, sections 3 and 6): Return on the new area's empty

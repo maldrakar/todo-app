@@ -193,6 +193,26 @@ final class CardWalks: Walk {
         )
     }
 
+    /// On the Lists screen in edit mode, a tap on the list Spare and a name typed: the row reads that name alone, which
+    /// replaced "Spare" as it was typed, as a rename does on the canvas (#192).
+    func testListsScreenRenameReplacesTheName() {
+        app.buttons["More"].firstMatch.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 2), "… offers no Edit")
+        edit.tap()
+        settle(1)
+        let spare = listNamed("Spare")
+        scroll(to: spare, "Spare")
+        spare.tap()
+        settle(1)
+        app.typeText("Food\n")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(
+            listNamed("Food").waitForExistence(timeout: 3),
+            "no list's row reads Food alone, the rows read \(titles(containing: "Food"))"
+        )
+    }
+
     /// Ten lists named at test speed through the Lists screen's "+", New List: every letter of each name is kept, on
     /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {

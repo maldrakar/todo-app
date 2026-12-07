@@ -101,7 +101,7 @@ private func chevron(_ id: ViewID, folded: Bool) -> AccessoryModel<Action>.Chevr
 private let guide = LineStyle(color: .line, width: 1.5, dash: [])
 
 /// A field a name is typed into, the title's on a list's row and the name's on an area's line: in the ink on the
-/// surface with the accent's ring, sending Return, Esc and a lost focus as the title field's.
+/// surface with the accent's ring, sending Return, Esc and a lost focus as the title field's, selecting its text.
 private func field(
     _ text: String, placeholder: String, font: DesignSystem.Font, minimumWidth: Double, height: Double, padding: Double,
     cornerRadius: Double
@@ -114,7 +114,7 @@ private func field(
             ring: LineStyle(color: .accent, width: 2, dash: [])
         ),
         submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, focusLost: .titleFieldLostFocus,
-        selectsAllOnFocus: false
+        selectsAllOnFocus: true
     )
 }
 
