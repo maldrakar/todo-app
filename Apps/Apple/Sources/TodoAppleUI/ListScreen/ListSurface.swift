@@ -39,7 +39,8 @@ struct ListSurface<Buttons: ViewModifier>: View {
     private let buttons: (_ sendFromContent: @escaping (TaskList.UserAction) -> Void) -> Buttons
 
     /// What the safe area covers at the bottom, the home indicator while no sentence's strip stands under the content,
-    /// which the list's scroll view goes under and its content keeps clear of.
+    /// which the list's scroll view goes under and its content keeps clear of; none while the keyboard is up, whose top
+    /// the scroll view ends at (#202).
     @State private var bottomInset: CGFloat = 0
 
     /// What the surface keeps of its rows' gestures.
