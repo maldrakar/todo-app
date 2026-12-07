@@ -206,8 +206,8 @@ import TaskListFeature
     #expect(list.rowIDs(of: house) == [list.h1, list.h2])
 }
 
-/// A drag that leaves the content in sight and comes back keeps its lift; one that leaves the window and comes back
-/// lifts its row again, in the same press's session; and its release drops it once where it is let go.
+/// A drag that leaves the window has its lift put down, and when the pointer comes back the same press lifts its row
+/// again, in the same session; the release then drops it once, where it is let go.
 @Test func aPointerThatComesBackLiftsAgain() throws {
     var list = try LiftedList(pane: true)
     let house = TaskList.Model.BlockID.list(list.house)

@@ -24,8 +24,8 @@ struct LiftedList {
     /// (`RowPointerDrag`'s release), and nil after an event that ended none.
     private(set) var pointerLetGo: RowLift?
 
-    /// The part of the content in sight, in its own coordinates, which the Mac's drag lets go of nothing outside: the
-    /// whole of what the layout draws until a test scrolls it.
+    /// The part of the content in sight, in its own coordinates, outside which the Mac's drag lands nothing, and a
+    /// release drops nothing: the whole of what the layout draws until a test scrolls it.
     private(set) var viewport: CGRect
 
     private var scrolled: [TaskList.Model.BlockID: CGFloat] = [:]
