@@ -14,7 +14,8 @@ swift="$HOME/.swiftly/bin/swift"
 
 pin=$(cat .swift-version)
 version=$("$swift" --version 2>&1 || true)
-# swift.org's 6.4.0 prints its version as "Swift version 6.4", without the .0; Xcode's prints the .0.
+# swift.org's toolchain and Xcode's both print a release ending in .0 without it, 6.4.0 as "Swift version 6.4", and any
+# other in full, 6.4.2 as "Swift version 6.4.2".
 case "$version" in
   *"Swift version $pin "* | *"Swift version ${pin%.0} "*) ;;
   *)

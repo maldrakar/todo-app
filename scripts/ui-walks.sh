@@ -8,11 +8,13 @@
 #   CLASS[/TEST]  a walk class of Apps/Apple/UITests, DropWalks, or one walk, DropWalks/testDropInsideABlock;
 #                 none runs them all
 #   --device      the simulator's device type, "iPhone 17" unless given
-#   --runtime     the iOS runtime's id, the newest installed unless given
+#   --runtime     the iOS runtime's id, unless given the newest installed that offers the device type: iOS 26.3 for
+#                 an iPhone 17 beside iOS 27.1, which offers none, and the runtime the walks were tuned on
 #   --record      records the device's screen to walks.mp4, for what a walk cannot assert, such as a tint
 #
-# Xcode 27.1 is the Xcode it runs with, as `xcode-select` or DEVELOPER_DIR names it. What the run keeps is in a new
-# directory under TMPDIR, which the run prints: the log, the result bundle, the store of each walk and the video.
+# It runs with the Xcode `xcode-select` or DEVELOPER_DIR names, whose toolchain must be the Swift .swift-version pins:
+# Xcode 27.2 for Swift 6.4.2. What the run keeps is in a new directory under TMPDIR, which the run prints: the log, the
+# result bundle, the store of each walk and the video.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,7 +27,7 @@ while [ $# -gt 0 ]; do
     --device) device=$2; shift 2 ;;
     --runtime) runtime=$2; shift 2 ;;
     --record) record=1; shift ;;
-    -h | --help) sed -n '2,15p' "$0" | cut -c3-; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0" | cut -c3-; exit 0 ;;
     -*) echo "ui-walks: unknown option $1" >&2; exit 2 ;;
     *) walks+=("$1"); shift ;;
   esac
@@ -35,13 +37,20 @@ pin=$(cat .swift-version)
 case "$(xcrun swift --version 2>&1)" in
   *"swiftlang-$pin."*) ;;
   *)
-    echo "ui-walks: Xcode's toolchain is not Swift $pin, which .swift-version pins; set DEVELOPER_DIR to Xcode 27.1's" \
-      "Developer directory" >&2
+    echo "ui-walks: Xcode's toolchain is not Swift $pin, which .swift-version pins; set DEVELOPER_DIR to the Developer" \
+      "directory of the Xcode that ships it, as README.md names it" >&2
     exit 1
     ;;
 esac
+# The newest runtime need not offer the device type: iOS 27.1 offers the iPhone Duo alone.
 if [ -z "$runtime" ]; then
-  runtime=$(xcrun simctl list runtimes available | awk '/^iOS / { id = $NF } END { print id }')
+  runtime=$(xcrun simctl list runtimes -j available | jq -r --arg device "$device" '
+    [.runtimes[] | select(.platform == "iOS" and any(.supportedDeviceTypes[]; .name == $device or .identifier == $device))]
+    | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')
+  if [ -z "$runtime" ]; then
+    echo "ui-walks: no installed iOS runtime offers the device type $device" >&2
+    exit 1
+  fi
 fi
 
 tmp=${TMPDIR:-/tmp}
