@@ -45,7 +45,7 @@ cd "$(dirname "$0")/.."
 # MB instead. SQLite and FoundationEssentials sit inside the floor, on both sides of the comparison, so they are not
 # what the difference is made of. Moving this number is a decision, so it lives here in one place and nowhere else.
 BUDGET_BYTES=7667712
-SDK=swift-6.4.0-RELEASE_wasm
+SDK=swift-6.4.2-RELEASE_wasm
 PRODUCT=wasm-size-probe
 
 swift build -c release --swift-sdk "$SDK" --product "$PRODUCT"
