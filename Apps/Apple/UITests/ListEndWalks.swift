@@ -2,18 +2,28 @@ import XCTest
 
 /// Where a list scrolled to its end stops: its last element, Today's Done strip, ends as far above the screen's bottom
 /// as the content's bottom margin and the home indicator's inset make, and with the keyboard up, while a new list's
-/// name or a card's title is being typed, it ends above the keyboard and no further from it, the field being typed in
-/// sight (#202).
+/// name or a card's title is being typed, it ends the bottom margin above the keyboard, the field being typed in sight
+/// (#202).
 final class ListEndWalks: Walk {
-    /// How far the list's last element stands above the screen's bottom at the list's end with no keyboard: the
-    /// phone's `contentBottom`, 116, of `phoneStyle` in `Sources/Features/TaskList/TaskList+Metrics.swift`, and the
-    /// home indicator's inset, 34 on an iPhone 17, which the content keeps clear of (`ListSurface`).
-    private static let endGap: CGFloat = 116 + 34
+    /// The phone's `contentBottom`, 116, of `phoneStyle` in `Sources/Features/TaskList/TaskList+Metrics.swift`: how far
+    /// the list's content ends above what the safe area leaves it at the bottom.
+    private static let contentBottom: CGFloat = 116
+
+    /// The home indicator's inset, 34 on an iPhone 17, which the content keeps clear of with no keyboard
+    /// (`ListSurface`) and which the keyboard covers.
+    private static let homeIndicator: CGFloat = 34
 
     /// The bar of suggestions over the keyboard, which the keyboard's element leaves out and the safe area does not:
     /// 44 high on an iPhone 17 under iOS 26.3, the keyboard's element starting at y 583 and the safe area ending at 539
-    /// (2026-12-08). The list's end may stand this much further above the keyboard's element than `endGap`.
+    /// (2026-12-08).
     private static let suggestionBar: CGFloat = 44
+
+    /// How far the list's last element stands above the screen's bottom at the list's end with no keyboard.
+    private static let endGap = contentBottom + homeIndicator
+
+    /// How far the list's last element stands above the keyboard's element at the list's end with the keyboard up:
+    /// the bottom margin above the suggestions, with no home indicator's inset, which the keyboard covers.
+    private static let keyboardGap = contentBottom + suggestionBar
 
     /// Today scrolled to its end with no keyboard: the Done strip ends `endGap` above the screen's bottom.
     func testEndWithoutTheKeyboard() {
@@ -25,27 +35,27 @@ final class ListEndWalks: Walk {
         )
     }
 
-    /// A new list's name being typed, then a fling to the end: the name field stays in sight above the keyboard, and
-    /// the Done strip ends no further above the keyboard than it ends above the screen's bottom with none.
+    /// A new list's name being typed, then a fling to the end: the Done strip ends `keyboardGap` above the keyboard,
+    /// and the name field is in sight above it.
     func testEndWhileAListNameIsTyped() {
         open("/view/" + Self.today)
         addList(named: "Named")
         scrollToTheEnd()
         assertEndAboveTheKeyboard()
-        let field = app.textFields.matching(NSPredicate(format: "value == %@", "Named")).firstMatch
-        XCTAssertTrue(field.exists, "the new list's field is gone, the fields read \(fieldValues)")
-        XCTAssertGreaterThanOrEqual(field.frame.minY, 0, "the new list's field went out of sight above; \(frames)")
-        XCTAssertLessThanOrEqual(field.frame.maxY, keyboardTop, "the new list's field is under the keyboard; \(frames)")
+        assertInSight(
+            app.textFields.matching(NSPredicate(format: "value == %@", "Named")).firstMatch, "the new list's field"
+        )
     }
 
-    /// A card's title being typed in the second-to-last row, then a fling to the end: the Done strip ends no further
-    /// above the keyboard than it ends above the screen's bottom with none.
+    /// A card's title being typed in the second-to-last row, then a fling to the end: the Done strip ends
+    /// `keyboardGap` above the keyboard, and the card's title field is in sight above it.
     func testEndWhileACardTitleIsTyped() {
         open("/view/" + Self.today)
         scroll(to: row("Filler 13"), "Filler 13")
         typeAtTheEnd(of: "Filler 13", " typed")
         scrollToTheEnd()
         assertEndAboveTheKeyboard()
+        assertInSight(titleField("Filler 13 typed"), "the card's title field")
     }
 
     // MARK: - Helpers
@@ -64,19 +74,35 @@ final class ListEndWalks: Walk {
     }
 
     /// With the keyboard up and the list at its end, the Done strip is in sight above the keyboard and ends no further
-    /// above it, its bar of suggestions counted, than `endGap`, which it ends above the screen's bottom with no
-    /// keyboard. Before #202's fix it ended 495 above the keyboard's element, the field typed in out of sight above.
+    /// above it than `keyboardGap`. Before #202's fix it ended 495 above the keyboard's element, the field typed in
+    /// out of sight above.
     private func assertEndAboveTheKeyboard(file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard went down in the fling", file: file, line: line)
         let strip = row("Done today")
         XCTAssertTrue(strip.exists, "the Done strip is not drawn; \(frames)", file: file, line: line)
+        let gap = keyboardTop - strip.frame.maxY
         XCTAssertGreaterThanOrEqual(
             strip.frame.minY, 0, "the Done strip went out of sight above; \(frames)", file: file, line: line
         )
         XCTAssertLessThanOrEqual(
-            keyboardTop - strip.frame.maxY, Self.endGap + Self.suggestionBar + 1,
-            "the Done strip ends \(keyboardTop - strip.frame.maxY) above the keyboard, past the list's end; \(frames)",
+            strip.frame.maxY, keyboardTop, "the Done strip is under the keyboard; \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            gap, Self.keyboardGap + 1, "the Done strip ends \(gap) above the keyboard, past the list's end; \(frames)",
             file: file, line: line
+        )
+    }
+
+    /// A field, called `name` in a failure, is on the screen above the keyboard.
+    private func assertInSight(
+        _ field: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertTrue(field.exists, "\(name) is gone, the fields read \(fieldValues)", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(
+            field.frame.minY, 0, "\(name) went out of sight above; \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, keyboardTop, "\(name) is under the keyboard; \(frames)", file: file, line: line
         )
     }
 }
