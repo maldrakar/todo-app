@@ -25,10 +25,10 @@ besides the task sections:
 - A self-review against the spec at the end, which names the task that
   covers each section of the spec and states every deviation.
 
-A plan is executed task by task, as `docs/process.md` describes (section 5: the
-tasks become the sub-issues of the epic; section 6: branch, test-first
-work, the second agent's review, the pull request that closes the
-issue, and "Working from a plan"). The implementer, and the second
+A plan is executed task by task, as `docs/process.md` describes (section
+5: the tasks become the sub-issues of the epic; section 6: branch,
+test-first work, the second agent's review, the pull request that closes
+the issue, and "Working from a plan"). The implementer, and the second
 agent that reviews its diff, read the global constraints, the spec, the
 task's section and `docs/style.md`. The section needs no step-level code.
 
