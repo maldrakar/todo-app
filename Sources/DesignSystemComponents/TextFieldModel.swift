@@ -29,7 +29,8 @@ public struct TextFieldModel<Action: Equatable & Sendable>: Equatable, Sendable 
     /// Whether the field selects what it holds as it first takes the focus, so that what is typed replaces it: a list's
     /// or an area's name, the one it was made with, "New list", and the one a rename opens on, and not a task's title,
     /// notes or subtask (#192). iOS's field selects nothing of its own, so the views select there where this says so;
-    /// the Mac's selects its text as it takes the focus on its own.
+    /// the Mac's selects its text on its own when its focus is given by code, as a field that opens does, and a click
+    /// puts the caret where it lands.
     public let selectsAllOnFocus: Bool
 
     public init(
