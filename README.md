@@ -284,9 +284,16 @@ installed iOS runtime that offers that type, unless `--runtime` pins one. On the
 26.3, the runtime the walks were tuned on, since the newer iOS 27.1 offers no iPhone 17; a Mac that also has iOS 27.2,
 which offers one, gets 27.2. A run of every walk takes about half an hour.
 
-A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
-Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over, and CI
-builds the walks but runs none.
+The workflow `Walks` runs the same script on GitHub's macOS runner every night on `main`, and on any branch on demand;
+a pull request that changes the list screen dispatches it on its branch before it opens (`docs/process.md`, section
+6), with the walks named or, by default, all of them, and the script stays for one class or one walk on a Mac:
+
+```sh
+gh workflow run walks.yml --ref <branch>
+gh workflow run walks.yml --ref <branch> -f walks="DropWalks SwipeWalks/testSwipeRules"
+```
+
+Xcode's Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over.
 
 ## Continuous integration
 
@@ -324,3 +331,8 @@ for the simulator, unsigned, with the `xcodebuild` command "Running on iPhone an
 the runner's temporary directory. The job runs on every pull request, because GitHub-hosted runners cost
 nothing on a public repository. If the repository goes private again, the job goes back to `main` and on demand,
 because macOS minutes cost tenfold there.
+
+The walks run in a workflow of their own, `Walks`, on the same runner with the same Xcode: `scripts/ui-walks.sh`
+every night on `main` and on demand on any branch, as "Walking the list screen" above says. A walk that fails or
+hangs fails the run, and the run keeps the script's directory as an artifact: the walks' log, their result bundle with
+a screenshot of each failure, and each walk's store. It runs on no pull request by itself and is no required check.
