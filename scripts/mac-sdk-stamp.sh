@@ -4,9 +4,9 @@
 # `sdk 14.0` macOS 27 takes the path of the releases before 26, which draws the sidebar's rows 40 pt below where it
 # hit-tests them, so every click selects the row below the one aimed at. Swift Build, SwiftPM's build system since
 # 6.4.0, stamped the deployment target there, and `Apps/Apple/Package.swift` now passes the linker the version xcrun
-# names, the one this script compares with. No test in `swift test` can hold this: `xctest` carries the SDK's real version and never takes the old path.
-# The binary is read from where `swift build` in Apps/Apple puts it, so build it first; `scripts/check.sh` and the
-# macOS job of CI do.
+# names, the one this script compares with. No test in `swift test` can hold this: `xctest` carries the SDK's real
+# version and never takes the old path. The binary is read from where `swift build` in Apps/Apple puts it, so build it
+# first; `scripts/check.sh` and the macOS job of CI do.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -30,7 +30,9 @@ echo "sdk stamp: $BINARY says sdk $STAMPED, the macOS SDK is $SDK"
 if [ "$(release "$STAMPED")" != "$(release "$SDK")" ]; then
   echo "sdk stamp: $(release "$STAMPED") is not $(release "$SDK"): SwiftUI would take an older release's path, which" \
     "puts every sidebar click on the row below (#241); the \`-platform_version\` linker flag of \`todo-mac\` in" \
-    "Apps/Apple/Package.swift, whose SDK version the manifest asks of xcrun, did not reach the link or named another SDK"
+    "Apps/Apple/Package.swift, whose SDK version the manifest asks of xcrun once, when it is evaluated, did not" \
+    "reach the link or named another SDK; if the selected Xcode changed since the last build, SwiftPM may have" \
+    "reused a manifest evaluated under the other one: remove Apps/Apple/.build and build again"
   exit 1
 fi
 echo "sdk stamp: $(release "$STAMPED") is the SDK's release"
