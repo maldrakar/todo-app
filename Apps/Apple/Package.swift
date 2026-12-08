@@ -1,12 +1,32 @@
 // swift-tools-version: 6.2
+import Foundation
 import PackageDescription
+
+// The oldest macOS the app runs on, which `platforms` declares and the stamp of `todo-mac` below repeats.
+let macOSDeployment = "14.0"
+
+// The version of the macOS SDK the build links against, the one `scripts/mac-sdk-stamp.sh` compares `todo-mac`'s
+// stamp with, asked of the same `xcrun`, so that a new Xcode moves both; nil where there is no `xcrun` to ask, and
+// then the stamp is Swift Build's and the script fails by name (#241).
+let macOSSDK: String? = {
+    let xcrun = Process()
+    xcrun.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    xcrun.arguments = ["--sdk", "macosx", "--show-sdk-version"]
+    let output = Pipe()
+    xcrun.standardOutput = output
+    guard (try? xcrun.run()) != nil else { return nil }
+    let printed = output.fileHandleForReading.readDataToEndOfFile()
+    xcrun.waitUntilExit()
+    let version = String(decoding: printed, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    return xcrun.terminationStatus == 0 && !version.isEmpty ? version : nil
+}()
 
 let package = Package(
     name: "todo-apple",
     // The first releases with Observation, which the host is built on. The Mac runs the app from `todo-mac` below,
     // and iPhone and iPad from the app target of `Todo.xcodeproj`; watchOS is declared so that the macOS job
     // compiles `TodoAppleUI` for it, the library its app target will import (ADR-0008).
-    platforms: [.macOS(.v14), .iOS(.v17), .watchOS(.v10)],
+    platforms: [.macOS(macOSDeployment), .iOS(.v17), .watchOS(.v10)],
     // The library the app target of `Todo.xcodeproj` links. That target names a product of this package, and with
     // none declared Xcode 27.1 stopped its build with "Missing package product" (probed 2026-10-20); `todo-mac`
     // depends on the library's target and needs no product.
@@ -37,8 +57,18 @@ let package = Package(
         ]),
         // The `@main`, and the activation an executable without a bundle needs: the app is `TodoAppleUI`, and the
         // iOS app target of `Todo.xcodeproj`, whose `@main` is `Sources/todo-ios`, outside every target here,
-        // imports it the same way (ADR-0008).
-        .executableTarget(name: "todo-mac", dependencies: ["TodoAppleUI"]),
+        // imports it the same way (ADR-0008). Its linker is told the SDK's version itself, because Swift Build, the
+        // build system of SwiftPM 6.4, stamps the executable's LC_BUILD_VERSION with the deployment target as the
+        // SDK, `sdk 14.0`, and SwiftUI on macOS 27 then takes the path of the releases before 26, which draws the
+        // sidebar's rows 40 pt below where it hit-tests them, so a click selects the row below (#241).
+        .executableTarget(
+            name: "todo-mac",
+            dependencies: ["TodoAppleUI"],
+            linkerSettings: macOSSDK.map { sdk in
+                [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", macOSDeployment,
+                               "-Xlinker", sdk])]
+            } ?? []
+        ),
         .testTarget(name: "TodoAppleUITests", dependencies: [
             "TodoAppleUI",
             .product(name: "AppFeature", package: "todo-core"),

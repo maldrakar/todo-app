@@ -137,6 +137,11 @@ jobs:
         working-directory: Apps/Apple
         run: swift build
 
+      # The `todo-mac` the build above linked names the SDK of this job's Xcode, the one DEVELOPER_DIR points both
+      # the manifest's xcrun and the script's at (#241).
+      - name: The Mac app names the SDK it was built against
+        run: scripts/mac-sdk-stamp.sh
+
       - name: Test the Apple package
         working-directory: Apps/Apple
         run: swift test

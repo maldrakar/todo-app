@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs the fast local checks of the whole repository, one step after another, and stops at the first that fails: the
-# root package's build and its suite on the host, and on macOS the suite of the package in Apps/Apple, all with the
-# toolchain .swift-version pins. It is the command the orchestrator's test gate runs in an implementer's worktree
+# root package's build and its suite on the host, and on macOS the suite of the package in Apps/Apple and the build of
+# its Mac app with the SDK's version stamped in it (scripts/mac-sdk-stamp.sh), all with the toolchain .swift-version
+# pins. It is the command the orchestrator's test gate runs in an implementer's worktree
 # (.claude/test-command) and the one to run before a pull request (#216). The wasm32 suite, the size budget and the
 # Xcode project's build stay in CI, and the list screen's walks in scripts/ui-walks.sh.
 set -eu
@@ -41,5 +42,13 @@ step . test
 # Apps/Apple imports SwiftUI and AppKit, which only a Mac's SDK has.
 if [ "$(uname -s)" = Darwin ]; then
   step Apps/Apple test
+  # The Mac app, which `swift test` does not link, built to read the SDK it names (#241).
+  step Apps/Apple build --product todo-mac
+  echo "check: scripts/mac-sdk-stamp.sh"
+  scripts/mac-sdk-stamp.sh || {
+    status=$?
+    echo "check: failed at scripts/mac-sdk-stamp.sh"
+    exit "$status"
+  }
 fi
 echo "check: every step passed"
