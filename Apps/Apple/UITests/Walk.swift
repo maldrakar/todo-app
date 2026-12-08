@@ -71,6 +71,14 @@ class Walk: XCTestCase {
         XCUIDevice.shared.appearance = .light
     }
 
+    /// A failure carries a screenshot of the screen as the walk found it, which the result bundle keeps: Xcode 27.2
+    /// attaches none by itself (#206).
+    override func record(_ issue: XCTIssue) {
+        var issue = issue
+        issue.add(XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+        super.record(issue)
+    }
+
     // MARK: - The app
 
     /// Launches the app over this walk's store.
