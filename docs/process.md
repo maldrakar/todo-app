@@ -68,8 +68,10 @@ until the owner changes it.
 
 **The owner's machine.** No agent, the engineer included, installs a
 tool, a toolchain, a runtime or an SDK on the owner's machine, or
-downloads one, without his yes in chat. What the repository's own
-build, checks and documented commands fetch is not meant.
+downloads one, without his yes in chat. What the repository's build
+and checks fetch by themselves is not meant, such as SwiftPM's packages
+or the `marked` package a spec's page is built with; installing a
+toolchain or an SDK is meant, also by a command `README.md` documents.
 
 **What the owner sees.** Four things show the owner what was decided
 without him and what waits for him:
@@ -269,8 +271,9 @@ flowchart LR
    corrected on the issue before the start. When it cannot be
    corrected, the issue gets a comment naming the criterion and why
    nothing checks it, stays `Todo`, and the engineer takes the next row.
-   In the trial #199 was closed without its macOS 26 walk, and #220's
-   criterion was corrected mid-task.
+   The next pick passes over a row that carries such a comment until
+   its criterion is corrected. In the trial #199 was closed without its
+   macOS 26 walk, and #220's criterion was corrected mid-task.
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
 3. **Verify.** Before opening a PR: build and tests in one command,
@@ -278,20 +281,20 @@ flowchart LR
    spec, the plan and `docs/style.md`, and a review pass by a second
    agent over the finished diff, pointed at the same three documents and
    asked to justify every finding with a line and a failure scenario. A
-   finding that holds the merge is fixed in the pull request, and is
-   confirmed by a failing test before the code changes. A note that does
-   not hold the merge, such as a wording, a comment, a line of the
-   changelog or a name, and whose fix takes a few lines is also fixed in
-   the same pull request before the merge, and is no longer left for
-   later: the trial left seven such notes to #237, three of them lines
-   of the changelog. Only a note whose fix needs a check of its own,
-   such as a walk, a measurement or a hand check, becomes an issue. A
-   change to the list screen also runs its walks, `scripts/ui-walks.sh`
-   (`README.md`, "Walking the list screen"), and the PR says which ran
-   and how they ended. The `Walks` workflow runs them every night on
-   `main` and can be dispatched on any branch (section 10); until its
-   nightly run is green, a dispatched run is compared with the last
-   nightly run and does not replace the local one.
+   finding is confirmed by a failing test before the code changes. A
+   note that changes no behavior, such as a wording, a comment, a line
+   of the changelog or a name, and whose fix takes a few lines is fixed
+   in the same pull request before the merge, whether or not it holds
+   the merge, and is no longer left for later: the trial left seven such
+   notes to #237, three of them lines of the changelog. Only a note
+   whose fix needs a check of its own, such as a walk, a measurement or
+   a hand check, becomes an issue. A change to the list screen also
+   runs its walks, `scripts/ui-walks.sh` (`README.md`, "Walking the
+   list screen"), and the PR says which ran and how they ended. The
+   `Walks` workflow runs them every night on `main` and can be
+   dispatched on any branch (section 10); until its nightly run is
+   green, a dispatched run is compared with the last nightly run and
+   does not replace the local one.
 4. **Pull request.** Follows the PR template: what changed, how it was
    verified, the decisions made without the owner, `Closes #N`. The
    title uses Conventional Commits with a scope, for example
@@ -324,10 +327,11 @@ section of every later task that depends on the changed interface.
 
 **Parallel work.** The top `Todo` rows of the current milestone, taken
 in their order, may run at the same time when they are bounded tasks
-that share no files, and step 1 applies to each. Each is built by an
-implementing agent in its own git worktree and reviewed by a second
-agent (step 3). At most one of them uses the simulator at a time, so
-each agent runs the walks with the command
+that share no files, and step 1 applies to each. A row that shares
+files with one already running waits, and the rows below it may still
+run. Each is built by an implementing agent in its own git worktree
+and reviewed by a second agent (step 3). At most one of them uses the
+simulator at a time, so each agent runs the walks with the command
 `lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`, which waits while
 another agent's walks hold the lock; `scripts/ui-walks.sh` takes no
 lock itself.
@@ -373,7 +377,8 @@ implemented, and a thread is resolved after the change is pushed. This
 covers comments on pull requests and issues; spec review in an Artifact
 has no reactions and follows section 7.
 
-**Definition of Done** for a task: acceptance criteria met, tests written
+**Definition of Done** for a task: acceptance criteria met, those only
+a person can check entered in the issue of hand checks, tests written
 and green, CI green, the diff holds to `docs/style.md`, spec or ADR
 updated if behavior or architecture changed, no `TODO` in code without a
 linked issue.
