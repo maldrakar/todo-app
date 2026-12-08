@@ -36,6 +36,16 @@ jobs:
           xcrun simctl list runtimes
           xcrun simctl list devicetypes | grep -i iphone || true
           sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          df -h /
+
+      - name: Download the iOS 26.3 simulator runtime
+        run: |
+          set -eu
+          start=$(date +%s)
+          xcodebuild -downloadPlatform iOS -buildVersion 26.3.1
+          echo "download and install took $(( $(date +%s) - start )) s"
+          xcrun simctl list runtimes
+          df -h /
 
       # The script keeps what a run leaves in a new directory under TMPDIR, so that the step below finds it there.
       - name: Walk the list screen
@@ -46,7 +56,8 @@ jobs:
         run: |
           set -eu
           mkdir -p "$TMPDIR"
-          scripts/ui-walks.sh $WALKS
+          runtime=$(xcrun simctl list runtimes -j available | jq -r '.runtimes[] | select(.platform == "iOS" and (.version | startswith("26.3"))) | .identifier' | head -1)
+          scripts/ui-walks.sh --runtime "$runtime" $WALKS
 
       # The log, the result bundle with a screenshot of each failure, the build's log and each walk's store, also when
       # a walk failed or the step ran out of time.
@@ -55,6 +66,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: walks
-          path: ${{ runner.temp }}/walks
+          path: ${{ runner.temp }}/walks/ui-walks.*
           if-no-files-found: warn
           retention-days: 14
