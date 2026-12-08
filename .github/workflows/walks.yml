@@ -60,8 +60,9 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      # While ten walks jobs ran, a pull request's required macOS job waited ten minutes for a runner, and how many
-      # macOS jobs may run at once was not confirmed.
+      # A pull request's required macOS job waited about ten minutes for a runner while two walks jobs ran; why it
+      # waited and how many macOS jobs may run at once were not established. Three at a time keeps a full run of the
+      # walks from holding more of the runners.
       max-parallel: 3
       matrix:
         walks: ${{ fromJSON(needs.classes.outputs.walks) }}
