@@ -3,11 +3,9 @@ name: Walks
 # The list screen's walks, `scripts/ui-walks.sh`, on a simulator of the macOS runner: every night on `main`, and on
 # any branch from the Actions tab or `gh workflow run walks.yml --ref <branch>`, with the walks named or all of them.
 on:
-  push:
-    branches: [infra/206-walks-in-ci]
-  # 02:17 UTC, the runner's time zone: a run that crosses the simulator's midnight fails (#226), and one that starts
-  # here ends hours before the next midnight, since the jobs' time limits below end it first. Off the top of the
-  # hour, when GitHub delays scheduled runs the most.
+  # 02:17 UTC, the runner's time zone: a run that crosses the simulator's midnight fails (#226), and a run of every
+  # class takes about an hour and a quarter, so one that starts here, or hours late, ends long before the next
+  # midnight. At 17 past rather than on the hour, when GitHub delays scheduled runs the most.
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -48,8 +46,9 @@ jobs:
     name: ${{ matrix.walks }}
     needs: classes
     runs-on: xcode-27
-    # The longest class, BackWalks, took 40 minutes on the runner, half of them to create the device and build. A walk
-    # that hangs is ended by the script's allowance of ten minutes a walk, and anything else that hangs by these.
+    # The longest class, CardWalks, took 36 minutes on the runner, 18 of them to create the device and build. A walk
+    # that hangs is ended by the script's allowance of ten minutes a walk, and anything else that hangs by these. The
+    # runner has no iOS 26 runtime, so the script's iPhone 17 runs iOS 27.2.
     timeout-minutes: 90
     strategy:
       fail-fast: false

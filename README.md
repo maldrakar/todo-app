@@ -333,6 +333,9 @@ nothing on a public repository. If the repository goes private again, the job go
 because macOS minutes cost tenfold there.
 
 The walks run in a workflow of their own, `Walks`, on the same runner with the same Xcode: `scripts/ui-walks.sh`
-every night on `main` and on demand on any branch, as "Walking the list screen" above says. A walk that fails or
-hangs fails the run, and the run keeps the script's directory as an artifact: the walks' log, their result bundle with
-a screenshot of each failure, and each walk's store. It runs on no pull request by itself and is no required check.
+every night on `main` and on demand on any branch, as "Walking the list screen" above says. Each class of walks runs
+in a job of its own, since one job for all of them runs past an hour, and its device is an iPhone 17 with iOS 27.2,
+since the runner has no iOS 26 runtime. A walk that fails or hangs fails the run, and the run keeps each job's
+directory of the script as an artifact: the walks' log, their result bundle with a screenshot of each failure, and
+each walk's store. It runs on no pull request by itself and is no required check. If the repository goes private
+again, its nightly run costs macOS minutes too.

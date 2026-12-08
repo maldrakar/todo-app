@@ -461,10 +461,12 @@ required checks of the `main` ruleset (section 3).
 The walks run in a workflow of their own, `Walks`
 (`.github/workflows/walks.yml`), on the same macOS runner: every night
 on `main`, and on any branch on demand, which is how a change to the
-list screen runs them before its pull request (section 6). A walk that
-fails or hangs fails the run, and the run keeps the walks' log and
-their result bundle, with a screenshot of each failure, as artifacts.
-It runs on no pull request by itself and is no required check.
+list screen runs them before its pull request (section 6). Each class
+of walks runs in a job of its own, on an iPhone 17 with iOS 27.2, the
+runner's runtime. A walk that fails or hangs fails the run, and the run
+keeps the walks' log and their result bundle, with a screenshot of each
+failure, as artifacts. It runs on no pull request by itself and is no
+required check.
 
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
