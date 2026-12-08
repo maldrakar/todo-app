@@ -3,6 +3,8 @@ name: Walks
 # The list screen's walks, `scripts/ui-walks.sh`, on a simulator of the macOS runner: every night on `main`, and on
 # any branch from the Actions tab or `gh workflow run walks.yml --ref <branch>`, with the walks named or all of them.
 on:
+  push:
+    branches: [infra/206-walks-in-ci]
   # 02:17 UTC, the runner's time zone: a walk that runs across the simulator's midnight fails (#226). Every class took
   # 76 minutes from end to end on 2026-12-08, four jobs at a time, and its jobs 266 minutes together, so a run of three
   # jobs at a time that starts here, or hours late, ends long before the next midnight. At 17 past rather than on the
