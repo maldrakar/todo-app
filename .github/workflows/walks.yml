@@ -3,15 +3,16 @@ name: Walks
 # The list screen's walks, `scripts/ui-walks.sh`, on a simulator of the macOS runner: every night on `main`, and on
 # any branch from the Actions tab or `gh workflow run walks.yml --ref <branch>`, with the walks named or all of them.
 on:
-  # 02:17 UTC, the runner's time zone: a run that crosses the simulator's midnight fails (#226), and a run of every
-  # class takes about an hour and a quarter, so one that starts here, or hours late, ends long before the next
-  # midnight. At 17 past rather than on the hour, when GitHub delays scheduled runs the most.
+  # 02:17 UTC, the runner's time zone: a walk that runs across the simulator's midnight fails (#226). Every class took
+  # 76 minutes from end to end on 2026-12-08, four jobs at a time, and its jobs 266 minutes together, so a run of three
+  # jobs at a time that starts here, or hours late, ends long before the next midnight. At 17 past rather than on the
+  # hour, when GitHub delays scheduled runs the most.
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       walks:
-        description: "Walk classes or single walks, separated by spaces: DropWalks SwipeWalks/testSwipeRules; empty runs every class, each in a job of its own"
+        description: "Walk classes or single walks, separated by spaces: DropWalks SwipeWalks/testSwipeRules; empty runs every class of the iPhone, each in a job of its own"
         required: false
         default: ""
 
@@ -20,7 +21,10 @@ permissions:
 
 jobs:
   # Every walk class, a file of Apps/Apple/UITests named for it, in a job of its own, since one job for all of them
-  # runs past an hour; the walks named in the input in one job.
+  # runs past an hour; the walks named in the input in one job, as given. The runner's device is an iPhone, so a class
+  # that walks the wide window, one that overrides `layout` with `.wide` as PaneWalks does, is left out: every walk of
+  # it would be skipped after the job's setup, and the job would pass having walked nothing. The iPad's walks do not
+  # run in CI yet.
   classes:
     name: The walks to run
     runs-on: ubuntu-24.04
@@ -37,7 +41,10 @@ jobs:
           if [ -n "$WALKS" ]; then
             walks=$(jq -cn --arg walks "$WALKS" '[$walks]')
           else
-            walks=$(cd Apps/Apple/UITests && ls -- *Walks.swift | sed 's/\.swift$//' | jq -Rsc 'split("\n") | map(select(. != ""))')
+            cd Apps/Apple/UITests
+            wide='class var layout: *Layout *\{ *\.wide *\}'
+            echo "Left out, walking the wide window: $(grep -lE -- "$wide" *Walks.swift | sed 's/\.swift$//' | xargs)"
+            walks=$(grep -LE -- "$wide" *Walks.swift | sed 's/\.swift$//' | jq -Rsc 'split("\n") | map(select(. != ""))')
           fi
           echo "$walks"
           echo "walks=$walks" >> "$GITHUB_OUTPUT"
@@ -48,15 +55,33 @@ jobs:
     runs-on: xcode-27
     # The longest class, CardWalks, took 36 minutes on the runner, 18 of them to create the device and build. A walk
     # that hangs is ended by the script's allowance of ten minutes a walk, and anything else that hangs by these. The
-    # runner has no iOS 26 runtime, so the script's iPhone 17 runs iOS 27.2.
+    # script's iPhone 17 runs the newest runtime the runner has that offers one, iOS 27.2 today (2026-12-08), where
+    # some walks fail that pass on iOS 26.3, the runtime they were tuned on (#235).
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # While ten walks jobs ran, a pull request's required macOS job waited ten minutes for a runner, and how many
+      # macOS jobs may run at once was not confirmed.
+      max-parallel: 3
       matrix:
         walks: ${{ fromJSON(needs.classes.outputs.walks) }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
+      # A walk that reads Today, Tomorrow or "Done today" fails when the simulator's midnight, the runner's 00:00 UTC,
+      # falls while it runs (#226). The job ends within its 90 minutes, so one that starts before 22:00 UTC is over by
+      # 23:30; from 22:00 on it refuses to start rather than fail walks with nothing saying why.
+      - name: Refuse a start that could walk past midnight
+        run: |
+          now=$(date -u +%H:%M)
+          if [ "${now%%:*}" -ge 22 ]; then
+            echo "::error::It is $now UTC, and a job started from 22:00 UTC on could still be walking at 00:00 UTC," \
+              "when every walk that reads Today, Tomorrow or \"Done today\" fails (#226). Dispatch the run after" \
+              "00:00 UTC, or read the nightly run of 02:17 UTC."
+            exit 1
+          fi
+          echo "It is $now UTC: the job ends before midnight."
+
       - uses: actions/checkout@v4
 
       # The script keeps what a run leaves in a new directory under TMPDIR, so that the step below finds it there.
@@ -73,9 +98,9 @@ jobs:
           scripts/ui-walks.sh $WALKS
 
       # The log, the result bundle with a screenshot of each failure, the build's log and each walk's store, also when
-      # a walk failed or the step ran out of time.
+      # a walk failed or the step ran out of time; nothing when the walks did not start.
       - name: Keep the run's log and results
-        if: always()
+        if: always() && steps.walk.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.walk.outputs.artifact }}
