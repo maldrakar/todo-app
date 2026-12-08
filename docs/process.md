@@ -462,19 +462,20 @@ required checks of the `main` ruleset (section 3).
 The walks run in a workflow of their own, `Walks`
 (`.github/workflows/walks.yml`), on the same macOS runner: every night
 on `main` at 02:17 UTC, and on any branch on demand,
-`gh workflow run walks.yml --ref <branch>`. Each class of walks runs in
-a job of its own, three jobs at a time, on an iPhone 17 with the newest
-runtime the runner has that offers one, iOS 27.2 today (2026-12-08),
-where some walks fail that pass on iOS 26.3, the runtime they were
-tuned on (#235). So until the nightly run is green, a dispatched run is
-compared with the last nightly run and does not replace the local run
-section 6 asks for. The iPad's walks, the classes that walk the wide
-window, do not run in CI yet. A walk that runs across the simulator's
-midnight fails (#226), so a job refuses to start from 22:00 UTC on, and
-a run dispatched late in the UTC day is refused. A walk that fails or
-hangs fails the run, and the run keeps the walks' log and their result
-bundle, with a screenshot of each failure, as artifacts. It runs on no
-pull request by itself and is no required check.
+`gh workflow run walks.yml --ref <branch>`. Each class of the iPhone's
+walks runs in a job of its own, three jobs at a time, on an iPhone 17
+with the newest runtime the runner has that offers one, iOS 27.2 today
+(2026-12-08), where some walks fail that pass on iOS 26.3, the runtime
+they were tuned on (#235). So until the nightly run is green, a
+dispatched run is compared with the last nightly run and does not
+replace the local run section 6 asks for. The iPad's walks, the classes
+that walk the wide window, do not run in CI yet. A walk that runs
+across the simulator's midnight fails (#226), so a job refuses to start
+from 22:00 UTC on, and a run dispatched late in the UTC day is refused.
+A walk that fails or hangs fails the run, and the run keeps the walks'
+log and their result bundle, with a screenshot of each failure, as
+artifacts. It runs on no pull request by itself and is no required
+check.
 
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode

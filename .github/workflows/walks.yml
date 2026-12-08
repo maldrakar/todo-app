@@ -20,11 +20,11 @@ permissions:
   contents: read
 
 jobs:
-  # Every walk class, a file of Apps/Apple/UITests named for it, in a job of its own, since one job for all of them
-  # runs past an hour; the walks named in the input in one job, as given. The runner's device is an iPhone, so a class
-  # that walks the wide window, one that overrides `layout` with `.wide` as PaneWalks does, is left out: every walk of
-  # it would be skipped after the job's setup, and the job would pass having walked nothing. The iPad's walks do not
-  # run in CI yet.
+  # Every walk class of the iPhone, a file of Apps/Apple/UITests named for it, in a job of its own, since one job for
+  # all of them runs past an hour; the walks named in the input in one job, as given. The runner's device is an iPhone,
+  # so a class that walks the wide window, one that overrides `layout` with `.wide` as PaneWalks does, is left out:
+  # every walk of it would be skipped after the job's setup, and the job would pass having walked nothing. The iPad's
+  # walks do not run in CI yet.
   classes:
     name: The walks to run
     runs-on: ubuntu-24.04

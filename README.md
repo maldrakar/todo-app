@@ -343,12 +343,12 @@ because macOS minutes cost tenfold there.
 
 The walks run in a workflow of their own, `Walks`, on the same runner with the same Xcode: `scripts/ui-walks.sh`
 every night on `main` at 02:17 UTC and on demand on any branch, as "Walking the list screen" above says. Each class
-of walks runs in a job of its own, since one job for all of them runs past an hour, three jobs at a time, since while
-ten ran a pull request's required macOS job waited for a runner. Its device is an iPhone 17 with the newest runtime
-the runner has that offers one, iOS 27.2 today (2026-12-08), the runner having no iOS 26 runtime, so a class that
-walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. A walk that runs across the
-simulator's midnight, the runner's 00:00 UTC, fails (#226), so a job that would start from 22:00 UTC on refuses to,
-naming #226: within its 90 minutes it could still be walking at midnight. A walk that fails or hangs fails the run,
-and the run keeps each job's directory of the script as an artifact: the walks' log, their result bundle with a
-screenshot of each failure, and each walk's store. It runs on no pull request by itself and is no required check. If
-the repository goes private again, its nightly run costs macOS minutes too.
+of the iPhone's walks runs in a job of its own, since one job for all of them runs past an hour, three jobs at a
+time, since while ten ran a pull request's required macOS job waited for a runner. Its device is an iPhone 17 with
+the newest runtime the runner has that offers one, iOS 27.2 today (2026-12-08), the runner having no iOS 26 runtime,
+so a class that walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. A walk that
+runs across the simulator's midnight, the runner's 00:00 UTC, fails (#226), so a job that would start from 22:00 UTC
+on refuses to, naming #226: within its 90 minutes it could still be walking at midnight. A walk that fails or hangs
+fails the run, and the run keeps each job's directory of the script as an artifact: the walks' log, their result
+bundle with a screenshot of each failure, and each walk's store. It runs on no pull request by itself and is no
+required check. If the repository goes private again, its nightly run costs macOS minutes too.
