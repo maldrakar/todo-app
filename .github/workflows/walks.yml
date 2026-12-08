@@ -1,0 +1,84 @@
+name: Walks
+
+# The list screen's walks, `scripts/ui-walks.sh`, on a simulator of the macOS runner: every night on `main`, and on
+# any branch from the Actions tab or `gh workflow run walks.yml --ref <branch>`, with the walks named or all of them.
+on:
+  # 02:17 UTC, the runner's time zone: a run that crosses the simulator's midnight fails (#226), and a run of every
+  # class takes about an hour and a quarter, so one that starts here, or hours late, ends long before the next
+  # midnight. At 17 past rather than on the hour, when GitHub delays scheduled runs the most.
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      walks:
+        description: "Walk classes or single walks, separated by spaces: DropWalks SwipeWalks/testSwipeRules; empty runs every class, each in a job of its own"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # Every walk class, a file of Apps/Apple/UITests named for it, in a job of its own, since one job for all of them
+  # runs past an hour; the walks named in the input in one job.
+  classes:
+    name: The walks to run
+    runs-on: ubuntu-24.04
+    outputs:
+      walks: ${{ steps.list.outputs.walks }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: list
+        env:
+          WALKS: ${{ inputs.walks }}
+        run: |
+          set -eu
+          if [ -n "$WALKS" ]; then
+            walks=$(jq -cn --arg walks "$WALKS" '[$walks]')
+          else
+            walks=$(cd Apps/Apple/UITests && ls -- *Walks.swift | sed 's/\.swift$//' | jq -Rsc 'split("\n") | map(select(. != ""))')
+          fi
+          echo "$walks"
+          echo "walks=$walks" >> "$GITHUB_OUTPUT"
+
+  walks:
+    name: ${{ matrix.walks }}
+    needs: classes
+    runs-on: xcode-27
+    # The longest class, CardWalks, took 36 minutes on the runner, 18 of them to create the device and build. A walk
+    # that hangs is ended by the script's allowance of ten minutes a walk, and anything else that hangs by these. The
+    # runner has no iOS 26 runtime, so the script's iPhone 17 runs iOS 27.2.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        walks: ${{ fromJSON(needs.classes.outputs.walks) }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      # The script keeps what a run leaves in a new directory under TMPDIR, so that the step below finds it there.
+      - name: Walk the list screen
+        id: walk
+        timeout-minutes: 80
+        env:
+          TMPDIR: ${{ runner.temp }}/walks
+          WALKS: ${{ matrix.walks }}
+        run: |
+          set -eu
+          echo "artifact=walks-$(printf %s "$WALKS" | tr -c 'A-Za-z0-9_-' '-')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$TMPDIR"
+          scripts/ui-walks.sh $WALKS
+
+      # The log, the result bundle with a screenshot of each failure, the build's log and each walk's store, also when
+      # a walk failed or the step ran out of time.
+      - name: Keep the run's log and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.walk.outputs.artifact }}
+          path: ${{ runner.temp }}/walks/ui-walks.*
+          if-no-files-found: warn
+          retention-days: 14

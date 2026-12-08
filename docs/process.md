@@ -246,9 +246,11 @@ flowchart LR
    agent over the finished diff, pointed at the same three documents and
    asked to justify every finding with a line and a failure scenario. A
    finding is confirmed by a failing test before the code changes. A
-   change to the list screen also runs its walks, `scripts/ui-walks.sh`
-   (`README.md`, "Walking the list screen"), and the PR says which ran
-   and how they ended.
+   change to the list screen also dispatches its walks on its branch,
+   `gh workflow run walks.yml --ref <branch>` (section 10), and the PR
+   says which ran and how they ended, with the run's link. The walks run
+   every night on `main` too, and `scripts/ui-walks.sh` runs one class or
+   one walk locally (`README.md`, "Walking the list screen").
 4. **Pull request.** Follows the PR template: what changed, how it was
    verified, the decisions made without the owner, `Closes #N`. The
    title uses Conventional Commits with a scope, for example
@@ -453,9 +455,18 @@ Apple accepts store builds from Xcode's toolchain, and because they are
 what shows that, from Xcode 27 on, the pinned toolchain and Xcode's are
 one version (ADR-0008). Its last step builds the iPhone and iPad app
 from the Xcode project for the simulator, unsigned, together with the
-list screen's walks, which CI builds and never runs: they are run by
-hand (section 6). Both jobs are required checks of the `main` ruleset
-(section 3).
+list screen's walks, which it builds and does not run. Both jobs are
+required checks of the `main` ruleset (section 3).
+
+The walks run in a workflow of their own, `Walks`
+(`.github/workflows/walks.yml`), on the same macOS runner: every night
+on `main`, and on any branch on demand, which is how a change to the
+list screen runs them before its pull request (section 6). Each class
+of walks runs in a job of its own, on an iPhone 17 with iOS 27.2, the
+runner's runtime. A walk that fails or hangs fails the run, and the run
+keeps the walks' log and their result bundle, with a screenshot of each
+failure, as artifacts. It runs on no pull request by itself and is no
+required check.
 
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode

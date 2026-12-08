@@ -288,9 +288,16 @@ window whose layout is not the one it walks, which it reads from what the launch
 wide window, the sidebar beside the list's pane, as on an iPad upright, and every other class the narrow one, the
 Lists screen at the root of one stack, as on an iPhone. So an iPhone runs the iPhone's walks and an iPad the pane's.
 
-A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
-Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over, and CI
-builds the walks but runs none.
+The workflow `Walks` runs the same script on GitHub's macOS runner every night on `main`, and on any branch on demand;
+a pull request that changes the list screen dispatches it on its branch before it opens (`docs/process.md`, section
+6), with the walks named or, by default, all of them, and the script stays for one class or one walk on a Mac:
+
+```sh
+gh workflow run walks.yml --ref <branch>
+gh workflow run walks.yml --ref <branch> -f walks="DropWalks SwipeWalks/testSwipeRules"
+```
+
+Xcode's Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over.
 
 ## Continuous integration
 
@@ -328,3 +335,11 @@ for the simulator, unsigned, with the `xcodebuild` command "Running on iPhone an
 the runner's temporary directory. The job runs on every pull request, because GitHub-hosted runners cost
 nothing on a public repository. If the repository goes private again, the job goes back to `main` and on demand,
 because macOS minutes cost tenfold there.
+
+The walks run in a workflow of their own, `Walks`, on the same runner with the same Xcode: `scripts/ui-walks.sh`
+every night on `main` and on demand on any branch, as "Walking the list screen" above says. Each class of walks runs
+in a job of its own, since one job for all of them runs past an hour, and its device is an iPhone 17 with iOS 27.2,
+since the runner has no iOS 26 runtime. A walk that fails or hangs fails the run, and the run keeps each job's
+directory of the script as an artifact: the walks' log, their result bundle with a screenshot of each failure, and
+each walk's store. It runs on no pull request by itself and is no required check. If the repository goes private
+again, its nightly run costs macOS minutes too.
