@@ -1,6 +1,6 @@
 # Project Process
 
-Status: v2, 2026-12-07 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
+Status: v2, 2026-12-07, revised 2026-12-08 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
 This document is the living description of how the project is run. It is
 the deliverable of milestone `M0 Process` and is revised whenever the
 process changes.
@@ -20,7 +20,8 @@ live in specs and ADRs (see sections 7 and 8).
   orders the backlog, implements, has every diff reviewed by a second
   agent, merges, and keeps the changelog and documentation current.
 
-**The owner's gates.** These wait for the owner, and nothing else does:
+**The owner's gates.** These hold work until the owner answers, and
+nothing else does:
 
 - A spec for architectural work: its review in an Artifact and the
   explicit "approved" in chat (section 7).
@@ -55,19 +56,37 @@ passed and whose CI is green, no kind excluded beyond the gates above;
 to file issues and reorder the backlog without agreement in chat; and
 to delegate mechanical pieces, such as documents and renames, to a
 cheaper model, while code and every review stay on the default one. He
-removed his review of a plan's task table and interfaces. `CLAUDE.md`
-quotes his words. The permission holds until the owner changes it.
+removed his review of a plan's task table and interfaces. This way of
+working was tried over twelve bounded issues, PRs #222 to #236, on
+2026-12-07 and 2026-12-08, partly in parallel (section 6), and the
+retro held with the owner on 2026-12-08 brought the changes now in
+sections 2, 6 and 10 (#238). On that day the owner also allowed the
+engineer to remove the git worktrees, the branches and the scratch
+directories of merged work without asking. `CLAUDE.md` quotes his
+words. The permission holds until the owner changes it.
 
-**What the owner sees.** Three things show the owner what was decided
+**The owner's machine.** No agent, the engineer included, installs or
+downloads anything on the owner's machine, such as a tool, a toolchain
+or a simulator runtime, without his yes in chat.
+
+**What the owner sees.** Four things show the owner what was decided
 without him and what waits for him:
 
 - The `needs-owner` label is the owner's one queue. The engineer sets it
   on an issue or a pull request that waits for an owner's gate and
-  removes it when the owner has answered.
+  removes it when the owner has answered; the issue of hand checks below
+  carries it too.
 - Every pull request has a section "Decisions made without the owner":
   each judgment call with its reason and the alternative, or "None".
+- Checks only a person can make, such as a haptic, VoiceOver or the feel
+  of a gesture, are collected in one issue labeled `needs-owner`, #239
+  today, each with the steps that make it. That issue waits for the
+  owner but is no gate: it holds no merge and no task.
 - After every working session the engineer reports in chat what merged,
-  what was decided without the owner, and what waits for him.
+  what was decided without the owner, what waits for him, and what was
+  added to the issue of hand checks. The engineer records for each task
+  the number of review rounds and of returns for rework, and the report
+  gives them.
 
 `CLAUDE.md` is a digest of this document, and it is the only one of the
 two that the engineer has in context by default. The digest therefore
@@ -127,7 +146,7 @@ appears.
 | ---- | ------ |
 | Type | `feature`, `bug`, `arch`, `infra`, `docs`, `spike`, `epic` |
 | Area | `core`, `ui-apple`, `ui-web` |
-| Queue | `needs-owner`: the item waits for an owner's gate (section 2) |
+| Queue | `needs-owner`: the item waits for the owner, for an owner's gate or for the checks only a person can make, which hold nothing (section 2) |
 
 **Epics.** A large theme is an issue labeled `epic`. It links to the
 spec and the plan, and its child tasks are attached as GitHub sub-issues,
@@ -237,7 +256,13 @@ flowchart LR
 
 1. **Pick.** The engineer takes the top `Todo` row of the current
    milestone in the project's `Backlog` view, classifies it (section 5)
-   and moves it to `In progress` (section 4).
+   and moves it to `In progress` (section 4). Before the task starts,
+   each of its acceptance criteria is matched with the check that will
+   show it, on the development Mac or in CI. A criterion nothing can
+   check, for example one that needs an OS version neither that Mac nor
+   the runner has, is corrected on the issue before the start, or the task is not
+   taken: in the trial #199 was closed without its macOS 26 walk, and
+   #220's criterion was corrected mid-task.
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
 3. **Verify.** Before opening a PR: build and tests in one command,
@@ -246,6 +271,10 @@ flowchart LR
    agent over the finished diff, pointed at the same three documents and
    asked to justify every finding with a line and a failure scenario. A
    finding is confirmed by a failing test before the code changes. A
+   review note of a few lines that needs no check of its own is fixed in
+   the same pull request before the merge, and only what needs a check
+   of its own becomes an issue: the trial left seven such notes to #237,
+   three of them changelog lines that disagree with the code. A
    change to the list screen also runs its walks, `scripts/ui-walks.sh`
    (`README.md`, "Walking the list screen"), and the PR says which ran
    and how they ended. The `Walks` workflow runs them every night on
@@ -257,7 +286,11 @@ flowchart LR
    title uses Conventional Commits with a scope, for example
    `feat(core): add task repository`. Scopes: `core`, `apple`, `web`,
    `docs`, `infra`, `ci`. Linking the PR moves its issue to `In review`.
-   A PR that carries an owner's gate is labeled `needs-owner`.
+   A PR that carries an owner's gate is labeled `needs-owner`. A change
+   to the process, `docs/process.md` or `CLAUDE.md`, travels in a pull
+   request of its own, apart from code, so that the code merges under
+   the common rule and only the process lines wait for the owner: PR
+   #236 waited about five hours for a few lines of `CLAUDE.md`.
 5. **Merge.** The engineer merges with `gh pr merge --squash` once the
    second agent's review of the finished diff has passed and CI is
    green. A PR labeled `needs-owner` waits for the owner's explicit OK in
@@ -276,6 +309,12 @@ stated in the PR body with its reason. The section itself is not
 rewritten to match: after the merge the code, the tests, the ADRs and
 the changelog are the record. What is updated, in the same PR, is the
 section of every later task that depends on the changed interface.
+
+**Parallel work.** Bounded tasks that share no files may run at the
+same time. Each is built by an implementing agent in its own git
+worktree and reviewed by a second agent (step 3). At most one of them
+uses the simulator at a time, and the walks run under a lock,
+`lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`.
 
 **Open questions.** A question that is an owner's gate is asked in chat,
 or goes into a thread on an item labeled `needs-owner`, where the
@@ -477,6 +516,11 @@ log and their result bundle, with a screenshot of each failure, as
 artifacts. It runs on no pull request by itself and is no required
 check.
 
+A new check or workflow in CI merges green. A walk or a test known to
+fail there is skipped by name, each with its issue, and is never left
+to turn the run red. `Walks` merged before this rule with its nightly
+run red, and #235 brings it under the rule.
+
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
 project's build and the walks to CI and to `scripts/ui-walks.sh`. The
@@ -506,10 +550,6 @@ merge starts it from the Actions tab.
 
 ## 12. Known gaps
 
-- The way of working in section 2, where the engineer leads and the
-  owner keeps the gates, is on trial over the bounded part of M4's
-  backlog, starting with PR #212, and is revisited with the owner after
-  it.
 - `docs/style.md` was written from the reviews of M1's first seven tasks
   and is not complete; it grows with the rules the owner adds or accepts
   (section 6).
