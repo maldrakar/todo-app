@@ -25,6 +25,10 @@ jobs:
     name: The list screen's walks
     runs-on: xcode-27
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        ios: ["26.3", "27.2"]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -39,6 +43,7 @@ jobs:
           df -h /
 
       - name: Download the iOS 26.3 simulator runtime
+        if: matrix.ios == '26.3'
         run: |
           set -eu
           start=$(date +%s)
@@ -56,7 +61,7 @@ jobs:
         run: |
           set -eu
           mkdir -p "$TMPDIR"
-          runtime=$(xcrun simctl list runtimes -j available | jq -r '.runtimes[] | select(.platform == "iOS" and (.version | startswith("26.3"))) | .identifier' | head -1)
+          runtime=$(xcrun simctl list runtimes -j available | jq -r '.runtimes[] | select(.platform == "iOS" and (.version | startswith("${{ matrix.ios }}"))) | .identifier' | head -1)
           scripts/ui-walks.sh --runtime "$runtime" $WALKS
 
       # The log, the result bundle with a screenshot of each failure, the build's log and each walk's store, also when
@@ -65,7 +70,15 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: walks
+          name: walks-${{ matrix.ios }}
           path: ${{ runner.temp }}/walks/ui-walks.*
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Keep CoreSimulator's logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coresimulator-${{ matrix.ios }}
+          path: ~/Library/Logs/CoreSimulator
+          retention-days: 3
