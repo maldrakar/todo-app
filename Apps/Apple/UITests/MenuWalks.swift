@@ -14,9 +14,6 @@ import XCTest
 /// alone; an event while the menu stands has no such way round, a tap aimed through the springboard costing that minute
 /// too.
 final class MenuWalks: Walk {
-    /// The system's process under the app, through which a hold is aimed.
-    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-
     /// A still hold opens the system's menu, with Delete; a tap outside closes it and opens nothing, and its Delete
     /// takes the row away, from the store too.
     func testStillHoldOpensTheMenu() {
@@ -69,12 +66,5 @@ final class MenuWalks: Walk {
         XCTAssertEqual(order(titles), titles, "a hold and a move from the card's field moved a row")
         XCTAssertGreaterThan(field.frame.minY, row("Alpha today").frame.minY, "the card left its place under Alpha")
         XCTAssertLessThan(field.frame.minY, row("Charlie today").frame.minY, "the card left its place over Charlie")
-    }
-
-    /// The centre of an element, as a point of the screen reached through the springboard, so that an event there waits
-    /// for the springboard to be idle and not for the app.
-    private func onScreen(_ element: XCUIElement) -> XCUICoordinate {
-        let frame = element.frame
-        return springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
     }
 }

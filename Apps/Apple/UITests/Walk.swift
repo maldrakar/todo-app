@@ -1,15 +1,37 @@
 import XCTest
 
 /// A walk over the list screen: the real app, launched over a copy of the store `scripts/ui-walks.sh` seeds
-/// (`seed.sh` beside this file), made afresh for each walk so that no walk sees another's edits, and opened on the
-/// Lists screen. A walk asserts what can be read from outside the app: an order of rows by their frames, an element
-/// and its label or value, a title that is still there when the app is launched again over the same store.
+/// (`seed.sh` beside this file), made afresh for each walk so that no walk sees another's edits, and, in a narrow
+/// window, opened on the Lists screen. A walk asserts what can be read from outside the app: an order of rows by their
+/// frames, an element and its label or value, a title that is still there when the app is launched again over the same
+/// store.
 ///
 /// Without the seeded store, as when Xcode's Test action runs the target, every walk is skipped and the simulator it
-/// runs on is left alone: a walk would otherwise edit that simulator's store.
+/// runs on is left alone: a walk would otherwise edit that simulator's store. A walk is skipped too in a window whose
+/// layout is not the one its class walks (`layout`), which is read from what the launched app shows.
 @MainActor
 class Walk: XCTestCase {
-    /// Today's view, one of the five every store starts with.
+    /// The two layouts of the app's window, as iOS sizes it: narrow, one stack with the Lists screen at its root, as on
+    /// iPhone; wide, the sidebar beside the list's pane, as on the iPad.
+    enum Layout {
+        case narrow
+        case wide
+
+        /// The layout in words, for the reason a walk is skipped.
+        fileprivate var words: String {
+            switch self {
+            case .narrow: "narrow, the Lists screen at the root of one stack, as on iPhone"
+            case .wide: "wide, the sidebar beside the list's pane, as on the iPad"
+            }
+        }
+    }
+
+    /// The layout this class's walks walk: the narrow one, unless a class says otherwise.
+    class var layout: Layout { .narrow }
+
+    /// Inbox's view, one of the five every store starts with, where quick entry adds a task.
+    static let inbox = "00000000-0000-4000-8000-000000000001"
+    /// Today's view.
     static let today = "00000000-0000-4000-8000-000000000002"
     /// Upcoming's view.
     static let upcoming = "00000000-0000-4000-8000-000000000003"
@@ -29,10 +51,19 @@ class Walk: XCTestCase {
         XCUIDevice.shared.appearance = .light
         XCUIDevice.shared.orientation = .portrait
         launch()
-        toRoot()
+        let shown = try XCTUnwrap(
+            shownLayout(),
+            "neither the sidebar's button nor the Lists screen or a glass back showed in 10 seconds after the launch"
+        )
+        guard shown == Self.layout else {
+            try leaveTheStore()
+            throw XCTSkip("\(Self.self) walks a window that is \(Self.layout.words); this one is \(shown.words).")
+        }
+        toStart()
     }
 
-    /// XCTest tears down a walk it skipped too, and a skipped walk touched nothing.
+    /// XCTest tears down a walk it skipped too, which has nothing left to undo: one skipped for want of the seeded
+    /// store launched nothing, and one skipped for its layout ended its app and removed its copy of the store.
     override func tearDownWithError() throws {
         guard store != nil else { return }
         app.terminate()
@@ -49,17 +80,41 @@ class Walk: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "the app did not come to the front")
     }
 
-    /// The app terminated and launched again over the same store, back on the Lists screen, which reads back what was
+    /// The app terminated and launched again over the same store, back where a walk starts, which reads back what was
     /// written. Text still in a field is not written: the app is ended, not sent away, so a walk submits a field or
     /// leaves it first.
     func relaunch() {
         app.terminate()
         launch()
-        toRoot()
+        toStart()
+    }
+
+    /// The layout the launched app shows, read from the first of its signs to show, or nil when neither shows within 10
+    /// seconds: wide, the sidebar's button on the bar; narrow, the Lists screen or the glass back of a screen over it,
+    /// the app opening a narrow window on Inbox over the Lists screen (iPhone 17, iOS 26.3, 2026-12-08). The button is
+    /// looked for first each time, since the pane, which a wide window opens on Inbox with no glass back, reads as the
+    /// Lists screen to `isRoot`.
+    private func shownLayout() -> Layout? {
+        let end = Date.now.addingTimeInterval(10)
+        repeat {
+            if sidebarButton.exists { return .wide }
+            if isRoot || app.buttons["Back"].exists { return .narrow }
+            settle(0.1)
+        } while Date.now < end
+        return nil
+    }
+
+    /// Where a walk starts: in a narrow window the Lists screen, and in a wide one the pane as the app opens it, which
+    /// the walk fills by a link.
+    private func toStart() {
+        if Self.layout == .narrow {
+            toRoot()
+        }
     }
 
     /// The seeded store copied into a directory of its own beside it, named after the walk, with its write-ahead log
-    /// if one was left; the copy stays after the run, for a walk that failed.
+    /// if one was left; the copy of a walk that ran stays after the run, for a walk that failed, and a walk skipped for
+    /// its layout removes its own (`leaveTheStore()`).
     private func copy(of seeded: URL) throws -> URL {
         let directory = seeded.deletingLastPathComponent()
             .appending(path: "walks", directoryHint: .isDirectory)
@@ -72,6 +127,14 @@ class Walk: XCTestCase {
             try FileManager.default.copyItem(at: log, to: URL(filePath: copy.path(percentEncoded: false) + "-wal"))
         }
         return copy
+    }
+
+    /// This walk's app ended, and the copy of the store it opened removed with its directory.
+    private func leaveTheStore() throws {
+        app.terminate()
+        guard let store else { return }
+        try FileManager.default.removeItem(at: store.deletingLastPathComponent())
+        self.store = nil
     }
 
     /// `Class.testMethod`, from XCTest's `-[Class testMethod]`.
@@ -90,6 +153,19 @@ class Walk: XCTestCase {
         guard let link = URL(string: "todo://" + route) else { return XCTFail("todo://\(route) is not a link") }
         XCUIDevice.shared.system.open(link)
         settle(1)
+    }
+
+    /// The seeded list Project's id, which no screen shows and a link to Project or to one of its groups names:
+    /// `seed.sh` prints it and the script hands it over.
+    var projectID: String {
+        get throws {
+            try XCTUnwrap(ProcessInfo.processInfo.environment["WALK_PROJECT"], "the script handed over no Project id")
+        }
+    }
+
+    /// The split view's button that shows and hides the sidebar, on the bar of a wide window and of no narrow one.
+    var sidebarButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
     }
 
     /// Whether the Lists screen is on top: its "Inbox", and no glass back.
@@ -125,6 +201,14 @@ class Walk: XCTestCase {
         app.buttons["Columns"].firstMatch.tap()
         settle(1)
         assertProjectShowsColumns(file: file, line: line)
+    }
+
+    /// Show as › List from the screen's "…".
+    func setList() {
+        app.buttons["More"].firstMatch.tap()
+        settle(0.5)
+        app.buttons["List"].firstMatch.tap()
+        settle(1)
     }
 
     /// Asserts that Project is drawn as a board: Core's and Design's titles stand side by side, as columns, and not one
@@ -269,6 +353,17 @@ class Walk: XCTestCase {
     }
 
     // MARK: - Gestures
+
+    /// The system's process under the app, through which a hold is aimed (`onScreen(_:)`).
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// The centre of an element, as a point of the screen reached through the springboard, so that an event there waits
+    /// for the springboard to be idle and not for the app: a hold that opens a row's menu, which keeps the app from
+    /// going idle while it stands (#207, `MenuWalks`).
+    func onScreen(_ element: XCUIElement) -> XCUICoordinate {
+        let frame = element.frame
+        return springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+    }
 
     /// The centre of an element, moved down by `dy` points.
     func at(_ element: XCUIElement, dy: CGFloat = 0) -> XCUICoordinate {
