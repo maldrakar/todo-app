@@ -37,7 +37,7 @@ jobs:
 
       - id: list
         env:
-          WALKS: ${{ inputs.walks }}
+          WALKS: ${{ inputs.walks || 'ListEndWalks' }}
         run: |
           set -eu
           if [ -n "$WALKS" ]; then
