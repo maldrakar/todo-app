@@ -39,6 +39,7 @@
         { "path": "BackWalks.swift", "target-membership": [ "TodoUITests/compile-sources" ] },
         { "path": "StripWalks.swift", "target-membership": [ "TodoUITests/compile-sources" ] },
         { "path": "ListEndWalks.swift", "target-membership": [ "TodoUITests/compile-sources" ] },
+        { "path": "PaneWalks.swift", "target-membership": [ "TodoUITests/compile-sources" ] },
       ],
     }, {
       "kind": "group",

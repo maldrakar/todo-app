@@ -267,6 +267,7 @@ back with a card open, and the sentence strip under the floating "+". They are `
 
 ```sh
 scripts/ui-walks.sh                                   # every walk, on a new iPhone 17
+scripts/ui-walks.sh --device "iPad Pro 11-inch (M5)"  # every walk, on a new iPad: the pane's walks, PaneWalks
 scripts/ui-walks.sh DropWalks SwipeWalks/testSwipeRules
 scripts/ui-walks.sh --device "iPhone 17 Pro Max" --record BackWalks
 ```
@@ -282,7 +283,10 @@ with Xcode 27.2, as `xcode-select` or `DEVELOPER_DIR` names it, and refuses an X
 pinned Swift 6.4.2. The device is an iPhone 17 unless `--device` names another type, and its runtime is the newest
 installed iOS runtime that offers that type, unless `--runtime` pins one. On the development Mac today that is iOS
 26.3, the runtime the walks were tuned on, since the newer iOS 27.1 offers no iPhone 17; a Mac that also has iOS 27.2,
-which offers one, gets 27.2. A run of every walk takes about half an hour.
+which offers one, gets 27.2. A run of every walk takes about half an hour. A walk is skipped, with its reason, in a
+window whose layout is not the one it walks, which it reads from what the launched app shows: `PaneWalks` walk the
+wide window, the sidebar beside the list's pane, as on an iPad upright, and every other class the narrow one, the
+Lists screen at the root of one stack, as on an iPhone. So an iPhone runs the iPhone's walks and an iPad the pane's.
 
 A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
 Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over, and CI

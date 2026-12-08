@@ -1,14 +1,34 @@
 import XCTest
 
 /// A walk over the list screen: the real app, launched over a copy of the store `scripts/ui-walks.sh` seeds
-/// (`seed.sh` beside this file), made afresh for each walk so that no walk sees another's edits, and opened on the
-/// Lists screen. A walk asserts what can be read from outside the app: an order of rows by their frames, an element
-/// and its label or value, a title that is still there when the app is launched again over the same store.
+/// (`seed.sh` beside this file), made afresh for each walk so that no walk sees another's edits, and, in a narrow
+/// window, opened on the Lists screen. A walk asserts what can be read from outside the app: an order of rows by their
+/// frames, an element and its label or value, a title that is still there when the app is launched again over the same
+/// store.
 ///
 /// Without the seeded store, as when Xcode's Test action runs the target, every walk is skipped and the simulator it
-/// runs on is left alone: a walk would otherwise edit that simulator's store.
+/// runs on is left alone: a walk would otherwise edit that simulator's store. A walk is skipped too in a window whose
+/// layout is not the one its class walks (`layout`), which is read from what the launched app shows.
 @MainActor
 class Walk: XCTestCase {
+    /// The two layouts of the app's window, as iOS sizes it: narrow, one stack with the Lists screen at its root, as on
+    /// iPhone; wide, the sidebar beside the list's pane, as on the iPad.
+    enum Layout {
+        case narrow
+        case wide
+
+        /// The layout in words, for the reason a walk is skipped.
+        fileprivate var words: String {
+            switch self {
+            case .narrow: "narrow, the Lists screen at the root of one stack, as on iPhone"
+            case .wide: "wide, the sidebar beside the list's pane, as on the iPad"
+            }
+        }
+    }
+
+    /// The layout this class's walks walk: the narrow one, unless a class says otherwise.
+    class var layout: Layout { .narrow }
+
     /// Today's view, one of the five every store starts with.
     static let today = "00000000-0000-4000-8000-000000000002"
     /// Upcoming's view.
@@ -29,7 +49,11 @@ class Walk: XCTestCase {
         XCUIDevice.shared.appearance = .light
         XCUIDevice.shared.orientation = .portrait
         launch()
-        toRoot()
+        let shown: Layout = sidebarButton.exists ? .wide : .narrow
+        guard shown == Self.layout else {
+            throw XCTSkip("\(Self.self) walks a window that is \(Self.layout.words); this one is \(shown.words).")
+        }
+        toStart()
     }
 
     /// XCTest tears down a walk it skipped too, and a skipped walk touched nothing.
@@ -49,13 +73,21 @@ class Walk: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "the app did not come to the front")
     }
 
-    /// The app terminated and launched again over the same store, back on the Lists screen, which reads back what was
+    /// The app terminated and launched again over the same store, back where a walk starts, which reads back what was
     /// written. Text still in a field is not written: the app is ended, not sent away, so a walk submits a field or
     /// leaves it first.
     func relaunch() {
         app.terminate()
         launch()
-        toRoot()
+        toStart()
+    }
+
+    /// Where a walk starts: in a narrow window the Lists screen, and in a wide one the pane as the app opens it, which
+    /// the walk fills by a link.
+    private func toStart() {
+        if Self.layout == .narrow {
+            toRoot()
+        }
     }
 
     /// The seeded store copied into a directory of its own beside it, named after the walk, with its write-ahead log
@@ -92,6 +124,19 @@ class Walk: XCTestCase {
         settle(1)
     }
 
+    /// The seeded list Project's id, which no screen shows and a link to Project or to one of its groups names:
+    /// `seed.sh` prints it and the script hands it over.
+    var projectID: String {
+        get throws {
+            try XCTUnwrap(ProcessInfo.processInfo.environment["WALK_PROJECT"], "the script handed over no Project id")
+        }
+    }
+
+    /// The split view's button that shows and hides the sidebar, on the bar of a wide window and of no narrow one.
+    var sidebarButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
+    }
+
     /// Whether the Lists screen is on top: its "Inbox", and no glass back.
     var isRoot: Bool {
         app.staticTexts["Inbox"].exists && !app.buttons["Back"].exists
@@ -125,6 +170,14 @@ class Walk: XCTestCase {
         app.buttons["Columns"].firstMatch.tap()
         settle(1)
         assertProjectShowsColumns(file: file, line: line)
+    }
+
+    /// Show as › List from the screen's "…".
+    func setList() {
+        app.buttons["More"].firstMatch.tap()
+        settle(0.5)
+        app.buttons["List"].firstMatch.tap()
+        settle(1)
     }
 
     /// Asserts that Project is drawn as a board: Core's and Design's titles stand side by side, as columns, and not one
@@ -269,6 +322,17 @@ class Walk: XCTestCase {
     }
 
     // MARK: - Gestures
+
+    /// The system's process under the app, through which a hold is aimed (`onScreen(_:)`).
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// The centre of an element, as a point of the screen reached through the springboard, so that an event there waits
+    /// for the springboard to be idle and not for the app: a hold that opens a row's menu, which keeps the app from
+    /// going idle while it stands (#207, `MenuWalks`).
+    func onScreen(_ element: XCUIElement) -> XCUICoordinate {
+        let frame = element.frame
+        return springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+    }
 
     /// The centre of an element, moved down by `dy` points.
     func at(_ element: XCUIElement, dy: CGFloat = 0) -> XCUICoordinate {

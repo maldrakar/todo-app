@@ -75,14 +75,6 @@ final class ShowAsWalks: Walk {
         XCTAssertEqual(order(rows), landed, "the store did not keep the order")
     }
 
-    /// Show as › List from the screen's "…".
-    private func setList() {
-        app.buttons["More"].firstMatch.tap()
-        settle(0.5)
-        app.buttons["List"].firstMatch.tap()
-        settle(1)
-    }
-
     /// Show as opened from the screen's "…": its List and Columns.
     private func showAs() -> (list: XCUIElement, columns: XCUIElement) {
         app.buttons["More"].firstMatch.tap()

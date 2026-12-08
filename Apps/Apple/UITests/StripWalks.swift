@@ -78,15 +78,6 @@ final class StripWalks: Walk {
 
     // MARK: - Helpers
 
-
-    /// The seeded list Project's id, which no screen shows and a link to one of Project's groups names: `seed.sh`
-    /// prints it and the script hands it over.
-    private var projectID: String {
-        get throws {
-            try XCTUnwrap(ProcessInfo.processInfo.environment["WALK_PROJECT"], "the script handed over no Project id")
-        }
-    }
-
     /// A fresh id that names nothing in the store.
     private static var randomID: String { UUID().uuidString.lowercased() }
 
