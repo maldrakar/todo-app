@@ -52,7 +52,8 @@ class Walk: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         launch()
         let shown = try XCTUnwrap(
-            shownLayout(), "neither the sidebar's button nor the Lists screen showed in 10 seconds after the launch"
+            shownLayout(),
+            "neither the sidebar's button nor the Lists screen or a glass back showed in 10 seconds after the launch"
         )
         guard shown == Self.layout else {
             try leaveTheStore()
@@ -88,13 +89,16 @@ class Walk: XCTestCase {
         toStart()
     }
 
-    /// The layout the launched app shows, read from the first of its signs to show, the sidebar's button on the bar of
-    /// a wide window or the Lists screen of a narrow one, or nil when neither shows within 10 seconds.
+    /// The layout the launched app shows, read from the first of its signs to show, or nil when neither shows within 10
+    /// seconds: wide, the sidebar's button on the bar; narrow, the Lists screen or the glass back of a screen over it,
+    /// the app opening a narrow window on Inbox over the Lists screen (iPhone 17, iOS 26.3, 2026-12-08). The button is
+    /// looked for first each time, since the pane, which a wide window opens on Inbox with no glass back, reads as the
+    /// Lists screen to `isRoot`.
     private func shownLayout() -> Layout? {
         let end = Date.now.addingTimeInterval(10)
         repeat {
             if sidebarButton.exists { return .wide }
-            if isRoot { return .narrow }
+            if isRoot || app.buttons["Back"].exists { return .narrow }
             settle(0.1)
         } while Date.now < end
         return nil
