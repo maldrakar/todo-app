@@ -56,32 +56,36 @@ passed and whose CI is green, no kind excluded beyond the gates above;
 to file issues and reorder the backlog without agreement in chat; and
 to delegate mechanical pieces, such as documents and renames, to a
 cheaper model, while code and every review stay on the default one. He
-removed his review of a plan's task table and interfaces. This way of
-working was tried over twelve bounded issues, PRs #222 to #236, on
-2026-12-07 and 2026-12-08, partly in parallel (section 6), and the
-retro held with the owner on 2026-12-08 brought the changes now in
-sections 2, 6 and 10 (#238). On that day the owner also allowed the
-engineer to remove the git worktrees, the branches and the scratch
-directories of merged work without asking. `CLAUDE.md` quotes his
-words. The permission holds until the owner changes it.
+removed his review of a plan's task table and interfaces. The trial of
+this way of working began with PR #212, merged on 2026-12-07, and its
+parallel part was twelve bounded issues, PRs #222 to #236, on
+2026-12-07 and 2026-12-08 (section 6). The retro held with the owner
+on 2026-12-08 brought the changes now in sections 2, 6 and 10 (#238).
+On that day the owner also allowed the engineer to remove the git
+worktrees, the branches and the scratch directories of merged work
+without asking. `CLAUDE.md` quotes his words. The permission holds
+until the owner changes it.
 
-**The owner's machine.** No agent, the engineer included, installs or
-downloads anything on the owner's machine, such as a tool, a toolchain
-or a simulator runtime, without his yes in chat.
+**The owner's machine.** No agent, the engineer included, installs a
+tool, a toolchain, a runtime or an SDK on the owner's machine, or
+downloads one, without his yes in chat. What the repository's own
+build, checks and documented commands fetch is not meant.
 
 **What the owner sees.** Four things show the owner what was decided
 without him and what waits for him:
 
 - The `needs-owner` label is the owner's one queue. The engineer sets it
   on an issue or a pull request that waits for an owner's gate and
-  removes it when the owner has answered; the issue of hand checks below
-  carries it too.
+  removes it when the owner has answered. The issue of hand checks below
+  carries it too: that issue stays open and labeled while any check in
+  it is unanswered, closes when all are answered, and the next hand
+  check opens a new one.
 - Every pull request has a section "Decisions made without the owner":
   each judgment call with its reason and the alternative, or "None".
 - Checks only a person can make, such as a haptic, VoiceOver or the feel
   of a gesture, are collected in one issue labeled `needs-owner`, #239
   today, each with the steps that make it. That issue waits for the
-  owner but is no gate: it holds no merge and no task.
+  owner but is no gate: it holds no merge.
 - After every working session the engineer reports in chat what merged,
   what was decided without the owner, what waits for him, and what was
   added to the issue of hand checks. The engineer records for each task
@@ -146,7 +150,7 @@ appears.
 | ---- | ------ |
 | Type | `feature`, `bug`, `arch`, `infra`, `docs`, `spike`, `epic` |
 | Area | `core`, `ui-apple`, `ui-web` |
-| Queue | `needs-owner`: the item waits for the owner, for an owner's gate or for the checks only a person can make, which hold nothing (section 2) |
+| Queue | `needs-owner`: the item waits for the owner, for an owner's gate or for the checks only a person can make, which hold no merge (section 2) |
 
 **Epics.** A large theme is an issue labeled `epic`. It links to the
 spec and the plan, and its child tasks are attached as GitHub sub-issues,
@@ -255,14 +259,18 @@ flowchart LR
 ```
 
 1. **Pick.** The engineer takes the top `Todo` row of the current
-   milestone in the project's `Backlog` view, classifies it (section 5)
-   and moves it to `In progress` (section 4). Before the task starts,
-   each of its acceptance criteria is matched with the check that will
-   show it, on the development Mac or in CI. A criterion nothing can
-   check, for example one that needs an OS version neither that Mac nor
-   the runner has, is corrected on the issue before the start, or the task is not
-   taken: in the trial #199 was closed without its macOS 26 walk, and
-   #220's criterion was corrected mid-task.
+   milestone in the project's `Backlog` view and classifies it
+   (section 5). Each of its acceptance criteria is then matched with the
+   check that will show it: one made on the development Mac, one made
+   in CI, or, for what only a person can perceive, an entry in the issue
+   of hand checks (section 2). Only then does the issue move to
+   `In progress` (section 4). A criterion nothing can check, for example
+   one that needs an OS version neither that Mac nor the runner has, is
+   corrected on the issue before the start. When it cannot be
+   corrected, the issue gets a comment naming the criterion and why
+   nothing checks it, stays `Todo`, and the engineer takes the next row.
+   In the trial #199 was closed without its macOS 26 walk, and #220's
+   criterion was corrected mid-task.
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
 3. **Verify.** Before opening a PR: build and tests in one command,
@@ -270,11 +278,14 @@ flowchart LR
    spec, the plan and `docs/style.md`, and a review pass by a second
    agent over the finished diff, pointed at the same three documents and
    asked to justify every finding with a line and a failure scenario. A
-   finding is confirmed by a failing test before the code changes. A
-   review note of a few lines that needs no check of its own is fixed in
-   the same pull request before the merge, and only what needs a check
-   of its own becomes an issue: the trial left seven such notes to #237,
-   three of them changelog lines that disagree with the code. A
+   finding that holds the merge is fixed in the pull request, and is
+   confirmed by a failing test before the code changes. A note that does
+   not hold the merge, such as a wording, a comment, a line of the
+   changelog or a name, and whose fix takes a few lines is also fixed in
+   the same pull request before the merge, and is no longer left for
+   later: the trial left seven such notes to #237, three of them lines
+   of the changelog. Only a note whose fix needs a check of its own,
+   such as a walk, a measurement or a hand check, becomes an issue. A
    change to the list screen also runs its walks, `scripts/ui-walks.sh`
    (`README.md`, "Walking the list screen"), and the PR says which ran
    and how they ended. The `Walks` workflow runs them every night on
@@ -290,7 +301,8 @@ flowchart LR
    to the process, `docs/process.md` or `CLAUDE.md`, travels in a pull
    request of its own, apart from code, so that the code merges under
    the common rule and only the process lines wait for the owner: PR
-   #236 waited about five hours for a few lines of `CLAUDE.md`.
+   #236, which changed `docs/process.md` and `CLAUDE.md` beside its
+   workflow, waited about five hours for its few process lines.
 5. **Merge.** The engineer merges with `gh pr merge --squash` once the
    second agent's review of the finished diff has passed and CI is
    green. A PR labeled `needs-owner` waits for the owner's explicit OK in
@@ -310,11 +322,15 @@ rewritten to match: after the merge the code, the tests, the ADRs and
 the changelog are the record. What is updated, in the same PR, is the
 section of every later task that depends on the changed interface.
 
-**Parallel work.** Bounded tasks that share no files may run at the
-same time. Each is built by an implementing agent in its own git
-worktree and reviewed by a second agent (step 3). At most one of them
-uses the simulator at a time, and the walks run under a lock,
-`lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`.
+**Parallel work.** The top `Todo` rows of the current milestone, taken
+in their order, may run at the same time when they are bounded tasks
+that share no files, and step 1 applies to each. Each is built by an
+implementing agent in its own git worktree and reviewed by a second
+agent (step 3). At most one of them uses the simulator at a time, so
+each agent runs the walks with the command
+`lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`, which waits while
+another agent's walks hold the lock; `scripts/ui-walks.sh` takes no
+lock itself.
 
 **Open questions.** A question that is an owner's gate is asked in chat,
 or goes into a thread on an item labeled `needs-owner`, where the
@@ -517,9 +533,9 @@ artifacts. It runs on no pull request by itself and is no required
 check.
 
 A new check or workflow in CI merges green. A walk or a test known to
-fail there is skipped by name, each with its issue, and is never left
-to turn the run red. `Walks` merged before this rule with its nightly
-run red, and #235 brings it under the rule.
+fail there is marked by name with its issue, skipped or expected to
+fail, and is never left to turn the run red. `Walks` merged before
+this rule with its nightly run red, and #235 brings it under the rule.
 
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
