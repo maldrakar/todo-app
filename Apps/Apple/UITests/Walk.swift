@@ -29,7 +29,9 @@ class Walk: XCTestCase {
     /// The layout this class's walks walk: the narrow one, unless a class says otherwise.
     class var layout: Layout { .narrow }
 
-    /// Today's view, one of the five every store starts with.
+    /// Inbox's view, one of the five every store starts with, where quick entry adds a task.
+    static let inbox = "00000000-0000-4000-8000-000000000001"
+    /// Today's view.
     static let today = "00000000-0000-4000-8000-000000000002"
     /// Upcoming's view.
     static let upcoming = "00000000-0000-4000-8000-000000000003"
@@ -49,14 +51,18 @@ class Walk: XCTestCase {
         XCUIDevice.shared.appearance = .light
         XCUIDevice.shared.orientation = .portrait
         launch()
-        let shown: Layout = sidebarButton.exists ? .wide : .narrow
+        let shown = try XCTUnwrap(
+            shownLayout(), "neither the sidebar's button nor the Lists screen showed in 10 seconds after the launch"
+        )
         guard shown == Self.layout else {
+            try leaveTheStore()
             throw XCTSkip("\(Self.self) walks a window that is \(Self.layout.words); this one is \(shown.words).")
         }
         toStart()
     }
 
-    /// XCTest tears down a walk it skipped too, and a skipped walk touched nothing.
+    /// XCTest tears down a walk it skipped too, which has nothing left to undo: one skipped for want of the seeded
+    /// store launched nothing, and one skipped for its layout ended its app and removed its copy of the store.
     override func tearDownWithError() throws {
         guard store != nil else { return }
         app.terminate()
@@ -82,6 +88,18 @@ class Walk: XCTestCase {
         toStart()
     }
 
+    /// The layout the launched app shows, read from the first of its signs to show, the sidebar's button on the bar of
+    /// a wide window or the Lists screen of a narrow one, or nil when neither shows within 10 seconds.
+    private func shownLayout() -> Layout? {
+        let end = Date.now.addingTimeInterval(10)
+        repeat {
+            if sidebarButton.exists { return .wide }
+            if isRoot { return .narrow }
+            settle(0.1)
+        } while Date.now < end
+        return nil
+    }
+
     /// Where a walk starts: in a narrow window the Lists screen, and in a wide one the pane as the app opens it, which
     /// the walk fills by a link.
     private func toStart() {
@@ -91,7 +109,8 @@ class Walk: XCTestCase {
     }
 
     /// The seeded store copied into a directory of its own beside it, named after the walk, with its write-ahead log
-    /// if one was left; the copy stays after the run, for a walk that failed.
+    /// if one was left; the copy of a walk that ran stays after the run, for a walk that failed, and a walk skipped for
+    /// its layout removes its own (`leaveTheStore()`).
     private func copy(of seeded: URL) throws -> URL {
         let directory = seeded.deletingLastPathComponent()
             .appending(path: "walks", directoryHint: .isDirectory)
@@ -104,6 +123,14 @@ class Walk: XCTestCase {
             try FileManager.default.copyItem(at: log, to: URL(filePath: copy.path(percentEncoded: false) + "-wal"))
         }
         return copy
+    }
+
+    /// This walk's app ended, and the copy of the store it opened removed with its directory.
+    private func leaveTheStore() throws {
+        app.terminate()
+        guard let store else { return }
+        try FileManager.default.removeItem(at: store.deletingLastPathComponent())
+        self.store = nil
     }
 
     /// `Class.testMethod`, from XCTest's `-[Class testMethod]`.

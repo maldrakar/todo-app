@@ -4,8 +4,8 @@ import XCTest
 /// the glass back where a list stands over a list and the capsule of "+" and "…"; the sidebar that button shows; the
 /// card, the row's gestures, the system's drag and menu and the swipe (spike #174, y1), and the cancel key from a
 /// hardware keyboard. Each walk opens Project in the pane by its link, the sidebar being hidden upright. Moved here
-/// from #178's rig (#204). Skipped in a narrow window; `scripts/ui-walks.sh --device "iPad Pro 11-inch (M5)" PaneWalks`
-/// runs them.
+/// from #178's rig (#204), but for the cancel key's, which #199 left for the iPad. Skipped in a narrow window;
+/// `scripts/ui-walks.sh --device "iPad Pro 11-inch (M5)" PaneWalks` runs them.
 final class PaneWalks: Walk {
     override class var layout: Layout { .wide }
 
@@ -25,7 +25,7 @@ final class PaneWalks: Walk {
     }
 
     /// The bar's button shows the sidebar over the pane, the sidebar's own hides it, and a list chosen in it opens in
-    /// the pane.
+    /// the pane: Upcoming, whose spec to review is in no block of Project.
     func testSidebarShowsHidesAndOpensAList() throws {
         try showProject()
         XCTAssertFalse(isSidebarShown, "upright, the sidebar shows before its button is tapped")
@@ -39,7 +39,8 @@ final class PaneWalks: Walk {
         settle(1)
         sidebarItem.tap()
         XCTAssertTrue(
-            app.staticTexts["Tomorrow"].waitForExistence(timeout: 2), "Upcoming chosen in the sidebar did not open"
+            row("Review the list screen spec").waitForExistence(timeout: 2),
+            "Upcoming chosen in the sidebar did not open"
         )
     }
 
@@ -208,7 +209,8 @@ final class PaneWalks: Walk {
 
     /// Quick entry, opened from the sidebar's "+" over a card open in the pane, a title typed: the cancel key closes
     /// quick entry as its Cancel does, creating nothing, and leaves the card open, though the pane's hidden Close is a
-    /// cancel action of the same scene; the next one closes the card (#199, #178).
+    /// cancel action of the same scene; the next one closes the card (#199, #178). What it would have created is looked
+    /// for where quick entry adds a task, at Inbox's end, on the screen and in the store.
     ///
     /// The key is ⌘., which iOS gives the cancel action as it gives Esc, and not Esc itself, which XCUITest does not
     /// deliver to the app on the iOS 26.3 simulator (2026-12-08): after `typeKey(.escape)` an open card stayed open, a
@@ -233,7 +235,9 @@ final class PaneWalks: Walk {
         XCTAssertTrue(titleField("Own one").exists, "the cancel key in quick entry closed the card behind it")
         cancelKey()
         XCTAssertEqual(app.textFields.count, 0, "the next cancel key left the card open")
-        XCTAssertFalse(row("Bread").exists, "the cancel key in quick entry created the task")
+        assertNotAtInboxsEnd("Bread", "the cancel key in quick entry created the task")
+        relaunch()
+        assertNotAtInboxsEnd("Bread", "the store kept a task the cancel key in quick entry created")
     }
 
     // MARK: - Helpers
@@ -242,6 +246,17 @@ final class PaneWalks: Walk {
     private func showProject() throws {
         open("/view/" + (try projectID))
         XCTAssertTrue(row("Own one").waitForExistence(timeout: 2), "Project did not open in the pane")
+    }
+
+    /// Asserts that Inbox, opened in the pane by its link and scrolled to its end, has no row `title` there: its last
+    /// seeded task, Either one, is drawn, and a task quick entry adds lands after it.
+    private func assertNotAtInboxsEnd(
+        _ title: String, _ message: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        open("/view/" + Self.inbox)
+        scrollToTheEnd()
+        XCTAssertTrue(row("Either one").exists, "Inbox did not open at its end", file: file, line: line)
+        XCTAssertFalse(row(title).exists, message, file: file, line: line)
     }
 
     /// The sidebar's Upcoming, by which the sidebar is told shown.
