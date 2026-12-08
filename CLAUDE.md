@@ -14,17 +14,20 @@ Everything in the repository and on GitHub is in English. Conversation with the 
 - Owner: Artur, GitHub `maldrakar`. Decides what is critical for the architecture.
 - Engineer: Claude. Leads the project, keeps `CHANGELOG.md` and docs current.
 
-Owner's gates, all that waits for him: a spec for architectural work; an ADR, or a change to ADR-0006/0007's module architecture or to an approved spec; a product decision neither the design canvas nor an approved spec answers; closing a milestone and its release (I prepare, he says go); a new or changed `docs/style.md` principle; the process. Everything else is mine, no OK needed: bounded designs, spikes that change no architecture, plans, issues, backlog order, review, merge.
+Owner's gates, all that holds work for him: a spec for architectural work; an ADR, or a change to ADR-0006/0007's module architecture or to an approved spec; a product decision neither the design canvas nor an approved spec answers; closing a milestone and its release (I prepare, he says go); a new or changed `docs/style.md` principle; the process. Everything else is mine, no OK needed: bounded designs, spikes that change no architecture, plans, issues, backlog order, review, merge.
 
-Standing permission, 2026-12-07, until the owner changes it (`docs/process.md` §2):
+Standing permission, given 2026-12-07 and widened 2026-12-08, until the owner changes it (`docs/process.md` §2):
 
 - "Хочу перестроить работы так, чтобы в основном ты вел его самостоятельно, а я принимал участие в критичных с точки зрения архитектуры решений." ("I want to rearrange the work so that you mostly lead it on your own, and I take part in the decisions critical for the architecture.")
 - Merge any PR once its review has passed and CI is green, or are some kinds excluded? "да" (yes; none beyond the gates).
 - File issues and reorder the backlog without agreement in chat? "да" (yes).
 - Does his review of a plan's task interfaces stay? "убрать" (remove it).
 - Mechanical pieces (documents, renames) to a cheaper model, code and every review on the default one? "да" (yes).
+- 2026-12-08, the retro of the trial begun with PR #212 and of its parallel part (PRs #222 to #236), seven changes agreed (#238), among them: remove the git worktrees, branches and scratch directories of merged work without asking. "1-7 согласен, давай внесем предложения" ("I agree with 1 to 7, let us put the proposals in").
 
-What the owner sees: `needs-owner`, his one queue (set on an issue or PR waiting for a gate, removed once he answers); each PR's "Decisions made without the owner"; my chat report after every session: what merged, what I decided without him, what waits for him.
+No agent, me included, installs a tool, a toolchain, a runtime or an SDK on the owner's machine, or downloads one, without his yes in chat. Not meant: what the repository's build and checks fetch by themselves (SwiftPM's packages, the `marked` package a spec's page is built with). Meant: installing a toolchain or an SDK, also by a command `README.md` documents.
+
+What the owner sees: `needs-owner`, his one queue (set on an issue or PR waiting for a gate, removed once he answers); each PR's "Decisions made without the owner"; one `needs-owner` issue of checks only a person can make (haptic, VoiceOver, a gesture's feel), each with its steps, #239 today, holding no merge, open and labeled while any check in it is unanswered, closed when all are answered, the next hand check opening a new one; my chat report after every session: what merged, what I decided without him, what waits for him, what went into the hand-check issue, and per task the review rounds and returns for rework I record.
 
 ## Rules that are never broken
 
@@ -37,7 +40,7 @@ What the owner sees: `needs-owner`, his one queue (set on an issue or PR waiting
 - GitHub Issues. Milestones are increments: `M0 Process`, `M1 Core architecture`, `M2 Feature-module architecture`, `M3 Navigation`, `M4 Product functionality`.
 - Issue body has four sections: Context, Goal, Acceptance criteria, Out of scope. Priority inside a milestone is the order of rows in the project's `Backlog` view, not a label.
 - Project: private `Todo app` (`users/maldrakar/projects/2`), every open issue, built-in fields. Views `Backlog` (by milestone, row order is priority), `Board` (current milestone by status). Status `Todo`, `In progress`, `In review` (a PR is open or an answer awaited), `Done`; workflows set `Todo` on add, `In review` on a linked PR, `Done` on close; I set `In progress` at the start and on changes asked, `In review` when an answer is awaited with no PR. Web-only settings: `docs/process.md` §12.
-- Labels: type `feature` `bug` `arch` `infra` `docs` `spike` `epic`; area `core` `ui-apple` `ui-web`; queue `needs-owner`.
+- Labels: type `feature` `bug` `arch` `infra` `docs` `spike` `epic`; area `core` `ui-apple` `ui-web`; queue `needs-owner` (a gate, or the hand-check issue, which holds no merge).
 - Epic: an `epic` issue linking the spec and plan; children are sub-issues attached through `gh api graphql`, a task list in its body the fallback.
 
 ## Sizes of work
@@ -50,19 +53,21 @@ Say the classification out loud before starting; when in doubt go heavier, never
 
 ## Task lifecycle
 
-1. Take the top `Todo` row of the current milestone in the project's `Backlog` view, classify it, move it to `In progress`.
+1. Take the top `Todo` row of the current milestone in the project's `Backlog` view and classify it. Match each acceptance criterion with its check: on the development Mac, in CI, or, for what only a person can perceive, an entry in the hand-check issue; only then move it to `In progress`. A criterion nothing can check is corrected on the issue before the start; if it cannot be, the issue gets a comment naming the criterion and why nothing checks it, stays `Todo`, and I take the next row; the next pick passes over a row with such a comment until its criterion is corrected.
 2. Branch `<type>/<issue>-<slug>`, for example `feature/12-task-repository`. Test-first.
-3. Before the PR: `scripts/check.sh` (build and tests), self-review against the spec, the plan and `docs/style.md`, then a second agent's review of the finished diff. Every finding is confirmed by a failing test before the code changes. A list-screen change also runs `scripts/ui-walks.sh`; the PR says which walks ran and how they ended. The `Walks` workflow runs them nightly on `main` and can be dispatched on any branch (`gh workflow run walks.yml --ref <branch>`); until its nightly run is green, a dispatched run is compared with the last nightly run and does not replace the local one.
-4. PR title in Conventional Commits with a scope from `core` `apple` `web` `docs` `infra` `ci`, for example `feat(core): add task repository`. Body follows the PR template and ends with `Closes #N`.
+3. Before the PR: `scripts/check.sh` (build and tests), self-review against the spec, the plan and `docs/style.md`, then a second agent's review of the finished diff. Every finding is confirmed by a failing test before the code changes. A note that changes no behavior (wording, a comment, a changelog line, a name) and takes a few lines is fixed in the same PR before the merge, whether or not it holds the merge, not left for later; only a note whose fix needs a check of its own (a walk, a measurement, a hand check) becomes an issue. A list-screen change also runs `scripts/ui-walks.sh`; the PR says which walks ran and how they ended. The `Walks` workflow runs them nightly on `main` and can be dispatched on any branch (`gh workflow run walks.yml --ref <branch>`); until its nightly run is green, a dispatched run is compared with the last nightly run and does not replace the local one.
+4. PR title in Conventional Commits with a scope from `core` `apple` `web` `docs` `infra` `ci`, for example `feat(core): add task repository`. Body follows the PR template and ends with `Closes #N`. A process change (`docs/process.md`, `CLAUDE.md`) goes in a PR of its own, apart from code, so the code merges under the common rule.
 5. Squash merge, one commit per issue, branch deleted. The squash message is the PR title.
 
 Working from a plan: read the task's section against what its dependencies shipped. A departure is made in the task's PR and stated in its body; the shipped section stays, later sections that depend on it are updated.
+
+Parallel work: the top `Todo` rows of the current milestone, in their order, may run at once when they are bounded and share no files, step 1 applying to each; a row that shares files with one already running waits, and the rows below it may still run; each is built by an implementing agent in its own git worktree and reviewed by a second agent; at most one uses the simulator at a time, so each agent runs the walks with `lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh` (the script takes no lock itself).
 
 Open questions: an owner's gate goes to chat or a thread on a `needs-owner` item, never the PR body (no reaction, goes unanswered); I settle the rest and record them in the PR.
 
 Reactions cover the owner's threads and comments on `needs-owner` items; the recipient reacts. His on mine: 👍 do it, 👀 discussing, wait, 👎 dropped. Mine on his: 👍 implementing, 👀 counter-argument in the thread, wait, 👎 he withdrew it, never my refusal. 👀 resolves into 👍 or 👎, only 👍 is implemented, resolved once pushed. Not in Artifact review.
 
-Definition of Done: acceptance criteria met, tests green, CI green, diff holds to `docs/style.md`, spec or ADR updated if architecture changed, no `TODO` without a linked issue.
+Definition of Done: acceptance criteria met, those only a person can check entered in the hand-check issue, tests green, CI green, diff holds to `docs/style.md`, spec or ADR updated if architecture changed, no `TODO` without a linked issue.
 
 ## Code rules
 
@@ -82,5 +87,5 @@ All issues closed, CI green, `CHANGELOG.md` moves Unreleased into `[0.N.0]`, tag
 ## Toolchain notes
 
 - Toolchain: Swift 6.4.2 from swift.org, pinned in `.swift-version` and installed through swiftly; Xcode 27.2 supplies the Apple SDKs, and its own toolchain is the same Swift 6.4.2. The core is full Swift restricted to the standard library and FoundationEssentials (ADR-0001), built and tested with SwiftPM alone, and compiles for iOS, macOS, iPadOS, watchOS and WASM through the Swift SDK of the same version. The iPhone and iPad app is `Apps/Apple/Todo.xcodeproj`, a hand-written `project.xcproj` held canonical by `swift test` in `Apps/Apple`, and the Mac app is `swift run todo-mac` from `Apps/Apple`; `README.md` holds how to run both, the link form and `TODO_ROUTE`. The list screen's walks, `scripts/ui-walks.sh`, run under Xcode 27.2 on a new iPhone 17 simulator with the newest installed iOS runtime that offers that device, iOS 26.3 on the development Mac today.
-- CI: two jobs on every PR, both required by the `main` ruleset: Linux (build, tests, wasm32 tests, `scripts/wasm-size.sh`) and macOS on `xcode-27` (pinned-toolchain check, iOS and watchOS compile checks, the Apple package's tests, builds with Xcode's toolchain, the app's simulator build with UI tests built, not run). The walks run in the workflow `Walks` on the same runner, nightly on `main` at 02:17 UTC and dispatched on any branch, neither on every PR nor required: a job per class of the iPhone, three at a time, on the newest runtime the runner has that offers an iPhone 17, iOS 27.2 today (2026-12-08), where some walks fail that pass on iOS 26.3 (#235); a job refuses to start from 22:00 UTC on, since a walk across midnight fails (#226); the iPad's walks do not run there yet; the run keeps their log and result bundle as artifacts. Free while the repository is public; if private again, macOS goes to `main` and on demand.
+- CI: two jobs on every PR, both required by the `main` ruleset: Linux (build, tests, wasm32 tests, `scripts/wasm-size.sh`) and macOS on `xcode-27` (pinned-toolchain check, iOS and watchOS compile checks, the Apple package's tests, builds with Xcode's toolchain, the app's simulator build with UI tests built, not run). The walks run in the workflow `Walks` on the same runner, nightly on `main` at 02:17 UTC and dispatched on any branch, neither on every PR nor required: a job per class of the iPhone, three at a time, on the newest runtime the runner has that offers an iPhone 17, iOS 27.2 today (2026-12-08), where some walks fail that pass on iOS 26.3 (#235); a job refuses to start from 22:00 UTC on, since a walk across midnight fails (#226); the iPad's walks do not run there yet; the run keeps their log and result bundle as artifacts. A new check or workflow merges green: a walk or a test known to fail there is marked by name with its issue, skipped or expected to fail, never left to turn the run red (`Walks` comes under this with #235). Free while the repository is public; if private again, macOS goes to `main` and on demand.
 - Local check: `scripts/check.sh` (no wasm32, xcodebuild or walks); the test gate runs it from `.claude/test-command`.

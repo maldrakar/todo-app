@@ -1,6 +1,6 @@
 # Project Process
 
-Status: v2, 2026-12-07 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
+Status: v2, 2026-12-07, revised 2026-12-08 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
 This document is the living description of how the project is run. It is
 the deliverable of milestone `M0 Process` and is revised whenever the
 process changes.
@@ -20,7 +20,8 @@ live in specs and ADRs (see sections 7 and 8).
   orders the backlog, implements, has every diff reviewed by a second
   agent, merges, and keeps the changelog and documentation current.
 
-**The owner's gates.** These wait for the owner, and nothing else does:
+**The owner's gates.** These hold work until the owner answers, and
+nothing else does:
 
 - A spec for architectural work: its review in an Artifact and the
   explicit "approved" in chat (section 7).
@@ -55,19 +56,43 @@ passed and whose CI is green, no kind excluded beyond the gates above;
 to file issues and reorder the backlog without agreement in chat; and
 to delegate mechanical pieces, such as documents and renames, to a
 cheaper model, while code and every review stay on the default one. He
-removed his review of a plan's task table and interfaces. `CLAUDE.md`
-quotes his words. The permission holds until the owner changes it.
+removed his review of a plan's task table and interfaces. The trial of
+this way of working began with PR #212, merged on 2026-12-07, and its
+parallel part was twelve bounded issues, PRs #222 to #236, on
+2026-12-07 and 2026-12-08 (section 6). The retro held with the owner
+on 2026-12-08 brought the changes now in sections 2, 6 and 10 (#238).
+On that day the owner also allowed the engineer to remove the git
+worktrees, the branches and the scratch directories of merged work
+without asking. `CLAUDE.md` quotes his words. The permission holds
+until the owner changes it.
 
-**What the owner sees.** Three things show the owner what was decided
+**The owner's machine.** No agent, the engineer included, installs a
+tool, a toolchain, a runtime or an SDK on the owner's machine, or
+downloads one, without his yes in chat. What the repository's build
+and checks fetch by themselves is not meant, such as SwiftPM's packages
+or the `marked` package a spec's page is built with; installing a
+toolchain or an SDK is meant, also by a command `README.md` documents.
+
+**What the owner sees.** Four things show the owner what was decided
 without him and what waits for him:
 
 - The `needs-owner` label is the owner's one queue. The engineer sets it
   on an issue or a pull request that waits for an owner's gate and
-  removes it when the owner has answered.
+  removes it when the owner has answered. The issue of hand checks below
+  carries it too: that issue stays open and labeled while any check in
+  it is unanswered, closes when all are answered, and the next hand
+  check opens a new one.
 - Every pull request has a section "Decisions made without the owner":
   each judgment call with its reason and the alternative, or "None".
+- Checks only a person can make, such as a haptic, VoiceOver or the feel
+  of a gesture, are collected in one issue labeled `needs-owner`, #239
+  today, each with the steps that make it. That issue waits for the
+  owner but is no gate: it holds no merge.
 - After every working session the engineer reports in chat what merged,
-  what was decided without the owner, and what waits for him.
+  what was decided without the owner, what waits for him, and what was
+  added to the issue of hand checks. The engineer records for each task
+  the number of review rounds and of returns for rework, and the report
+  gives them.
 
 `CLAUDE.md` is a digest of this document, and it is the only one of the
 two that the engineer has in context by default. The digest therefore
@@ -127,7 +152,7 @@ appears.
 | ---- | ------ |
 | Type | `feature`, `bug`, `arch`, `infra`, `docs`, `spike`, `epic` |
 | Area | `core`, `ui-apple`, `ui-web` |
-| Queue | `needs-owner`: the item waits for an owner's gate (section 2) |
+| Queue | `needs-owner`: the item waits for the owner, for an owner's gate or for the checks only a person can make, which hold no merge (section 2) |
 
 **Epics.** A large theme is an issue labeled `epic`. It links to the
 spec and the plan, and its child tasks are attached as GitHub sub-issues,
@@ -236,8 +261,19 @@ flowchart LR
 ```
 
 1. **Pick.** The engineer takes the top `Todo` row of the current
-   milestone in the project's `Backlog` view, classifies it (section 5)
-   and moves it to `In progress` (section 4).
+   milestone in the project's `Backlog` view and classifies it
+   (section 5). Each of its acceptance criteria is then matched with the
+   check that will show it: one made on the development Mac, one made
+   in CI, or, for what only a person can perceive, an entry in the issue
+   of hand checks (section 2). Only then does the issue move to
+   `In progress` (section 4). A criterion nothing can check, for example
+   one that needs an OS version neither that Mac nor the runner has, is
+   corrected on the issue before the start. When it cannot be
+   corrected, the issue gets a comment naming the criterion and why
+   nothing checks it, stays `Todo`, and the engineer takes the next row.
+   The next pick passes over a row that carries such a comment until
+   its criterion is corrected. In the trial #199 was closed without its
+   macOS 26 walk, and #220's criterion was corrected mid-task.
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
 3. **Verify.** Before opening a PR: build and tests in one command,
@@ -246,18 +282,30 @@ flowchart LR
    agent over the finished diff, pointed at the same three documents and
    asked to justify every finding with a line and a failure scenario. A
    finding is confirmed by a failing test before the code changes. A
-   change to the list screen also runs its walks, `scripts/ui-walks.sh`
-   (`README.md`, "Walking the list screen"), and the PR says which ran
-   and how they ended. The `Walks` workflow runs them every night on
-   `main` and can be dispatched on any branch (section 10); until its
-   nightly run is green, a dispatched run is compared with the last
-   nightly run and does not replace the local one.
+   note that changes no behavior, such as a wording, a comment, a line
+   of the changelog or a name, and whose fix takes a few lines is fixed
+   in the same pull request before the merge, whether or not it holds
+   the merge, and is no longer left for later: the trial left seven such
+   notes to #237, three of them lines of the changelog. Only a note
+   whose fix needs a check of its own, such as a walk, a measurement or
+   a hand check, becomes an issue. A change to the list screen also
+   runs its walks, `scripts/ui-walks.sh` (`README.md`, "Walking the
+   list screen"), and the PR says which ran and how they ended. The
+   `Walks` workflow runs them every night on `main` and can be
+   dispatched on any branch (section 10); until its nightly run is
+   green, a dispatched run is compared with the last nightly run and
+   does not replace the local one.
 4. **Pull request.** Follows the PR template: what changed, how it was
    verified, the decisions made without the owner, `Closes #N`. The
    title uses Conventional Commits with a scope, for example
    `feat(core): add task repository`. Scopes: `core`, `apple`, `web`,
    `docs`, `infra`, `ci`. Linking the PR moves its issue to `In review`.
-   A PR that carries an owner's gate is labeled `needs-owner`.
+   A PR that carries an owner's gate is labeled `needs-owner`. A change
+   to the process, `docs/process.md` or `CLAUDE.md`, travels in a pull
+   request of its own, apart from code, so that the code merges under
+   the common rule and only the process lines wait for the owner: PR
+   #236, which changed `docs/process.md` and `CLAUDE.md` beside its
+   workflow, waited about five hours for its few process lines.
 5. **Merge.** The engineer merges with `gh pr merge --squash` once the
    second agent's review of the finished diff has passed and CI is
    green. A PR labeled `needs-owner` waits for the owner's explicit OK in
@@ -276,6 +324,17 @@ stated in the PR body with its reason. The section itself is not
 rewritten to match: after the merge the code, the tests, the ADRs and
 the changelog are the record. What is updated, in the same PR, is the
 section of every later task that depends on the changed interface.
+
+**Parallel work.** The top `Todo` rows of the current milestone, taken
+in their order, may run at the same time when they are bounded tasks
+that share no files, and step 1 applies to each. A row that shares
+files with one already running waits, and the rows below it may still
+run. Each is built by an implementing agent in its own git worktree
+and reviewed by a second agent (step 3). At most one of them uses the
+simulator at a time, so each agent runs the walks with the command
+`lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`, which waits while
+another agent's walks hold the lock; `scripts/ui-walks.sh` takes no
+lock itself.
 
 **Open questions.** A question that is an owner's gate is asked in chat,
 or goes into a thread on an item labeled `needs-owner`, where the
@@ -318,7 +377,8 @@ implemented, and a thread is resolved after the change is pushed. This
 covers comments on pull requests and issues; spec review in an Artifact
 has no reactions and follows section 7.
 
-**Definition of Done** for a task: acceptance criteria met, tests written
+**Definition of Done** for a task: acceptance criteria met, those only
+a person can check entered in the issue of hand checks, tests written
 and green, CI green, the diff holds to `docs/style.md`, spec or ADR
 updated if behavior or architecture changed, no `TODO` in code without a
 linked issue.
@@ -477,6 +537,11 @@ log and their result bundle, with a screenshot of each failure, as
 artifacts. It runs on no pull request by itself and is no required
 check.
 
+A new check or workflow in CI merges green. A walk or a test known to
+fail there is marked by name with its issue, skipped or expected to
+fail, and is never left to turn the run red. `Walks` merged before
+this rule with its nightly run red, and #235 brings it under the rule.
+
 The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
 project's build and the walks to CI and to `scripts/ui-walks.sh`. The
@@ -506,10 +571,6 @@ merge starts it from the Actions tab.
 
 ## 12. Known gaps
 
-- The way of working in section 2, where the engineer leads and the
-  owner keeps the gates, is on trial over the bounded part of M4's
-  backlog, starting with PR #212, and is revisited with the owner after
-  it.
 - `docs/style.md` was written from the reviews of M1's first seven tasks
   and is not complete; it grows with the rules the owner adds or accepts
   (section 6).
