@@ -28,7 +28,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ios: ["26.3", "27.2"]
+        include:
+          - { ios: "26.3", walks: "ShowAsWalks", minutes: 30 }
+          - { ios: "27.2", walks: "", minutes: 110 }
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -54,13 +56,14 @@ jobs:
 
       # The script keeps what a run leaves in a new directory under TMPDIR, so that the step below finds it there.
       - name: Walk the list screen
-        timeout-minutes: 100
+        timeout-minutes: ${{ matrix.minutes }}
         env:
           TMPDIR: ${{ runner.temp }}/walks
-          WALKS: ${{ inputs.walks || 'ShowAsWalks' }}
+          WALKS: ${{ matrix.walks }}
         run: |
           set -eu
           mkdir -p "$TMPDIR"
+          ( while sleep 60; do echo "sample $(date -u +%T): $(xcrun simctl list devices | grep ui-walks) $(vm_stat | grep -E 'Pages free' )"; done ) &
           runtime=$(xcrun simctl list runtimes -j available | jq -r '.runtimes[] | select(.platform == "iOS" and (.version | startswith("${{ matrix.ios }}"))) | .identifier' | head -1)
           scripts/ui-walks.sh --runtime "$runtime" $WALKS
 
@@ -76,7 +79,7 @@ jobs:
           retention-days: 14
 
       - name: Keep CoreSimulator's logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: coresimulator-${{ matrix.ios }}
