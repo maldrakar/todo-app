@@ -55,7 +55,8 @@ One command runs the local checks of the whole repository, from any directory:
 scripts/check.sh
 ```
 
-It builds the root package and runs its suite on the host, and on macOS runs the suite of `Apps/Apple` too, each step
+It builds the root package and runs its suite on the host, and on macOS runs the suite of `Apps/Apple` too, then builds
+`todo-mac` and checks that it names the macOS SDK it was built against, `scripts/mac-sdk-stamp.sh` (#241), each step
 announced as it starts; it stops at the first that fails, names it and exits non-zero, and ends with "check: every step
 passed". It runs them with `~/.swiftly/bin/swift`, the proxy of a swiftly installed where it installs by default,
 which picks the toolchain `.swift-version` pins, and with the `swift` on the `PATH` when there is none there, and
