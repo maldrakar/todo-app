@@ -288,16 +288,21 @@ window whose layout is not the one it walks, which it reads from what the launch
 wide window, the sidebar beside the list's pane, as on an iPad upright, and every other class the narrow one, the
 Lists screen at the root of one stack, as on an iPhone. So an iPhone runs the iPhone's walks and an iPad the pane's.
 
-The workflow `Walks` runs the same script on GitHub's macOS runner every night on `main`, and on any branch on demand;
-a pull request that changes the list screen dispatches it on its branch before it opens (`docs/process.md`, section
-6), with the walks named or, by default, all of them, and the script stays for one class or one walk on a Mac:
+A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
+Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over.
+
+The workflow `Walks` runs the same script on GitHub's macOS runner every night on `main`, and on any branch on demand,
+with the walks named or, by default, every class but those that walk the wide window:
 
 ```sh
 gh workflow run walks.yml --ref <branch>
 gh workflow run walks.yml --ref <branch> -f walks="DropWalks SwipeWalks/testSwipeRules"
 ```
 
-Xcode's Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over.
+The runner's walks run on the newest runtime the runner has that offers an iPhone 17, iOS 27.2 today (2026-12-08),
+where some walks fail that pass on iOS 26.3 (#235). So until the nightly run is green, a dispatched run is compared
+with the last nightly run and does not replace the local one. A run dispatched late in the UTC day is refused, as
+"Continuous integration" below says.
 
 ## Continuous integration
 
@@ -337,9 +342,13 @@ nothing on a public repository. If the repository goes private again, the job go
 because macOS minutes cost tenfold there.
 
 The walks run in a workflow of their own, `Walks`, on the same runner with the same Xcode: `scripts/ui-walks.sh`
-every night on `main` and on demand on any branch, as "Walking the list screen" above says. Each class of walks runs
-in a job of its own, since one job for all of them runs past an hour, and its device is an iPhone 17 with iOS 27.2,
-since the runner has no iOS 26 runtime. A walk that fails or hangs fails the run, and the run keeps each job's
-directory of the script as an artifact: the walks' log, their result bundle with a screenshot of each failure, and
-each walk's store. It runs on no pull request by itself and is no required check. If the repository goes private
-again, its nightly run costs macOS minutes too.
+every night on `main` at 02:17 UTC and on demand on any branch, as "Walking the list screen" above says. Each class
+of walks runs in a job of its own, since one job for all of them runs past an hour, three jobs at a time, since while
+ten ran a pull request's required macOS job waited for a runner. Its device is an iPhone 17 with the newest runtime
+the runner has that offers one, iOS 27.2 today (2026-12-08), the runner having no iOS 26 runtime, so a class that
+walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. A walk that runs across the
+simulator's midnight, the runner's 00:00 UTC, fails (#226), so a job that would start from 22:00 UTC on refuses to,
+naming #226: within its 90 minutes it could still be walking at midnight. A walk that fails or hangs fails the run,
+and the run keeps each job's directory of the script as an artifact: the walks' log, their result bundle with a
+screenshot of each failure, and each walk's store. It runs on no pull request by itself and is no required check. If
+the repository goes private again, its nightly run costs macOS minutes too.
