@@ -25,6 +25,9 @@ struct ListsSidebar: View {
     private let send: (TaskViewList.UserAction) -> Void
     #if !os(watchOS)
     @FocusState private var isTreeFocused: Bool
+    /// Whether the open field's last gesture was Return or Esc, which close it with the caret still in it, rather than
+    /// the caret going elsewhere, so that the tree takes the keys back once it has closed.
+    @State private var isFieldClosedByKey = false
     #endif
 
     init(model: TaskViewList.Model, send: @escaping (TaskViewList.UserAction) -> Void) {
@@ -39,9 +42,19 @@ struct ListsSidebar: View {
         column(
             ListsTree(model: model) { action in
                 if model.renaming == nil { isTreeFocused = true }
+                switch action {
+                case .titleFieldSubmitted, .titleFieldCancelled: isFieldClosedByKey = true
+                case .titleFieldLostFocus: isFieldClosedByKey = false
+                default: break
+                }
                 send(action)
             }
             .modifier(SidebarKeys(isFocused: $isTreeFocused, isFieldOpen: model.renaming != nil, send: send))
+            .onChange(of: model.renaming) { _, renaming in
+                guard renaming == nil, isFieldClosedByKey else { return }
+                isFieldClosedByKey = false
+                isTreeFocused = true
+            }
         )
         #endif
     }
@@ -88,8 +101,9 @@ struct ListsSidebar: View {
 /// (`FocusInteractions.edit`). A field opened in the tree asks for the focus after that and keeps it, and while it is
 /// open the keys are the field's, Return settling it and the arrows moving its caret, so the tree lets them through and
 /// asks for no focus: the field's own actions, its text written back as it takes the caret among them, would take the
-/// caret from it (the Mac, by hand, 2026-12-09: the field opened by Return lost the caret and took no key).
-/// The phone's Lists screen has none of this: a key there would push a list over the screen it was pressed on. Left out
+/// caret from it, and the field opened by Return would take no key (`SidebarKeysTests`). A field that Return settles or
+/// Esc cancels gives the tree the focus back as it closes, so that the keys go on without a click; one that closes
+/// because the caret went elsewhere leaves the focus where it went. The phone's Lists screen has none of this: a key there would push a list over the screen it was pressed on. Left out
 /// on the watch, which has no `onKeyPress`.
 ///
 /// `SidebarKeys` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
@@ -112,7 +126,7 @@ private struct SidebarKeys: ViewModifier {
             .onKeyPress(keys: Self.delete, phases: .down, action: pressed(.commandDeleteKeyPressed, with: .command))
     }
 
-    /// The Delete key: `KeyEquivalent.delete` is U+0008, and the Mac's key arrives as U+007F (by hand, 2026-12-09).
+    /// The Delete key: `KeyEquivalent.delete` is U+0008, and the Mac's key arrives as U+007F (`SidebarKeysTests`).
     private static let delete: Set<KeyEquivalent> = [.delete, KeyEquivalent("\u{7F}")]
 
     /// Sends the action of a key pressed with exactly the shortcut's modifiers given, and lets any other press through,

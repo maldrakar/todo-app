@@ -13,8 +13,8 @@ import TodoCore
 // of it is drawn again, so that a field the module opens is a real field taking the caret.
 
 /// A click gives the tree the keys: ↓ and ↑ are sent, Return opens the lit row's field, which takes what is typed and
-/// whose own Return settles it, and ⌘⌫, the Mac's Delete key arriving as U+007F, is sent after a click gives the tree the
-/// keys again.
+/// whose own Return settles it, a field settled by Return or cancelled by Esc gives the keys back to the tree with no
+/// click, and ⌘⌫, the Mac's Delete key arriving as U+007F, is sent.
 @MainActor @Test func theSidebarsKeysReachTheTreeAndItsField() throws {
     let sidebar = try Sidebar()
     let window = sidebar.window
@@ -34,8 +34,17 @@ import TodoCore
     sidebar.key(36, "\r")
     #expect(sidebar.sent.last == .titleFieldSubmitted, "the field's Return did not settle it")
     #expect(sidebar.model.renaming == nil)
+    sidebar.key(125, "\u{F701}", [.function, .numericPad])
+    #expect(sidebar.sent.last == .downArrowKeyPressed, "the field Return settled kept the keys from the tree")
 
-    sidebar.click(sidebar.a)
+    sidebar.key(36, "\r")
+    #expect(sidebar.model.renaming != nil, "Return opened no field on the lit row")
+    sidebar.key(53, "\u{1B}")
+    #expect(sidebar.sent.last == .titleFieldCancelled, "Esc did not cancel the field")
+    #expect(sidebar.model.renaming == nil)
+    sidebar.key(125, "\u{F701}", [.function, .numericPad])
+    #expect(sidebar.sent.last == .downArrowKeyPressed, "the field Esc cancelled kept the keys from the tree")
+
     sidebar.key(51, "\u{7F}", .command)
     #expect(sidebar.sent.last == .commandDeleteKeyPressed, "⌘⌫ did not reach the tree")
 }
