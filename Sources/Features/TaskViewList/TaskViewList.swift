@@ -68,8 +68,20 @@ public final class TaskViewList: Routable {
     /// it triggers, so that what a gesture means is decided here: a second way to start a rename is another
     /// case beside these, not a view that works out what to ask for (ADR-0006).
     public enum UserAction: Equatable, Sendable {
-        /// A row of the list, clicked or moved onto with the arrow keys.
+        /// A row of the list, clicked or tapped, and the row ↑ or ↓ moves onto, which those keys come to.
         case rowSelected(ViewID)
+        /// ↑ on the tree while it has the keyboard's focus.
+        case upArrowKeyPressed
+        /// ↓ on the tree while it has the keyboard's focus.
+        case downArrowKeyPressed
+        /// ← on the tree while it has the keyboard's focus.
+        case leftArrowKeyPressed
+        /// → on the tree while it has the keyboard's focus.
+        case rightArrowKeyPressed
+        /// Return on the tree while it has the keyboard's focus, and not in a field, whose Return is its own.
+        case returnKeyPressed
+        /// ⌘⌫ on the tree while it has the keyboard's focus.
+        case commandDeleteKeyPressed
         /// The row's Rename menu item.
         case renameMenuItemChosen(ViewID)
         /// The text of the open field, on every keystroke.
@@ -279,6 +291,22 @@ public final class TaskViewList: Routable {
             if state.rename == nil { state.problem = nil }
             setDestination(TaskList.Route(head: .init(view: id)))
             return nil
+        // A key is the gesture of a control a person could reach with the pointer instead, and does what that control
+        // does, sent here as that control's action, so that what follows a key has no path of its own (#165): ↑ and ↓
+        // the click on a row, as the sidebar's `List` moved its selection, → and ← the chevron of the lit list, Return
+        // its menu's Rename and ⌘⌫ its menu's Delete. Which row the key is about is read here and never in the view.
+        case .action(.upArrowKeyPressed):
+            return pressed(state.listRow(-1).map(UserAction.rowSelected))
+        case .action(.downArrowKeyPressed):
+            return pressed(state.listRow(1).map(UserAction.rowSelected))
+        case .action(.leftArrowKeyPressed):
+            return pressed(state.litBranch(isFolded: false).map(UserAction.disclosureTapped))
+        case .action(.rightArrowKeyPressed):
+            return pressed(state.litBranch(isFolded: true).map(UserAction.disclosureTapped))
+        case .action(.returnKeyPressed):
+            return pressed(state.litRow.map { .renameMenuItemChosen($0.id) })
+        case .action(.commandDeleteKeyPressed):
+            return pressed(state.litRow.map { .deleteMenuItemChosen($0.id) })
         case .action(.renameMenuItemChosen(let id)):
             openTitleField(on: id)
             return nil
@@ -550,6 +578,12 @@ public final class TaskViewList: Routable {
             }
             return nil
         }
+    }
+
+    /// Takes a key as the action of the control it stands for (`send`), and answers nothing for a key that means
+    /// nothing where it is pressed.
+    private func pressed(_ action: UserAction?) -> Output? {
+        action.flatMap { send(.action($0)) }
     }
 
     /// Folds and unfolds the branches to the set, written to the device's state first and kept after (ADR-0010).
@@ -869,22 +903,12 @@ public final class TaskViewList: Routable {
         /// whether they are in edit mode; the bar for the platform's edit mode, as edit mode has it, and its "+" menu;
         /// the look of the drag for the width; the dialog up, if any; and the sentence, if any.
         var model: Model {
-            // The declared list's view, the base of the chain of lists the stack holds over it: a list inside it or one
-            // of its groups opened over it leaves the light on the list this module opened (spec section 9).
-            let shown = TaskViewList.unfolded(
-                rows, collapsedViews: collapsedViews, declared: destination.pushed?.head.view
-            )
-            // Read off the drawn rows and not copied from the destination or the walk: `.rowSelected` and `.route`
-            // declare the list of an id without asking the rows, and an id no list's row carries, an area's line's
-            // among them, highlights nothing, so no row is drawn highlighted for it. A rename on a row a fold hides
-            // has no field drawn, so the model names no row for it.
-            let highlighted = shown.highlighted.flatMap { id in
-                shown.rows.contains { $0.id == id && $0.kind == .list } ? id : nil
-            }
+            let shown = self.shown
+            // A rename on a row a fold hides has no field drawn, so the model names no row for it.
             let renaming = rename.flatMap { rename in shown.rows.contains { $0.id == rename.id } ? rename.id : nil }
             let drawn = TaskViewList.drawnRows(
                 shown.rows, in: width, isEditing: isEditing, counts: counts, collapsedViews: collapsedViews,
-                highlighted: highlighted, rename: rename.map { ($0.id, $0.draft) },
+                highlighted: shown.highlighted, rename: rename.map { ($0.id, $0.draft) },
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
             return Model(
@@ -894,6 +918,59 @@ public final class TaskViewList: Routable {
                 drag: TaskViewList.drag(in: width), confirmation: confirmation, movePicker: movePicker,
                 problem: problem
             )
+        }
+
+        /// The rows a person sees, those inside a folded list left out, and the list's row lit among them, which the
+        /// model draws and the keys move from.
+        ///
+        /// The light is on the declared list's view, the base of the chain of lists the stack holds over it: a list
+        /// inside it or one of its groups opened over it leaves the light on the list this module opened (spec section
+        /// 9). It is read off the shown rows and not copied from the destination or the walk: `.rowSelected` and
+        /// `.route` declare the list of an id without asking the rows, and an id no list's row carries, an area's
+        /// line's among them, lights nothing.
+        private var shown: (rows: [ReadRow], highlighted: ViewID?) {
+            let shown = TaskViewList.unfolded(
+                rows, collapsedViews: collapsedViews, declared: destination.pushed?.head.view
+            )
+            let highlighted = shown.highlighted.flatMap { id in
+                shown.rows.contains { $0.id == id && $0.kind == .list } ? id : nil
+            }
+            return (shown.rows, highlighted)
+        }
+
+        /// Whether the keys are the tree's (#165): not while a field is open, whose keys are its own, Return settling
+        /// it and the arrows moving its caret; not while a dialog is up over the rows, whose keys are its own; and not
+        /// in edit mode, where a tap on a row renames it and no row has a menu for Return and ⌘⌫ to stand for.
+        private var hearsKeys: Bool {
+            rename == nil && dialog == nil && !isEditing
+        }
+
+        /// The list's row ↑ or ↓ moves the light onto, `step` lists' rows from the lit one, -1 up and 1 down: the next
+        /// one the tree draws, past an area's line, which never opens, and past the rows a fold hides; with no row lit,
+        /// the first for ↓ and the last for ↑; and none past either end, where the light stays, since the rows do not
+        /// wrap, as a Mac sidebar's do not. Nil too while the keys are not the tree's.
+        func listRow(_ step: Int) -> ViewID? {
+            guard hearsKeys else { return nil }
+            let shown = self.shown
+            let lists = shown.rows.filter { $0.kind == .list }.map(\.id)
+            guard let index = shown.highlighted.flatMap(lists.firstIndex(of:)) else {
+                return step > 0 ? lists.first : lists.last
+            }
+            return lists.indices.contains(index + step) ? lists[index + step] : nil
+        }
+
+        /// The lit list's row, which Return and ⌘⌫ act on, and nil with no row lit or while the keys are not the
+        /// tree's.
+        var litRow: ReadRow? {
+            guard hearsKeys, let lit = shown.highlighted else { return nil }
+            return rows.first { $0.id == lit }
+        }
+
+        /// The lit list where it has lists inside it and its branch is folded, or open, as asked: what → unfolds and ←
+        /// folds, as the Finder's sidebar does, and nil on a list with nothing to fold, on a branch the key would leave
+        /// as it is, and wherever `litRow` is nil.
+        func litBranch(isFolded: Bool) -> ViewID? {
+            litRow.flatMap { $0.hasChildren && collapsedViews.contains($0.id) == isFolded ? $0.id : nil }
         }
 
         /// The confirmation up over the rows, nil when none is, computed from the rows on every read
