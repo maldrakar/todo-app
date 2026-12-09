@@ -2,17 +2,17 @@ import XCTest
 
 /// The menu a still hold opens, on a row and on a column's card, and the hold that opens nothing.
 ///
-/// While a row's menu stands, the app never tells XCUITest that its animations have ended, and XCUITest waits a minute
-/// for that around every event that reaches the app: after a hold that opens the menu, and before each tap while it
-/// stands. What keeps it animating is UIKit's (#207): the system's drag (`UIDragInteraction`), which stands on the same
-/// view as the menu (`RowSystemDrag`), starts its lift's animation of 0.77 s as the hold lifts the row and leaves it
-/// unfinished until the menu closes, its pacing animation (`UIPacingAnimationForAnimatorsKey`, on a view of its own at
-/// -500, -500 in the window) never removed and the app's main thread idle. With the system's own lift and menu previews
-/// in place of ours and no impact, the menu still costs the minute; with no drag on the view, the same menu over the
-/// same preview lets the app go idle at once, as Show as's menu does (the iOS 26.3 simulator, 2026-12-08). The holds
-/// are aimed at their points of the screen through the springboard, after which XCUITest waits for the springboard
-/// alone; an event while the menu stands has no such way round, a tap aimed through the springboard costing that minute
-/// too.
+/// On the iOS 26.3 simulator, as measured on 2026-12-08 (#207): while a row's menu stands, the app never tells XCUITest
+/// that its animations have ended, and XCUITest waits a minute for that around every event that reaches the app: after
+/// a hold that opens the menu, and before each tap while it stands. What keeps it animating is UIKit's: the system's
+/// drag (`UIDragInteraction`), which stands on the same view as the menu (`RowSystemDrag`), starts its lift's animation
+/// of 0.77 s as the hold lifts the row and leaves it unfinished until the menu closes, its pacing animation
+/// (`UIPacingAnimationForAnimatorsKey`, on a view of its own at -500, -500 in the window) staying for as long as the
+/// menu stood, and the app's main thread idle. With the system's own lift and menu previews in place of ours and no
+/// impact, the menu still costs the minute; with no drag on the view, the same menu over the same preview lets the app
+/// go idle at once, as Show as's menu does. The holds are aimed at their points of the screen through the springboard,
+/// after which XCUITest waits for the springboard alone; an event while the menu stands has no such way round, a tap
+/// aimed through the springboard costing that minute too.
 final class MenuWalks: Walk {
     /// A still hold opens the system's menu, with Delete; a tap outside closes it and opens nothing, and its Delete
     /// takes the row away, from the store too.

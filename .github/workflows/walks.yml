@@ -22,8 +22,10 @@ permissions:
 jobs:
   # Every walk class of the iPhone, a file of Apps/Apple/UITests named for it, in a job of its own, since one job for
   # all of them runs past an hour; the walks named in the input in one job, as given. The runner's device is an iPhone,
-  # so a class that walks the wide window, one that overrides `layout` with `.wide` as PaneWalks does, is left out:
-  # every walk of it would be skipped after the job's setup, and the job would pass having walked nothing. The iPad's
+  # so a class that walks the wide window, one that overrides `layout` with `.wide` as PaneWalks does, is left out by
+  # `scripts/walk-classes.sh`, however its override is spread over lines: every walk of it would be skipped after the
+  # job's setup, and the script fails a run in which every walk was skipped, as it does one whose input names such a
+  # class alone; named beside a class of the iPhone, its walks are skipped and the run passes on the others. The iPad's
   # walks do not run in CI yet.
   classes:
     name: The walks to run
@@ -37,14 +39,11 @@ jobs:
         env:
           WALKS: ${{ inputs.walks }}
         run: |
-          set -eu
+          set -euo pipefail
           if [ -n "$WALKS" ]; then
             walks=$(jq -cn --arg walks "$WALKS" '[$walks]')
           else
-            cd Apps/Apple/UITests
-            wide='class var layout: *Layout *\{ *\.wide *\}'
-            echo "Left out, walking the wide window: $(grep -lE -- "$wide" *Walks.swift | sed 's/\.swift$//' | xargs)"
-            walks=$(grep -LE -- "$wide" *Walks.swift | sed 's/\.swift$//' | jq -Rsc 'split("\n") | map(select(. != ""))')
+            walks=$(scripts/walk-classes.sh | jq -Rsc 'split("\n") | map(select(. != ""))')
           fi
           echo "$walks"
           echo "walks=$walks" >> "$GITHUB_OUTPUT"

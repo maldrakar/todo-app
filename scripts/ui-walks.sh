@@ -12,6 +12,12 @@
 #                 development Mac today that is iOS 26.3 for an iPhone 17, the runtime the walks were tuned on
 #   --record      records the device's screen to walks.mp4, for what a walk cannot assert, such as a tint
 #
+# It fails when a walk fails, when no walk ran, and when every walk that ran was skipped, which walks nothing: a walk
+# skips itself in a window that is not the one it walks, so PaneWalks, the class of the wide window, skips every walk
+# on an iPhone, and every other class on an iPad (#237). A walk that skips for a reason of its own, as
+# BackWalks/testTurnedWideAndBack does on an iPhone that stays narrow sideways, fails a run of it alone in the same
+# way. It fails too when the device cannot be created, `simctl create` printing something that is not a device's id.
+#
 # It runs with the Xcode `xcode-select` or DEVELOPER_DIR names, whose toolchain must be the Swift .swift-version pins:
 # Xcode 27.2 for Swift 6.4.2. What the run keeps is in a new directory under TMPDIR, which the run prints: the log, the
 # result bundle, the store of each walk and the video.
@@ -27,7 +33,7 @@ while [ $# -gt 0 ]; do
     --device) device=$2; shift 2 ;;
     --runtime) runtime=$2; shift 2 ;;
     --record) record=1; shift ;;
-    -h | --help) sed -n '2,17p' "$0" | cut -c3-; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0" | cut -c3-; exit 0 ;;
     -*) echo "ui-walks: unknown option $1" >&2; exit 2 ;;
     *) walks+=("$1"); shift ;;
   esac
@@ -58,6 +64,10 @@ out=$(mktemp -d "${tmp%/}/ui-walks.XXXXXX")
 name="ui-walks-$$"
 udid=""
 recorder=""
+# A device's id, as `simctl create` prints it and `simctl list` names it.
+is_device_id() {
+  [[ $1 =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
+}
 cleanup() {
   status=$?
   # A second Ctrl-C would end the cleanup before the device is deleted.
@@ -67,7 +77,7 @@ cleanup() {
   if [ -z "$udid" ]; then
     udid=$(xcrun simctl list devices | sed -nE "s/^ *$name \(([0-9A-F-]{36})\).*/\1/p" | head -1) || true
   fi
-  if [ -n "$udid" ]; then
+  if is_device_id "$udid"; then
     xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
     if xcrun simctl delete "$udid" >/dev/null 2>&1; then
       echo "ui-walks: deleted the device $udid"
@@ -83,7 +93,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-udid=$(xcrun simctl create "$name" "$device" "$runtime")
+# `simctl create` prints some of its failures where it prints the id, a device type the runtime does not offer among
+# them ("Unable to create a device for device type: iPhone 17 ..., runtime: iOS 27.1 ..."), so `udid` takes only an id.
+created=$(xcrun simctl create "$name" "$device" "$runtime") || true
+if ! is_device_id "$created"; then
+  echo "ui-walks: could not create a device of type $device on $runtime${created:+: $created}" >&2
+  exit 1
+fi
+udid=$created
 echo "ui-walks: a new $device on $runtime, $udid"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
@@ -128,6 +145,12 @@ echo "ui-walks: $passed passed, $failed failed, $skipped skipped; the log is $ou
   "$out/walks.xcresult"
 if [ "$status" -eq 0 ] && [ $((passed + failed + skipped)) -eq 0 ]; then
   echo "ui-walks: no walk ran; is each name a class of Apps/Apple/UITests or a class and one of its walks?" >&2
+  status=1
+fi
+if [ "$status" -eq 0 ] && [ "$skipped" -gt 0 ] && [ $((passed + failed)) -eq 0 ]; then
+  echo "ui-walks: every walk was skipped, so nothing was walked; a walk skips itself in a window that is not the one" \
+    "it walks, so this is usually a class of the wide window, PaneWalks, on an iPhone, or another class on an iPad," \
+    "each walk's reason being in the log" >&2
   status=1
 fi
 exit "$status"
