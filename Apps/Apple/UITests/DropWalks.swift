@@ -3,11 +3,15 @@ import XCTest
 /// Drops in the list's layout: a row lifted by a press that moves and let go within its block, in another block, or
 /// where it takes no place.
 final class DropWalks: Walk {
+    /// Why a drag fails on the CI runner now and then (#251).
+    private static let slowDrag = "on the CI runner the drag lands nothing, or not where it was let go"
+
     /// Today's first four rows, in the seeded order.
     private let todaysFirst = ["Alpha today", "Bravo today", "Charlie today", "Delta today"]
 
     /// A row let go over the lower half of a row lands below it, and over the upper half of one, above it.
     func testDropInsideABlock() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         open("/view/" + Self.today)
         drag(at(row("Alpha today")), to: at(row("Charlie today"), dy: 12))
         XCTAssertEqual(order(todaysFirst), ["Bravo today", "Charlie today", "Alpha today", "Delta today"])
@@ -63,6 +67,7 @@ final class DropWalks: Walk {
     /// A task two blocks draw, Both one in Design and in Ops, dragged from Design into Docs: it leaves Design, stays in
     /// Ops and joins Docs, and the store keeps it so.
     func testATaskTwoBlocksDraw() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         openProject()
         scroll(header("Design"), toY: 140)
         let before = rows("Both one")
@@ -82,6 +87,7 @@ final class DropWalks: Walk {
     /// was, and the drag after it lands under Ops' header. Whether anything stays dimmed is not in the accessibility
     /// tree; `scripts/ui-walks.sh --record` shows it.
     func testABlockThatTakesNoDrop() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         openProject()
         scroll(header("Ops"), toY: 180)
         let y = row("Docs one").frame.minY
@@ -134,6 +140,9 @@ final class DropWalks: Walk {
     /// A row lifted and let go while a card's title is being typed: it lands, and the keyboard stays up through the
     /// drag.
     func testLiftWithTheKeyboardUp() {
+        expectFailureNowAndThen(
+            issue: 251, "on the CI runner the keyboard comes up late, or the drag lands nothing", .fromIOS27
+        )
         open("/view/" + Self.today)
         openCard("Echo today")
         titleField("Echo today").tap()

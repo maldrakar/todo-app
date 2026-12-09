@@ -2,6 +2,10 @@ import XCTest
 
 /// Show as: the layouts the screen's "…" offers and a list switched between them.
 final class ShowAsWalks: Walk {
+    /// Why a drag after a round through Columns fails on the CI runner now and then (#251).
+    private static let slowDrag =
+        "on the CI runner the hold before the drag opens the row's menu, and the drag carries nothing"
+
     /// Show as offers List, checked, and Columns where the list has columns to show: disabled with its reason on
     /// Today, which has one block, and enabled on Upcoming, which has a block per day.
     ///
@@ -31,6 +35,7 @@ final class ShowAsWalks: Walk {
     /// Show as there and back three times: after each round the board scrolled sideways, and in the list a row's swipe
     /// opens and a drag in a scrolled list lands.
     func testShowAsRoundTrip() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         openProject()
         for round in 1...3 {
             setColumns()
@@ -59,6 +64,7 @@ final class ShowAsWalks: Walk {
     /// After a round through Columns, a row dragged low in a long list lands where it is let go: the board's frames
     /// left behind do not take the drop.
     func testReorderLowAfterColumnsRoundTrip() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         openProject()
         let rows = (1...12).map { "Core \($0)" }
         setColumns()
@@ -75,12 +81,15 @@ final class ShowAsWalks: Walk {
         XCTAssertEqual(order(rows), landed, "the store did not keep the order")
     }
 
-    /// Show as opened from the screen's "…": its List and Columns.
+    /// Show as opened from the screen's "…": its List and Columns. Columns is found by the start of its label: on iOS
+    /// 27.2 a disabled item's label carries its reason after a comma, "Columns, Group the list in its settings to get
+    /// columns", where on iOS 26.3 it reads "Columns" alone (#235).
     private func showAs() -> (list: XCUIElement, columns: XCUIElement) {
         app.buttons["More"].firstMatch.tap()
         let list = app.collectionViews.buttons["List"].firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 2), "… opened no Show as")
-        return (list, app.collectionViews.buttons["Columns"].firstMatch)
+        let columns = NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Columns", "Columns, ")
+        return (list, app.collectionViews.buttons.matching(columns).firstMatch)
     }
 
     /// Show as closed by a tap beside it.

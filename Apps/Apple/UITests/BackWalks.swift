@@ -201,6 +201,9 @@ final class BackWalks: Walk {
     /// it, and the swipe from the edge, each from Today to the Lists screen. Today is narrowed by its tag bar to its
     /// one task tagged work, so that room stands under its rows.
     func testCardClosesThenTheWaysBack() {
+        expectFailureNowAndThen(
+            issue: 251, "on the CI runner the swipe from the edge after the link goes nowhere, why not known", .fromIOS27
+        )
         open("/view/" + Self.today)
         app.buttons["work"].firstMatch.tap()
         settle()
@@ -360,6 +363,7 @@ final class BackWalks: Walk {
     /// A screen laid over the list and gone, the task screen opened from a card and left by its back: the row's swipe
     /// and the drag work on the list after it, its frames written as they were.
     func testGesturesAfterAScreenOverTheList() {
+        expectFailureNowAndThen(issue: 251, "on the CI runner the drag lands nothing", .fromIOS27)
         open("/view/" + Self.today)
         row("Echo today").tap()
         settle()

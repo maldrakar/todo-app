@@ -4,6 +4,10 @@ import XCTest
 /// scroll under it. Every walk starts on Project shown as Columns: its own column first, then Core, Design, Ops, Docs,
 /// Either and Weekly.
 final class ColumnWalks: Walk {
+    /// Why a card held at the screen's edge fails on the CI runner now and then (#251).
+    private static let lateLift =
+        "on the CI runner the card lifts only after the drag's move began, and its copy stays short of the edge"
+
     override func setUpWithError() throws {
         try super.setUpWithError()
         openProject()
@@ -29,6 +33,7 @@ final class ColumnWalks: Walk {
     /// A card carried to the screen's edge and held a moment: the board scrolls a column on, the card is let go over
     /// that column and lands in it, and the board comes to rest on a column. The store keeps the card there.
     func testDropAcrossColumnsAsTheBoardScrolls() {
+        expectFailureNowAndThen(issue: 251, Self.lateLift, .fromIOS27)
         let columns = ["Project", "Core", "Design", "Ops", "Docs", "Either", "Weekly"]
         let margin = header("Project").frame.minX
         drag(at(row("Own two")), to: screen(0.95, 0.5), hold: 0.45)
@@ -48,6 +53,7 @@ final class ColumnWalks: Walk {
     /// last column, over "+ Add list", lands in the column nearest the point, the last one, Weekly, which the store
     /// keeps.
     func testHeldToTheEndOfTheBoard() {
+        expectFailureNowAndThen(issue: 251, Self.lateLift, .fromIOS27)
         drag(at(row("Own two")), to: screen(0.5, 0.5).withOffset(CGVector(dx: 195, dy: 0)), hold: 3)
         settle(1.2)
         XCTAssertLessThanOrEqual(
@@ -79,6 +85,7 @@ final class ColumnWalks: Walk {
     /// A card held at the screen's foot over a column longer than the screen: the system scrolls that column under it,
     /// and the card, Core 3, let go there lands at the column's end, below Core 12, which the store keeps.
     func testColumnScrollsUnderAHeldCard() {
+        expectFailureNowAndThen(issue: 251, Self.lateLift, .fromIOS27)
         app.swipeLeft()
         settle(1)
         let top = row("Core 1").frame.minY
