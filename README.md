@@ -262,9 +262,10 @@ swift run xcprojformatter --update Todo.xcodeproj
 ### Walking the list screen
 
 The list screen's walks are XCUITest walks over the real app: a drop within a block, into another block, into a column
-and across columns, the swipe and its Delete, the still hold's menu, completing, the card's fields, Show as, going
-back with a card open, and the sentence strip under the floating "+". They are `TodoUITests`, the second target of
-`Todo.xcodeproj`, with their sources and their seed in `Apps/Apple/UITests`, and one script runs them:
+and across columns, the swipe and its Delete, the still hold's menu, completing, the card's fields, the Lists screen's
+name fields, Show as, going back with a card open, the sentence strip under the floating "+", and the list's end above
+the keyboard. They are `TodoUITests`, the second target of `Todo.xcodeproj`, with their sources and their seed in
+`Apps/Apple/UITests`, and one script runs them:
 
 ```sh
 scripts/ui-walks.sh                                   # every walk, on a new iPhone 17
@@ -287,7 +288,10 @@ installed iOS runtime that offers that type, unless `--runtime` pins one. On the
 which offers one, gets 27.2. A run of every walk takes about half an hour. A walk is skipped, with its reason, in a
 window whose layout is not the one it walks, which it reads from what the launched app shows: `PaneWalks` walk the
 wide window, the sidebar beside the list's pane, as on an iPad upright, and every other class the narrow one, the
-Lists screen at the root of one stack, as on an iPhone. So an iPhone runs the iPhone's walks and an iPad the pane's.
+Lists screen at the root of one stack, as on an iPhone. So an iPhone runs the iPhone's walks and an iPad the pane's,
+and a run in which every walk was skipped fails, saying so, since it walked nothing: `PaneWalks` alone on an iPhone,
+or the iPhone's classes alone on an iPad. A device that cannot be created, such as a device type the runtime does not
+offer, fails the run before anything is built.
 
 A pull request that changes the list screen runs the walks before it opens (`docs/process.md`, section 6). Xcode's
 Test action on the scheme `Todo` skips every walk, since only the script seeds the store they walk over.
@@ -348,7 +352,10 @@ of the iPhone's walks runs in a job of its own, since one job for all of them ru
 time, which keeps a full run from holding more of the runners: a pull request's required macOS job waited about ten
 minutes for a runner while two walks jobs ran, for a reason not established. Its device is an iPhone 17 with
 the newest runtime the runner has that offers one, iOS 27.2 today (2026-12-08), the runner having no iOS 26 runtime,
-so a class that walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. A walk that
+so a class that walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. The classes
+that get one are those `scripts/walk-classes.sh` prints, every class of `Apps/Apple/UITests` whose `layout` is not
+`.wide`, however its override is spread over lines; a dispatch that names `PaneWalks` fails, since every walk of it
+skips on the iPhone and the script fails a run in which every walk was skipped. A walk that
 runs across the simulator's midnight, the runner's 00:00 UTC, fails (#226), so a job that would start from 22:00 UTC
 on refuses to, naming #226: within its 90 minutes it could still be walking at midnight. A walk that fails or hangs
 fails the run, and the run keeps each job's directory of the script as an artifact: the walks' log, their result
