@@ -660,7 +660,8 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
 
 /// An unnamed area has no name to say, so a field open on one that a peer deleted says that the area is gone without
 /// a name, by either way the news arrives: as a change, which drops the field, or as the refusal of Return. One fact,
-/// one sentence, so the two end in the same model, the area's line gone and no field open.
+/// one sentence, so the two end in the same rows and sentence, the area's line gone and no field open; only Return,
+/// which closed the field with the caret in it, gives the tree the keys back.
 @Test func anUnnamedAreaGoneMidRenameIsSaidWithoutAName() throws {
     let store = try makeStore()
     let area = try store.createView(NewTaskView(title: "", kind: .area))
@@ -678,7 +679,10 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(viaChange.send(.changed(deleted)) == nil)
     #expect(viaReturn.send(.action(.titleFieldSubmitted)) == nil)
     #expect(viaChange.model.problem == "The area is no longer there, so the new name was not saved.")
-    #expect(viaChange.model == viaReturn.model)
+    #expect(viaChange.model.rows == viaReturn.model.rows)
+    #expect(viaChange.model.problem == viaReturn.model.problem)
+    #expect(viaChange.model.renaming == nil && viaReturn.model.renaming == nil)
+    #expect(!viaChange.model.treeTakesKeysBack && viaReturn.model.treeTakesKeysBack)
     #expect(
         viaChange.model.rows == (
             try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)

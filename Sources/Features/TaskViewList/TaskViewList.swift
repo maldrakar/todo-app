@@ -326,19 +326,29 @@ public final class TaskViewList: Routable {
             state.rename = State.Rename(id: rename.id, draft: text)
             state.problem = nil
             return nil
-        case .action(.titleFieldSubmitted), .action(.titleFieldLostFocus):
-            // Two gestures, one line: Return says "this is the name" and clicking away says it too, the way
+        case .action(.titleFieldSubmitted):
+            // Two gestures, one commit: Return says "this is the name" and clicking away says it too, the way
             // the Finder settles a name that was typed and left. A module that told them apart would be
             // guessing at a difference the person did not make, and one draft ended two ways would mean two
             // things — an empty title included, which is refused here whichever gesture ended it.
             guard let rename = state.rename else { return nil }
             commit(rename)
+            // What the two differ in is where the keys go once the field has closed (#165): Return leaves the caret in
+            // the field as it closes, so the tree takes the keys back, and clicking away put the caret where the click
+            // went, which keeps it. A refused name leaves the field open and the keys in it.
+            state.treeTakesKeysBack = state.rename == nil
+            return nil
+        case .action(.titleFieldLostFocus):
+            guard let rename = state.rename else { return nil }
+            commit(rename)
             return nil
         case .action(.titleFieldCancelled):
             guard state.rename != nil else { return nil }
-            // Esc leaves the title alone by leaving the store alone: the draft was never anywhere else.
+            // Esc leaves the title alone by leaving the store alone: the draft was never anywhere else. It closes the
+            // field with the caret in it, as Return does, so the tree takes the keys back.
             state.rename = nil
             state.problem = nil
+            state.treeTakesKeysBack = true
             return nil
         case .action(.openInNewWindowMenuItemChosen(let id)):
             // Asked of the parent, because a window is the platform's to open and what it opens is the root's
@@ -678,6 +688,7 @@ public final class TaskViewList: Routable {
     private func openTitleField(on id: ViewID) {
         guard let row = state.rows.first(where: { $0.id == id }) else { return }
         state.rename = State.Rename(id: id, draft: row.title)
+        state.treeTakesKeysBack = false
         state.problem = nil
     }
 
@@ -860,6 +871,7 @@ public final class TaskViewList: Routable {
         // back deleted is a field on nothing.
         guard state.rows.contains(where: { $0.id == id }) else { return }
         state.rename = State.Rename(id: id, draft: new.title)
+        state.treeTakesKeysBack = false
     }
 
     /// The name a new list is born with. A constant because the row a person reads and the draft in the
@@ -892,6 +904,9 @@ public final class TaskViewList: Routable {
         var day: DeviceDay
         let capabilities: WindowCapabilities
         var rename: Rename?
+        /// Whether the field that closed last closed by its own Return or Esc, false from the next field's opening
+        /// (`Model.treeTakesKeysBack`).
+        var treeTakesKeysBack = false
         var isEditing = false
         var dialog: Dialog?
         var destination: Destination<TaskList.Route>
@@ -912,7 +927,7 @@ public final class TaskViewList: Routable {
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
             return Model(
-                rows: drawn, renaming: renaming, isEditing: isEditing,
+                rows: drawn, renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,
                 bar: TaskViewList.bar(isEditing: isEditing, hasEditMode: capabilities.hasEditMode, in: width),
                 addMenu: TaskViewList.addMenu(hasEditMode: capabilities.hasEditMode),
                 drag: TaskViewList.drag(in: width), confirmation: confirmation, movePicker: movePicker,

@@ -60,6 +60,14 @@ extension TaskViewList {
         /// typing. What ends it is its row going, which `reread` decides.
         public let renaming: ViewID?
 
+        /// Whether the tree takes the keyboard's focus back from the field that closed last on it, which it does when
+        /// that field closed by its own Return or Esc, the caret still in it (#165): true from the moment such a field
+        /// closes until the next field opens, whatever is sent between, and false before any field has closed, while a
+        /// field is open, a name Return could not settle keeping it open, and after a field that closed because the
+        /// focus went elsewhere, which leaves the focus where it went. A view whose tree takes keys gives the tree the
+        /// focus as this turns true; one whose tree takes none, the phone's Lists screen, does not read it.
+        public let treeTakesKeysBack: Bool
+
         /// Whether the screen is in edit mode, entered from "…" and left with Done (spec section 7). What edit mode
         /// draws, every row and line with a grip, the counts empty, no menus, the labels it gives and its bar, is in
         /// the rows' and the bar's models already, so a view reads this for the drag, which only edit mode has where

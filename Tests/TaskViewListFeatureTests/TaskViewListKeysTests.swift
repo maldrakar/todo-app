@@ -175,6 +175,40 @@ private let keys: [TaskViewList.UserAction] = [
     #expect(try tree.store.view(tree.projects) != nil, "asked, and nothing deleted")
 }
 
+/// A field settled by its Return or cancelled by Esc closes with the caret still in it, and the module says the tree
+/// takes the keys back; one that lost the focus leaves them where the focus went. It is false before any field closed
+/// and while one is open, a Return the module refused included, and falls back to false as the next field opens, from
+/// Return on the tree as from the menu, and not before: a key on the tree meanwhile leaves it as it is.
+@Test func aFieldClosedByItsReturnOrEscGivesTheTreeTheKeysBack() throws {
+    let tree = try Tree()
+    let list = try tree.sidebar(on: tree.projects)
+    #expect(list.model.treeTakesKeysBack == false, "no field has closed")
+    #expect(list.send(.action(.returnKeyPressed)) == nil)
+    #expect(list.model.treeTakesKeysBack == false, "a field is open")
+    #expect(list.send(.action(.titleFieldChanged(" "))) == nil)
+    #expect(list.send(.action(.titleFieldSubmitted)) == nil)
+    #expect(list.model.renaming == tree.projects, "the empty name was refused; this is the setup")
+    #expect(list.model.treeTakesKeysBack == false, "the refused field is still open")
+    #expect(list.send(.action(.titleFieldChanged("Plans"))) == nil)
+    #expect(list.send(.action(.titleFieldSubmitted)) == nil)
+    #expect(list.model.renaming == nil)
+    #expect(list.model.treeTakesKeysBack == true, "Return settled the field")
+    #expect(list.send(.action(.downArrowKeyPressed)) == nil)
+    #expect(list.model.treeTakesKeysBack == true, "no field has opened since")
+    #expect(list.send(.action(.returnKeyPressed)) == nil)
+    #expect(list.model.treeTakesKeysBack == false, "the next field opened")
+    #expect(list.send(.action(.titleFieldCancelled)) == nil)
+    #expect(list.model.treeTakesKeysBack == true, "Esc cancelled the field")
+    #expect(list.send(.action(.renameMenuItemChosen(tree.errands))) == nil)
+    #expect(list.model.treeTakesKeysBack == false, "the menu's Rename opened the next field")
+    #expect(list.send(.action(.titleFieldLostFocus)) == nil)
+    #expect(list.model.renaming == nil, "the lost focus settled the field; this is the setup")
+    #expect(list.model.treeTakesKeysBack == false, "the focus went elsewhere")
+    #expect(list.send(.action(.titleFieldSubmitted)) == nil)
+    #expect(list.send(.action(.titleFieldCancelled)) == nil)
+    #expect(list.model.treeTakesKeysBack == false, "with no field open, Return and Esc are no field's")
+}
+
 /// The keys are the tree's only while nothing else has them: with a field open they are the field's, Return settling
 /// it and the arrows moving its caret, with a dialog up they are the dialog's, and in edit mode, where a tap renames a
 /// row and no row has a menu, they move nothing either. Each moves nothing then, the draft, the sentence, the dialog

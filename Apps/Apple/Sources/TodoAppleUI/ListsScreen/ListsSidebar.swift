@@ -24,10 +24,10 @@ struct ListsSidebar: View {
     private let model: TaskViewList.Model
     private let send: (TaskViewList.UserAction) -> Void
     #if !os(watchOS)
+    /// Whether the tree has the keyboard's focus, which the view alone can know: asked for by every action the tree
+    /// sends while no field is open, and when the module says the tree takes the keys back from a field that closed
+    /// (`TaskViewList.Model.treeTakesKeysBack`), as `SidebarKeys` tells.
     @FocusState private var isTreeFocused: Bool
-    /// Whether the open field's last gesture was Return or Esc, which close it with the caret still in it, rather than
-    /// the caret going elsewhere, so that the tree takes the keys back once it has closed.
-    @State private var isFieldClosedByKey = false
     #endif
 
     init(model: TaskViewList.Model, send: @escaping (TaskViewList.UserAction) -> Void) {
@@ -42,18 +42,11 @@ struct ListsSidebar: View {
         column(
             ListsTree(model: model) { action in
                 if model.renaming == nil { isTreeFocused = true }
-                switch action {
-                case .titleFieldSubmitted, .titleFieldCancelled: isFieldClosedByKey = true
-                case .titleFieldLostFocus: isFieldClosedByKey = false
-                default: break
-                }
                 send(action)
             }
             .modifier(SidebarKeys(isFocused: $isTreeFocused, isFieldOpen: model.renaming != nil, send: send))
-            .onChange(of: model.renaming) { _, renaming in
-                guard renaming == nil, isFieldClosedByKey else { return }
-                isFieldClosedByKey = false
-                isTreeFocused = true
+            .onChange(of: model.treeTakesKeysBack) { _, takesKeysBack in
+                if takesKeysBack { isTreeFocused = true }
             }
         )
         #endif
@@ -101,10 +94,12 @@ struct ListsSidebar: View {
 /// (`FocusInteractions.edit`). A field opened in the tree asks for the focus after that and keeps it, and while it is
 /// open the keys are the field's, Return settling it and the arrows moving its caret, so the tree lets them through and
 /// asks for no focus: the field's own actions, its text written back as it takes the caret among them, would take the
-/// caret from it, and the field opened by Return would take no key (`SidebarKeysTests`). A field that Return settles or
-/// Esc cancels gives the tree the focus back as it closes, so that the keys go on without a click; one that closes
-/// because the caret went elsewhere leaves the focus where it went. The phone's Lists screen has none of this: a key there would push a list over the screen it was pressed on. Left out
-/// on the watch, which has no `onKeyPress`.
+/// caret from it, and the field opened by Return would take no key (`SidebarKeysTests`). Which field gives the keys back
+/// as it closes is the module's to say (`TaskViewList.Model.treeTakesKeysBack`): one that its Return settles or Esc
+/// cancels, so that the keys go on without a click, and not one that closes because the caret went elsewhere, which
+/// leaves the focus where it went; the tree asks for the focus as that value turns true. The phone's Lists screen has
+/// none of this: a key there would push a list over the screen it was pressed on. Left out on the watch, which has no
+/// `onKeyPress`.
 ///
 /// `SidebarKeys` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
 /// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.2 (2026-12-09).
