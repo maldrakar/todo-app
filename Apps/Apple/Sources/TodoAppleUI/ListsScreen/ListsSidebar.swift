@@ -38,7 +38,7 @@ struct ListsSidebar: View {
         #else
         column(
             ListsTree(model: model) { action in
-                isTreeFocused = true
+                if model.renaming == nil { isTreeFocused = true }
                 send(action)
             }
             .modifier(SidebarKeys(isFocused: $isTreeFocused, isFieldOpen: model.renaming != nil, send: send))
@@ -86,7 +86,9 @@ struct ListsSidebar: View {
 /// row being what the keys move. Each action the tree sends asks for the focus by hand (`ListsSidebar`), since the rows'
 /// buttons, and on the Mac the pointer's drag, take a click or a tap before a focusable tree would
 /// (`FocusInteractions.edit`). A field opened in the tree asks for the focus after that and keeps it, and while it is
-/// open the keys are the field's, Return settling it and the arrows moving its caret, so the tree lets them through.
+/// open the keys are the field's, Return settling it and the arrows moving its caret, so the tree lets them through and
+/// asks for no focus: the field's own actions, its text written back as it takes the caret among them, would take the
+/// caret from it (the Mac, by hand, 2026-12-09: the field opened by Return lost the caret and took no key).
 /// The phone's Lists screen has none of this: a key there would push a list over the screen it was pressed on. Left out
 /// on the watch, which has no `onKeyPress`.
 ///
@@ -107,8 +109,11 @@ private struct SidebarKeys: ViewModifier {
             .onKeyPress(.leftArrow, phases: Self.repeating, action: pressed(.leftArrowKeyPressed))
             .onKeyPress(.rightArrow, phases: Self.repeating, action: pressed(.rightArrowKeyPressed))
             .onKeyPress(.return, phases: .down, action: pressed(.returnKeyPressed))
-            .onKeyPress(.delete, phases: .down, action: pressed(.commandDeleteKeyPressed, with: .command))
+            .onKeyPress(keys: Self.delete, phases: .down, action: pressed(.commandDeleteKeyPressed, with: .command))
     }
+
+    /// The Delete key: `KeyEquivalent.delete` is U+0008, and the Mac's key arrives as U+007F (by hand, 2026-12-09).
+    private static let delete: Set<KeyEquivalent> = [.delete, KeyEquivalent("\u{7F}")]
 
     /// Sends the action of a key pressed with exactly the shortcut's modifiers given, and lets any other press through,
     /// a field's among them. Caps Lock and the flags a key carries of itself, the arrows' function and keypad flags on

@@ -697,7 +697,7 @@ private struct ContentClosure<Content: View>: View {
 
 /// Turns the main run loop ten more passes of a fiftieth of a second each, so that work one pass behind what a wait
 /// saw has run before the expectations are read: a bounded wait, not a timing assertion (`docs/style.md`).
-@MainActor private func settleTheRunLoop() {
+@MainActor func settleTheRunLoop() {
     for _ in 0..<10 {
         RunLoop.main.run(until: Date.now.addingTimeInterval(0.02))
     }
