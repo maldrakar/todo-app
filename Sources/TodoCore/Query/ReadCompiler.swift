@@ -275,14 +275,6 @@ struct ReadCompiler {
         /// as the list of its children and 0.143 before #155, in #155's measurement.
         var writesProjectsPlainly: Bool { true }
 
-        /// A choice of projects or of days drives a read before a tag beside it, as one project or one day does, where a
-        /// count weighs it after the tag in #153's order: SQLite reads it by the projects' or the days' own index, and a
-        /// tag under the floor of `walkShare` that drove it in its place lost to it. In #155's measurement at 50,000 tasks
-        /// a tag of 264 to 1,488 tasks beside two projects or two days drove the read 1.7 to 15.4 times slower than their
-        /// index, 0.09 to 0.14 ms, by up to 1.95 ms; and beside a tag of 25,000, which did not drive, the read ran 2.2
-        /// times faster driven by the choice but read two sizes for it, 0.54 ms, which left the call 3 to 5 times slower.
-        var disjunctionsThatNeedNoSizeOutrankTags: Bool { true }
-
         /// Whether tasks held by a driver drive a walk of `rows`, `tested` of which it tests: while they are fewer than
         /// `walkShare` of the rows and `share` of those tested, added up.
         private static func drives(_ held: Double, share: Double, rows: Double, tested: Double) -> Bool {

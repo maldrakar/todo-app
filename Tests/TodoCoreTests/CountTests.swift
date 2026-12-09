@@ -416,6 +416,45 @@ private func plan(_ store: Store, _ statement: (sql: String, params: [Value])) t
     #expect(try store.taskCounts(today: today) == (try countsByReads(store)))
 }
 
+/// A choice of projects or of days drives a count before a tag beside it, as one project or one day does, and as it
+/// drives the read (#187): its index reads the few tasks of two projects or two days, where a tag under three
+/// hundredths of the open tasks drove the count in its place and lost to it from about 40 to 150 tasks up. So the
+/// count's statement no longer depends on what the tag holds: the tag of three tasks below the share and the tag of five
+/// above it are counted by the same statement, the one the tag above the share was counted by before.
+@Test func aChoiceOfProjectsOrOfDaysOutranksATagBesideIt() throws {
+    let store = try makeStore()
+    let tag = try store.createTag(title: "tag")
+    let projects = [try store.createTask(NewTask(title: "p0")), try store.createTask(NewTask(title: "p1"))]
+    for i in 0..<100 {
+        try store.createTask(NewTask(title: "open \(i)", when: i < 10 ? today.advanced(by: i % 2) : nil, parent: i < 20 ? projects[i % 2] : nil, tags: i < 2 || i == 50 ? [tag] : []))
+    }
+    let besideProjects = try store.createView(NewTaskView(title: "Beside projects", filter: .and([.hasTag(tag), .or([.parent(projects[0]), .parent(projects[1])])])))
+    let besideDays = try store.createView(NewTaskView(title: "Beside days", filter: .and([.hasTag(tag), .or([.when(.on(0)), .when(.on(1))])])))
+
+    // Three tasks against 102 open ones, under the share of 3.06.
+    let small = try countStatements(of: store)
+    let projectsPlan = try plan(store, try #require(small[besideProjects]))
+    #expect(projectsPlan.first == "MULTI-INDEX OR", "\(projectsPlan)")
+    #expect(projectsPlan.contains("SEARCH p USING COVERING INDEX task_tree_parent (parent=?)"), "\(projectsPlan)")
+    let daysPlan = try plan(store, try #require(small[besideDays]))
+    #expect(daysPlan.first == "SEARCH t USING INDEX tasks_when (when_day=?)", "\(daysPlan)")
+    // The tag is the correlated probe on the tasks the choice gives, and the list of its tasks is not built.
+    for plan in [projectsPlan, daysPlan] {
+        #expect(!plan.contains("SEARCH x USING COVERING INDEX task_tags_tag (tag_id=?)"), "\(plan)")
+    }
+    #expect(try drivenViews(store).isSuperset(of: [besideProjects, besideDays]))
+    #expect(try store.taskCounts(today: today)[besideProjects] == 2)
+    #expect(try store.taskCounts(today: today)[besideDays] == 2)
+    #expect(try store.taskCounts(today: today) == (try countsByReads(store)))
+
+    for i in 0..<2 { try store.createTask(NewTask(title: "tagged \(i)", tags: [tag])) }
+    let big = try countStatements(of: store)
+    for view in [besideProjects, besideDays] {
+        #expect(big[view]?.sql == small[view]?.sql && big[view]?.params == small[view]?.params, "five tasks against 104 open ones, over the share")
+    }
+    #expect(try store.taskCounts(today: today) == (try countsByReads(store)))
+}
+
 /// Lists that share a tag are grouped under it before a day beside it in one of them is weighed (#153): the group
 /// walks the tag once where the lists apart would walk it twice, and whether the regrouped disjunction drives is
 /// decided on the whole. A folder shaped like Clients, `a AND deadline <= 30`, `a AND root`, `b`, drives with `a`

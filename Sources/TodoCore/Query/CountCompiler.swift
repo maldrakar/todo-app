@@ -150,9 +150,6 @@ struct CountCompiler {
         /// is the list of its children there, which SQLite looks up by id beside every other branch's list (#153).
         var writesProjectsPlainly: Bool { false }
 
-        /// A count weighs every disjunction after a tag, in the order #153 measured, and keeps the statements it measured.
-        var disjunctionsThatNeedNoSizeOutrankTags: Bool { false }
-
         /// Whether the tags hold fewer tasks, added up, than `share` of the open ones. Summed and compared as `Double`,
         /// so that counts a store could hold never overflow on the way; a tag whose size was not read is no driver. No
         /// tags hold no tasks under any share, whatever the open count: a disjunction of projects, pins and days walks

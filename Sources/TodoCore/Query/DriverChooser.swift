@@ -27,9 +27,6 @@ protocol DriverWeighing {
     /// Whether a disjunction that a project drives in every branch is written with the projects' parents compared
     /// plainly, rather than each as the list of its children.
     var writesProjectsPlainly: Bool { get }
-    /// Whether a disjunction every branch of which a driver that needs no size drives, a manual list, a project, a day
-    /// or a short range, outranks a tag beside it, as each of those drivers does, rather than being weighed after it.
-    var disjunctionsThatNeedNoSizeOutrankTags: Bool { get }
 }
 
 /// Chooses which condition of a rule drives a statement over it, and writes the statement's condition so that
@@ -56,9 +53,17 @@ struct DriverChooser<Weighing: DriverWeighing> {
     /// What a condition can drive a statement by, best first: the fewer tasks its index gives for any store, the
     /// earlier. A manual list holds the tasks a person placed by hand, a project its own, a day one day's, a short
     /// range a few days', a tag and a wider range are only offered when the statement's weighing finds them small
-    /// enough, and a disjunction is read through each branch's: before a tag where every branch's driver needs no size
-    /// and the weighing ranks it so (`DriverWeighing.disjunctionsThatNeedNoSizeOutrankTags`), weighed after one
-    /// otherwise.
+    /// enough, and a disjunction is read through each branch's: before a tag where every branch's driver needs no size,
+    /// as each of those drivers is, and weighed after one otherwise.
+    ///
+    /// SQLite reads a choice of projects or of days by the projects' or the days' own index, and in the measurements a
+    /// tag beside it that drove in its place lost to it, in a read and in a count alike, but for the smallest tags. In
+    /// #155's measurement at 50,000 tasks a tag of 264 to 1,488 tasks beside two projects or two days drove the read
+    /// 1.7 to 15.4 times slower than their index, 0.09 to 0.14 ms, by up to 1.95 ms; and beside a tag of 25,000, which
+    /// did not drive, the read ran 2.2 times faster driven by the choice but read two sizes for it, 0.54 ms, which left
+    /// the call 3 to 5 times slower. In #187's, a count's tag under its share of the open tasks lost to the choice from
+    /// about 40 to 150 tasks up, by 1.03 to 16 times and up to 2.74 ms, and won under that by at most 0.038 ms. A
+    /// choice of manual lists was not measured, and beside large lists a small tag would win (#244).
     private enum Driver: Int, Comparable {
         case pins, project, day, days, unweighedDisjunction, tag, range, disjunction
 
@@ -232,7 +237,7 @@ struct DriverChooser<Weighing: DriverWeighing> {
                 drivers.append((conditions[best.position], branchWalk))
                 needNoSize = needNoSize && best.driver.needsNoSize
             }
-            if needNoSize && weighing.disjunctionsThatNeedNoSizeOutrankTags { return .unweighedDisjunction }
+            if needNoSize { return .unweighedDisjunction }
             return weighing.disjunctionDrives(condition, branches: drivers, in: walk) ? .disjunction : nil
         case .status, .trashed, .and, .not:
             return nil
