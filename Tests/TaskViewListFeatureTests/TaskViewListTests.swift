@@ -348,6 +348,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.model.rows == before.rows, "a cancelled rename leaves the rows it opened on, the drafts included")
     #expect(list.model.renaming == nil)
     #expect(list.model.problem == nil)
+    #expect(agreeBesideTheTree(list.model, before), "the bar, the menus and the rest are as the field found them")
     #expect(list.model.treeTakesKeysBack, "Esc closed the field, the one thing that moved")
     let stored = try store.view(BuiltInTaskViews.today)?.title
     #expect(stored == "Today", "nothing was written, so the store never heard of the draft")

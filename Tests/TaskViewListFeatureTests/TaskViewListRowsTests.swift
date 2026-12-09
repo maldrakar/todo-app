@@ -103,6 +103,14 @@ func isFolded(_ id: ViewID, in model: TaskViewList.Model) -> Bool? {
     listRow(id, in: model).map { drawnChevron(of: $0)?.style.rotation == -90 }
 }
 
+/// Whether two models agree in all the screen draws beside the tree, the field and the sentence: edit mode, the bar, the
+/// "+" menu, the drag, the delete's confirmation and Move to…'s picker, which a field closing leaves as they were. Not
+/// private, since the list's own tests compare a model after Esc with it too.
+func agreeBesideTheTree(_ a: TaskViewList.Model, _ b: TaskViewList.Model) -> Bool {
+    a.isEditing == b.isEditing && a.bar == b.bar && a.addMenu == b.addMenu && a.drag == b.drag
+        && a.confirmation == b.confirmation && a.movePicker == b.movePicker
+}
+
 /// Whether a row is an area's line with the label, nil for the line alone.
 private func isAreaLine(_ row: TaskViewList.Model.Row?, labelled label: String?) -> Bool {
     guard case .area(let line)? = row?.kind else { return false }
@@ -682,6 +690,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(viaChange.model.rows == viaReturn.model.rows)
     #expect(viaChange.model.problem == viaReturn.model.problem)
     #expect(viaChange.model.renaming == nil && viaReturn.model.renaming == nil)
+    #expect(agreeBesideTheTree(viaChange.model, viaReturn.model))
     #expect(!viaChange.model.treeTakesKeysBack && viaReturn.model.treeTakesKeysBack)
     #expect(
         viaChange.model.rows == (
