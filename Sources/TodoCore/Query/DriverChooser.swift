@@ -56,13 +56,14 @@ struct DriverChooser<Weighing: DriverWeighing> {
     /// enough, and a disjunction is read through each branch's: before a tag where every branch's driver needs no size,
     /// as each of those drivers is, and weighed after one otherwise.
     ///
-    /// SQLite reads a choice of projects or of days by the projects' or the days' own index, and a tag beside it that
-    /// drove in its place lost to it, in a read and in a count alike. In #155's measurement at 50,000 tasks a tag of 264
-    /// to 1,488 tasks beside two projects or two days drove the read 1.7 to 15.4 times slower than their index, 0.09 to
-    /// 0.14 ms, by up to 1.95 ms; and beside a tag of 25,000, which did not drive, the read ran 2.2 times faster driven by
-    /// the choice but read two sizes for it, 0.54 ms, which left the call 3 to 5 times slower. In #187's, a count's tag
-    /// under its share of the open tasks lost to the choice from about 40 to 150 tasks up, by 1.03 to 16 times and up to
-    /// 2.74 ms, and won under that by at most 0.038 ms.
+    /// SQLite reads a choice of projects or of days by the projects' or the days' own index, and in the measurements a
+    /// tag beside it that drove in its place lost to it, in a read and in a count alike, but for the smallest tags. In
+    /// #155's measurement at 50,000 tasks a tag of 264 to 1,488 tasks beside two projects or two days drove the read
+    /// 1.7 to 15.4 times slower than their index, 0.09 to 0.14 ms, by up to 1.95 ms; and beside a tag of 25,000, which
+    /// did not drive, the read ran 2.2 times faster driven by the choice but read two sizes for it, 0.54 ms, which left
+    /// the call 3 to 5 times slower. In #187's, a count's tag under its share of the open tasks lost to the choice from
+    /// about 40 to 150 tasks up, by 1.03 to 16 times and up to 2.74 ms, and won under that by at most 0.038 ms. A
+    /// choice of manual lists was not measured, and beside large lists a small tag would win (#244).
     private enum Driver: Int, Comparable {
         case pins, project, day, days, unweighedDisjunction, tag, range, disjunction
 
