@@ -354,8 +354,9 @@ minutes for a runner while two walks jobs ran, for a reason not established. Its
 the newest runtime the runner has that offers one, iOS 27.2 today (2026-12-08), the runner having no iOS 26 runtime,
 so a class that walks the wide window, `PaneWalks`, gets no job: the iPad's walks do not run in CI yet. The classes
 that get one are those `scripts/walk-classes.sh` prints, every class of `Apps/Apple/UITests` whose `layout` is not
-`.wide`, however its override is spread over lines; a dispatch that names `PaneWalks` fails, since every walk of it
-skips on the iPhone and the script fails a run in which every walk was skipped. A walk that
+`.wide`, however its override is spread over lines; a dispatch that names `PaneWalks` alone fails, since every walk of
+it skips on the iPhone and the script fails a run in which every walk was skipped; named beside a class of the iPhone,
+its walks are skipped and the run passes on the others. A walk that
 runs across the simulator's midnight, the runner's 00:00 UTC, fails (#226), so a job that would start from 22:00 UTC
 on refuses to, naming #226: within its 90 minutes it could still be walking at midnight. A walk that fails or hangs
 fails the run, and the run keeps each job's directory of the script as an artifact: the walks' log, their result

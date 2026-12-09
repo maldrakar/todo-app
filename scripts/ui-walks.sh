@@ -14,8 +14,9 @@
 #
 # It fails when a walk fails, when no walk ran, and when every walk that ran was skipped, which walks nothing: a walk
 # skips itself in a window that is not the one it walks, so PaneWalks, the class of the wide window, skips every walk
-# on an iPhone, and every other class on an iPad (#237). It fails too when the device cannot be created, `simctl
-# create` printing something that is not a device's id.
+# on an iPhone, and every other class on an iPad (#237). A walk that skips for a reason of its own, as
+# BackWalks/testTurnedWideAndBack does on an iPhone that stays narrow sideways, fails a run of it alone in the same
+# way. It fails too when the device cannot be created, `simctl create` printing something that is not a device's id.
 #
 # It runs with the Xcode `xcode-select` or DEVELOPER_DIR names, whose toolchain must be the Swift .swift-version pins:
 # Xcode 27.2 for Swift 6.4.2. What the run keeps is in a new directory under TMPDIR, which the run prints: the log, the
@@ -32,7 +33,7 @@ while [ $# -gt 0 ]; do
     --device) device=$2; shift 2 ;;
     --runtime) runtime=$2; shift 2 ;;
     --record) record=1; shift ;;
-    -h | --help) sed -n '2,22p' "$0" | cut -c3-; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0" | cut -c3-; exit 0 ;;
     -*) echo "ui-walks: unknown option $1" >&2; exit 2 ;;
     *) walks+=("$1"); shift ;;
   esac
