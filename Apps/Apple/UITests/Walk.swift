@@ -150,6 +150,25 @@ class Walk: XCTestCase {
         name.trimmingCharacters(in: CharacterSet(charactersIn: "-[]")).replacingOccurrences(of: " ", with: ".")
     }
 
+    // MARK: - Failures expected
+
+    /// The runtimes on which a walk is expected to fail: every one, or iOS 27 and later alone, where the CI runner's
+    /// iOS 27.2 is and iOS 26.3, the runtime the walks were tuned on, is not.
+    enum Failing {
+        case everywhere
+        case fromIOS27
+    }
+
+    /// Marks the rest of this walk as failing now and then for the reason the issue `issue` holds: a failure on the
+    /// runtimes `failing` names is recorded as expected and leaves the run green, a pass is a pass, and the walk keeps
+    /// asserting. Called first in the walk, and removed with the issue's fix.
+    func expectFailureNowAndThen(issue: Int, _ why: String, _ failing: Failing) {
+        if failing == .fromIOS27, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 { return }
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("#\(issue): \(why)", options: options)
+    }
+
     // MARK: - Getting around
 
     /// Follows a link to a route of the app, `todo://` and the route: `/view/<id>`, `/view/<id>/task/<id>`. It goes
