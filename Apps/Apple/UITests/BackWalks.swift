@@ -296,6 +296,10 @@ final class BackWalks: Walk {
     /// A group's screen over its list, the day after tomorrow's over Upcoming: the swipe goes back one screen at a
     /// time, does nothing on the Lists screen, and a row opens its list after it.
     func testSwipeBackOneScreenAtATime() throws {
+        expectFailureNowAndThen(
+            issue: 251, "on the CI runner the swipe from the edge over the group's screen goes nowhere, why not known",
+            .fromIOS27
+        )
         let day = try weekday(daysFromToday: 2)
         open("/view/" + Self.upcoming)
         row(day).tap()
