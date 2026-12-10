@@ -3,7 +3,7 @@
 # root package's build and its suite on the host, and on macOS the suite of the package in Apps/Apple and the build of
 # its Mac app with the SDK's version stamped in it (scripts/mac-sdk-stamp.sh), all with the toolchain .swift-version
 # pins. It is the command the orchestrator's test gate runs in an implementer's worktree
-# (.claude/test-command) and the one to run before a pull request (#216). The wasm32 suite, the size budget and the
+# (.agy/test-command) and the one to run before a pull request (#216). The wasm32 suite, the size budget and the
 # Xcode project's build stay in CI, and the list screen's walks in scripts/ui-walks.sh.
 set -eu
 cd "$(dirname "$0")/.."

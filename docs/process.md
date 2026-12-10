@@ -1,6 +1,6 @@
 # Project Process
 
-Status: v2, 2026-12-07, revised 2026-12-08 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
+Status: v2, 2026-12-07, revised 2026-12-08 and 2026-12-10 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
 This document is the living description of how the project is run. It is
 the deliverable of milestone `M0 Process` and is revised whenever the
 process changes.
@@ -36,7 +36,7 @@ nothing else does:
   example or a clarification under an existing rule is the engineer's
   (section 6).
 - The process itself: this document and the process digest in
-  `CLAUDE.md`.
+  `AGENTS.md`.
 
 **Everything else is the engineer's,** with no OK needed: the design of
 a bounded task, written into the issue or the pull request; a spike
@@ -63,7 +63,7 @@ parallel part was twelve bounded issues, PRs #222 to #236, on
 on 2026-12-08 brought the changes now in sections 2, 6 and 10 (#238).
 On that day the owner also allowed the engineer to remove the git
 worktrees, the branches and the scratch directories of merged work
-without asking. `CLAUDE.md` quotes his words. The permission holds
+without asking. `AGENTS.md` quotes his words. The permission holds
 until the owner changes it.
 
 **The owner's machine.** No agent, the engineer included, installs a
@@ -94,9 +94,9 @@ without him and what waits for him:
   the number of review rounds and of returns for rework, and the report
   gives them.
 
-`CLAUDE.md` is a digest of this document, and it is the only one of the
-two that the engineer has in context by default. The digest therefore
-carries the rules that apply constantly, and this document is opened
+`AGENTS.md` is a digest of this document (`CLAUDE.md` is a symlink to it,
+for Claude Code), and it is the only one of the two that the engineer has
+in context by default. The digest therefore carries the rules that apply constantly, and this document is opened
 deliberately: before architectural work (section 5), before a spec
 review (section 7), before closing an increment (section 9), and
 whenever the digest is silent or ambiguous on the point at hand. A rule
@@ -301,7 +301,7 @@ flowchart LR
    `feat(core): add task repository`. Scopes: `core`, `apple`, `web`,
    `docs`, `infra`, `ci`. Linking the PR moves its issue to `In review`.
    A PR that carries an owner's gate is labeled `needs-owner`. A change
-   to the process, `docs/process.md` or `CLAUDE.md`, travels in a pull
+   to the process, `docs/process.md` or `AGENTS.md`, travels in a pull
    request of its own, apart from code, so that the code merges under
    the common rule and only the process lines wait for the owner: PR
    #236, which changed `docs/process.md` and `CLAUDE.md` beside its
@@ -546,7 +546,7 @@ The local check is one command, `scripts/check.sh`: it builds and tests
 the root package and tests `Apps/Apple`, and leaves wasm32, the Xcode
 project's build and the walks to CI and to `scripts/ui-walks.sh`. The
 orchestrator's test gate runs the same script, named in
-`.claude/test-command`.
+`.agy/test-command` (`.claude/test-command` is a symlink to it).
 
 Constraint: the macOS job runs on pull requests only while the
 repository is public. The repository was made public on 2026-10-24, when
