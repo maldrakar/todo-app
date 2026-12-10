@@ -63,7 +63,7 @@ which picks the toolchain `.swift-version` pins, and with the `swift` on the `PA
 refuses to start when that toolchain is not the pinned version.
 The Apple SDK is the one `xcode-select` or `DEVELOPER_DIR` names. It leaves the wasm32 suite, the size budget and the
 Xcode project's build to CI, below, and the list screen's walks to `scripts/ui-walks.sh`. The orchestrator's test
-gate runs it in an implementer's worktree before it accepts the report, as `.claude/test-command` says.
+gate runs it in an implementer's worktree before it accepts the report, as `.agy/test-command` says.
 
 ## Trying the core
 
