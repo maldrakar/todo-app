@@ -46,9 +46,9 @@ final class MenuWalks: Walk {
         onScreen(row("Own two")).press(forDuration: 1.2)
         XCTAssertTrue(delete.waitForExistence(timeout: 2), "no menu after a still hold on a card")
         delete.tap()
+        XCTAssertTrue(row("Own two").waitForNonExistence(timeout: 2), "the menu's Delete left the card")
         // An open card reads as the card's button gone too: on the CI runner the tap opened it and chose no Delete.
         XCTAssertEqual(app.textFields.count, 0, "the tap on the menu's Delete opened the card")
-        XCTAssertTrue(row("Own two").waitForNonExistence(timeout: 2), "the menu's Delete left the card")
         relaunch()
         openProject()
         XCTAssertTrue(row("Own one").waitForExistence(timeout: 2), "Project did not open again")
