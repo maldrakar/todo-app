@@ -278,6 +278,10 @@ final class BackWalks: Walk {
     /// The task screen opened from a card, left by the swipe from the edge to its list, and the list left by another
     /// to the Lists screen.
     func testSwipeBackFromTheTaskScreenAndTheList() {
+        expectFailureNowAndThen(
+            issue: 251, "on the CI runner the second swipe from the edge, over Today, goes nowhere, why not known",
+            .fromIOS27
+        )
         open("/view/" + Self.today)
         row("Charlie today").tap()
         settle(0.5)

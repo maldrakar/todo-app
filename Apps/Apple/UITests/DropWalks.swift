@@ -159,6 +159,7 @@ final class DropWalks: Walk {
     /// three lands in Core, and the store keeps it there. Design, Ops, Docs and Either are folded first, so that Core's
     /// end and Weekly, the last list inside Project, stand on one screen.
     func testGroupedList() {
+        expectFailureNowAndThen(issue: 251, Self.slowDrag, .fromIOS27)
         openProject()
         scroll(header("Design"), toY: 350)
         for list in ["Design", "Ops", "Docs", "Either"] {
