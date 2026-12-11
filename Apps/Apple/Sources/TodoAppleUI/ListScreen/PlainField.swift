@@ -11,7 +11,8 @@ import SwiftUI
 /// What is typed goes up only while the field has the focus: a field writes its text back through its binding as it
 /// goes too, and that echo, after a card has closed, names no card and would land on the one opened since. What it
 /// shows is its own (`TypedText`), since a model drawn before the last keystroke would take that letter back. It is not
-/// `TitleField`, which asks the caret back on every lost focus and cannot stand beside another field. Whether it takes
+/// `TitleField`, which asks the caret back when it stays open after a lost focus and cannot stand beside another field
+/// that stays open with it. Whether it takes
 /// the focus when it appears, and takes it back after Return, is its caller's, which is the view's own focus: a new
 /// task's title does and a stored one does not, and on the Mac a `TextField` ends editing on a Return, so that the next
 /// empty subtask's field the module opens would close at once on the lost focus (Task 7's hand check).

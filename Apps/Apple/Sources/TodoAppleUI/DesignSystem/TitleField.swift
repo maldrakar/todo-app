@@ -18,6 +18,11 @@ struct TitleField<Action: Equatable & Sendable>: View {
     /// Whether the caret is in this field, which only the view can know (spec section 2).
     @FocusState private var isFocused: Bool
 
+    /// Whether this field is still on screen: a lost focus settles the rename in the module, and the caret is asked
+    /// back only if the field stayed open after that update, which happens when the module refused an empty name
+    /// (#248).
+    @State private var isOpen = true
+
     init(_ model: TextFieldModel<Action>, changed: @escaping (String) -> Action, send: @escaping (Action) -> Void) {
         self.model = model
         self.changed = changed
@@ -41,14 +46,22 @@ struct TitleField<Action: Equatable & Sendable>: View {
             #endif
             .selectsAllOnFocus(model)
             // A field opens for a person to type in, whether a row's menu, the bar's "+" or the File menu opened it.
-            .onAppear { isFocused = true }
+            .onAppear {
+                isOpen = true
+                isFocused = true
+            }
+            .onDisappear { isOpen = false }
             .onChange(of: isFocused) { _, focused in
                 guard !focused else { return }
-                send(model.focusLost)
-                // What this view holds is from before `send`, so whether the field stays is not known here,
-                // and the caret is asked back either way: a field still open after a lost focus is one whose
-                // name the module refused.
-                isFocused = true
+                // Wait for the transaction `send` drives to finish before asking the caret back: a field that closes
+                // on the lost focus has disappeared by then and must leave the caret on whatever took it, such as a
+                // new task's card opening in the pane, while one the module kept open after refusing an empty name
+                // takes it back (#248).
+                var transaction = Transaction()
+                transaction.addAnimationCompletion {
+                    if isOpen { isFocused = true }
+                }
+                withTransaction(transaction) { send(model.focusLost) }
             }
     }
 
