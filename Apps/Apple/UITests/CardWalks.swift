@@ -2,9 +2,6 @@ import XCTest
 
 /// The card a tap opens in place: its title, its notes, its subtasks and the ways a new task is added.
 final class CardWalks: Walk {
-    /// Why a name typed on the Lists screen fails now and then (#250).
-    private static let lostLetters = "a name typed on the Lists screen is stored without its last letters"
-
     /// Letters typed at the end of a card's title, then two subtasks each ended by Return, are what the card shows and
     /// what the store keeps.
     func testCardTitleAndSubtasks() {
@@ -175,7 +172,6 @@ final class CardWalks: Walk {
     /// On the Lists screen, "+", New List and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
-        expectFailureNowAndThen(issue: 250, Self.lostLetters, .everywhere)
         app.buttons["Add"].firstMatch.tap()
         let newList = app.buttons["New List"].firstMatch
         XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
@@ -200,7 +196,6 @@ final class CardWalks: Walk {
     /// On the Lists screen in edit mode, a tap on the list Spare and a name typed: the row reads that name alone, which
     /// replaced "Spare" as it was typed, as a rename does on the canvas (#192).
     func testListsScreenRenameReplacesTheName() {
-        expectFailureNowAndThen(issue: 250, Self.lostLetters, .everywhere)
         app.buttons["More"].firstMatch.tap()
         let edit = app.buttons["Edit"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 2), "… offers no Edit")
@@ -221,7 +216,6 @@ final class CardWalks: Walk {
     /// Ten lists named at test speed through the Lists screen's "+", New List: every letter of each name is kept, on
     /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {
-        expectFailureNowAndThen(issue: 250, Self.lostLetters, .everywhere)
         let names = (0..<10).map { "Quick \($0)x" }
         var lost: [String] = []
         for name in names {
