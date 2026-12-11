@@ -306,8 +306,7 @@ gh workflow run walks.yml --ref <branch> -f walks="DropWalks SwipeWalks/testSwip
 
 The runner's walks run on the newest runtime the runner has that offers an iPhone 17, iOS 27.2 today (2026-12-08),
 where some walks fail now and then that pass on iOS 26.3: each such walk is marked as expected to fail now and then
-on iOS 27 and later with the issue that holds its cause, #251 for the runner's, and the three that type a name on the
-Lists screen on every runtime with #250, an app's fault (#235); a mark leaves the run green and the walk asserting,
+on iOS 27 and later with the issue that holds its cause, #251 (#235); a mark leaves the run green and the walk asserting,
 and a walk that passes is a pass. So until the nightly run is green, a dispatched run is compared
 with the last nightly run and does not replace the local one. A run dispatched late in the UTC day is refused, as
 "Continuous integration" below says.

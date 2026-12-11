@@ -152,10 +152,9 @@ class Walk: XCTestCase {
 
     // MARK: - Failures expected
 
-    /// The runtimes on which a walk is expected to fail: every one, or iOS 27 and later alone, where the CI runner's
-    /// iOS 27.2 is and iOS 26.3, the runtime the walks were tuned on, is not.
+    /// The runtimes on which a walk is expected to fail: iOS 27 and later alone, where the CI runner's iOS 27.2 is and
+    /// iOS 26.3, the runtime the walks were tuned on, is not.
     enum Failing {
-        case everywhere
         case fromIOS27
     }
 
@@ -163,7 +162,10 @@ class Walk: XCTestCase {
     /// runtimes `failing` names is recorded as expected and leaves the run green, a pass is a pass, and the walk keeps
     /// asserting. Called first in the walk, and removed with the issue's fix.
     func expectFailureNowAndThen(issue: Int, _ why: String, _ failing: Failing) {
-        if failing == .fromIOS27, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 { return }
+        switch failing {
+        case .fromIOS27:
+            guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 else { return }
+        }
         let options = XCTExpectedFailure.Options()
         options.isStrict = false
         XCTExpectFailure("#\(issue): \(why)", options: options)

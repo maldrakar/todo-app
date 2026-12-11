@@ -10,6 +10,10 @@ import SwiftUI
 /// (`selectsAllOnFocus(_:)`). It sends its model's actions for Return, Esc and a lost focus, and for the text as it is
 /// typed what `changed` makes of it, which a model cannot hold (`TextFieldModel`; the owner, on #163's thread
 /// r4431104202).
+///
+/// As in `PlainField`, what is typed goes up only while the field has the focus, and what the field shows is kept in
+/// `TypedText` (#250): bound to `model.text` directly, a render drawn from an earlier prefix and handed back to the field
+/// after later keystrokes wrote that shorter prefix back into the field and lost the trailing letters before Return.
 struct TitleField<Action: Equatable & Sendable>: View {
     private let model: TextFieldModel<Action>
     private let changed: (String) -> Action
@@ -23,23 +27,32 @@ struct TitleField<Action: Equatable & Sendable>: View {
     /// (#248).
     @State private var isOpen = true
 
+    /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
+    @State private var typed: TypedText
+
     init(_ model: TextFieldModel<Action>, changed: @escaping (String) -> Action, send: @escaping (Action) -> Void) {
         self.model = model
         self.changed = changed
         self.send = send
+        _typed = State(initialValue: TypedText(model.text))
     }
 
     var body: some View {
         TextField(
             model.placeholder,
-            text: Binding(get: { model.text }, set: { send(changed($0)) }),
+            text: Binding(get: { typed.text }, set: { text in
+                if typed.typed(text, goesUp: isFocused) { send(changed(text)) }
+            }),
             prompt: prompt
         )
             // Plain, its look the model's (`fieldLook(_:)`): the Mac's default style draws a bezel of its own inside
             // it, where iOS's draws none.
             .textFieldStyle(.plain)
             .focused($isFocused)
-            .onSubmit { send(model.submitted) }
+            .onSubmit {
+                send(model.submitted)
+                typed.settled()
+            }
             #if os(macOS)
             // Esc. iOS and watchOS lack the modifier; what cancels a rename there is decided when they arrive.
             .onExitCommand { send(model.cancelled) }
@@ -62,7 +75,9 @@ struct TitleField<Action: Equatable & Sendable>: View {
                     if isOpen { isFocused = true }
                 }
                 withTransaction(transaction) { send(model.focusLost) }
+                typed.settled()
             }
+            .onChange(of: model.text) { _, text in typed.modelHolds(text) }
     }
 
     /// What the field shows with nothing typed, in its model's colour.
