@@ -59,7 +59,7 @@ extension TypingInAWindow {
         case focusLost
     }
 
-    private(set) var modelText: String
+    private var modelText: String
     private(set) var isOpen = true
     private(set) var draft: String
     private(set) var sent: [Action] = []
