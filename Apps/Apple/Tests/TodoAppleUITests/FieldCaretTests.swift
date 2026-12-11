@@ -83,6 +83,7 @@ import TodoCore
     let a: ViewID
     let b: ViewID
     let host: ModuleHost<AppModule>
+    private let app: TodoApp
     private let window: NSWindow
     private let directory: URL
 
@@ -95,7 +96,8 @@ import TodoCore
             a = try store.createView(NewTaskView(title: "A"))
             b = try store.createView(NewTaskView(title: "B"))
         }
-        host = try TodoApp.launch(environment: ["TODO_DB": database]).makeWindow(
+        app = try TodoApp.launch(environment: ["TODO_DB": database])
+        host = try app.makeWindow(
             path: nil, width: .wide, day: testDay,
             capabilities: WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
         ).host
