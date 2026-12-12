@@ -169,12 +169,12 @@ final class CardWalks: Walk {
         XCTAssertEqual(app.buttons.matching(identifier: "Complete: q").count, 12, "subtasks in the store")
     }
 
-    /// On the Lists screen, "+", New List and a name typed: the new list's row reads that name alone, which replaced
+    /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
         app.buttons["Add"].firstMatch.tap()
-        let newList = app.buttons["New List"].firstMatch
-        XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
+        let newList = app.buttons["New list"].firstMatch
+        XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New list")
         newList.tap()
         settle(1)
         app.typeText("Groceries\n")
@@ -213,15 +213,15 @@ final class CardWalks: Walk {
         )
     }
 
-    /// Ten lists named at test speed through the Lists screen's "+", New List: every letter of each name is kept, on
+    /// Ten lists named at test speed through the Lists screen's "+", New list: every letter of each name is kept, on
     /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {
         let names = (0..<10).map { "Quick \($0)x" }
         var lost: [String] = []
         for name in names {
             app.buttons["Add"].firstMatch.tap()
-            let newList = app.buttons["New List"].firstMatch
-            XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
+            let newList = app.buttons["New list"].firstMatch
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New list")
             newList.tap()
             settle(0.8)
             app.typeText(name + "\n")
@@ -322,11 +322,13 @@ final class CardWalks: Walk {
 
     /// A list's line on the Lists screen, by its whole name.
     private func listNamed(_ name: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        listRow(named: name)
     }
 
-    /// The texts on the screen that hold `part`, for a failure to say what a row reads instead.
+    /// The texts and list row buttons on the screen that hold `part`, for a failure to say what a row reads instead.
     private func titles(containing part: String) -> [String] {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).allElementsBoundByIndex.map(\.label)
+        let predicate = NSPredicate(format: "label CONTAINS %@", part)
+        return (app.buttons.matching(predicate).allElementsBoundByIndex
+            + app.staticTexts.matching(predicate).allElementsBoundByIndex).map(\.label)
     }
 }

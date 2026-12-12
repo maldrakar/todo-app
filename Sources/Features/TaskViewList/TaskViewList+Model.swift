@@ -107,5 +107,9 @@ extension TaskViewList {
         /// would be a view holding logic (spec section 2). A list that could not be opened is said here, where
         /// the list that stays open is drawn beside it; what the list says about itself is in its own model.
         public let problem: String?
+
+        /// The browsing tree and floating bottom bar in westron's vocabulary (#258), drawn on the narrow Lists screen
+        /// while browsing a non-empty tree.
+        public let browsing: Browsing
     }
 }

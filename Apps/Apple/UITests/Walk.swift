@@ -197,9 +197,21 @@ class Walk: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label IN %@", ["Show Sidebar", "Hide Sidebar"])).firstMatch
     }
 
+    /// A list's row on the Lists screen, by its title: a `WestronUI.ListRow` button when browsing (named `"Title"` or
+    /// `"Title, N"` when it shows a count, excluding a folder's disclosure chevron button whose value is `"Expanded"`
+    /// or `"Collapsed"`), or a legacy `staticText` in edit mode or the wide sidebar.
+    func listRow(named name: String) -> XCUIElement {
+        let predicate = NSPredicate(
+            format: "(elementType == %d AND (label == %@ OR label BEGINSWITH %@) AND (value == nil OR NOT (value IN %@))) OR (elementType == %d AND label == %@)",
+            XCUIElement.ElementType.button.rawValue, name, "\(name), ", ["Expanded", "Collapsed"],
+            XCUIElement.ElementType.staticText.rawValue, name
+        )
+        return app.descendants(matching: .any).matching(predicate).firstMatch
+    }
+
     /// Whether the Lists screen is on top: its "Inbox", and no glass back.
     var isRoot: Bool {
-        app.staticTexts["Inbox"].exists && !app.buttons["Back"].exists
+        listRow(named: "Inbox").exists && !app.buttons["Back"].exists
     }
 
     /// Back to the Lists screen, by the Back buttons of the screens over it.
@@ -219,7 +231,7 @@ class Walk: XCTestCase {
     /// The seeded list "Project", opened from the Lists screen.
     func openProject() {
         toRoot()
-        app.staticTexts["Project"].firstMatch.tap()
+        listRow(named: "Project").tap()
         settle(1)
     }
 

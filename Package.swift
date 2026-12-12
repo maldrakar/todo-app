@@ -20,6 +20,13 @@ let package = Package(
         .executable(name: "todo", targets: ["todo"]),
         .executable(name: "wasm-size-probe", targets: ["WasmSizeProbe"]),
     ],
+    dependencies: [
+        // westron, the design system the redesign is built from (#258): its token values and its contracts' option
+        // enums as plain Swift with no imports, which a feature module's models name, and the raw-values lint,
+        // `swift package westron-lint`, over the files `westron-lint.json` lists. Pinned to a revision, the same one
+        // `Apps/Apple` pins for `WestronUI`, since westron tags no release yet and two pins could not agree.
+        .package(url: "https://github.com/maldrakar/westron", revision: "ffd717d59348d5d8a100d907f071b316fd921efa"),
+    ],
     targets: [
         .target(
             name: "CSQLite",
@@ -74,7 +81,11 @@ let package = Package(
         // rows (ADR-0007, amendment of 2026-10-26).
         .target(
             name: "TaskViewListFeature",
-            dependencies: ["TodoCore", "FeatureModule", "TaskListFeature", "DesignSystem", "DesignSystemComponents"],
+            dependencies: [
+                "TodoCore", "FeatureModule", "TaskListFeature", "DesignSystem", "DesignSystemComponents",
+                .product(name: "WestronTokens", package: "westron"),
+                .product(name: "WestronContract", package: "westron"),
+            ],
             path: "Sources/Features/TaskViewList"
         ),
         .target(
@@ -120,6 +131,8 @@ let package = Package(
             dependencies: [
                 "TaskViewListFeature", "TaskListFeature", "TaskScreenFeature", "FeatureModule", "TodoCore", "SQLiteKit",
                 "TestSupport", "DesignSystem", "DesignSystemComponents",
+                .product(name: "WestronTokens", package: "westron"),
+                .product(name: "WestronContract", package: "westron"),
             ]
         ),
         .testTarget(

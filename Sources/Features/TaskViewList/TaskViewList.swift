@@ -926,12 +926,16 @@ public final class TaskViewList: Routable {
                 highlighted: shown.highlighted, rename: rename.map { ($0.id, $0.draft) },
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
+            let browsing = TaskViewList.browsing(
+                rows, counts: counts, collapsedViews: collapsedViews, highlighted: shown.highlighted,
+                opensWindowsBeside: capabilities.opensWindowsBeside, hasEditMode: capabilities.hasEditMode
+            )
             return Model(
                 rows: drawn, renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,
                 bar: TaskViewList.bar(isEditing: isEditing, hasEditMode: capabilities.hasEditMode, in: width),
                 addMenu: TaskViewList.addMenu(hasEditMode: capabilities.hasEditMode),
                 drag: TaskViewList.drag(in: width), confirmation: confirmation, movePicker: movePicker,
-                problem: problem
+                problem: problem, browsing: browsing
             )
         }
 
