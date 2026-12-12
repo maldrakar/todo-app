@@ -89,3 +89,29 @@ All issues closed, CI green, `CHANGELOG.md` moves Unreleased into `[0.N.0]`, tag
 - Toolchain: Swift 6.4.2 from swift.org, pinned in `.swift-version` and installed through swiftly; Xcode 27.2 supplies the Apple SDKs, and its own toolchain is the same Swift 6.4.2. The core is full Swift restricted to the standard library and FoundationEssentials (ADR-0001), built and tested with SwiftPM alone, and compiles for iOS, macOS, iPadOS, watchOS and WASM through the Swift SDK of the same version. The iPhone and iPad app is `Apps/Apple/Todo.xcodeproj`, a hand-written `project.xcproj` held canonical by `swift test` in `Apps/Apple`, and the Mac app is `swift run todo-mac` from `Apps/Apple`; `README.md` holds how to run both, the link form and `TODO_ROUTE`. The list screen's walks, `scripts/ui-walks.sh`, run under Xcode 27.2 on a new iPhone 17 simulator with the newest installed iOS runtime that offers that device, iOS 26.3 on the development Mac today.
 - CI: two jobs on every PR, both required by the `main` ruleset: Linux (build, tests, wasm32 tests, `scripts/wasm-size.sh`) and macOS on `xcode-27` (pinned-toolchain check, iOS and watchOS compile checks, the Apple package's tests, builds with Xcode's toolchain, the app's simulator build with UI tests built, not run). The walks run in the workflow `Walks` on the same runner, nightly on `main` at 02:17 UTC and dispatched on any branch, neither on every PR nor required: a job per class of the iPhone, three at a time, on the newest runtime the runner has that offers an iPhone 17, iOS 27.2 today (2026-12-08), where some walks fail that pass on iOS 26.3 (#235); a job refuses to start from 22:00 UTC on, since a walk across midnight fails (#226); the iPad's walks do not run there yet; the run keeps their log and result bundle as artifacts. A new check or workflow merges green: a walk or a test known to fail there is marked by name with its issue, skipped or expected to fail, never left to turn the run red (`Walks` comes under this with #235). Free while the repository is public; if private again, macOS goes to `main` and on demand.
 - Local check: `scripts/check.sh` (no wasm32, xcodebuild or walks); the test gate runs it from `.agy/test-command` (`.claude/test-command` is a symlink to it).
+
+<!-- westron:begin (from westron's plugins/westron/skills/westron/product-agents.md; refresh it there, do not edit it here) -->
+## UI from westron
+
+This product's UI is built from westron (https://github.com/maldrakar/westron), a design system: components,
+tokens and patterns; on Apple, the Swift modules `WestronUI`, `WestronTokens` and `WestronContract`.
+
+- **Read westron's context before writing UI.** In Claude Code it is the skill `westron` of the plugin
+  `westron@westron`. Other agents read `llms.txt` of the westron checkout the package resolved
+  (`.build/checkouts/westron/llms.txt`), else https://github.com/maldrakar/westron/blob/main/llms.txt. Where the
+  context and the pinned package differ, the package's declarations win.
+- **Only westron's components, tokens and patterns.** A westron component where its card fits the job; else the
+  system's control as it is; else a view of the product's own, composed of westron's components and laid out in
+  its tokens. Never a control of the product's own that redraws or imitates one of westron's.
+- **No raw values**: no literal color, font size, padding, spacing, frame size, corner radius, line width,
+  opacity, shadow, duration or spring in UI code or in the models it reads; use the token. A deliberate exception
+  carries `// westron-lint: allow <why no token fits>` on its line or alone on the line above.
+  `swift package westron-lint` checks the paths `westron-lint.json` lists; CI runs it.
+- **Models keep westron's vocabulary, not its values.** Shared code that cannot import SwiftUI names the option
+  enums of `WestronContract` and `Westron.Icon` and `Westron.Category` of `WestronTokens`, and holds no size,
+  color, font, radius, spacing or duration.
+- **When westron lacks something,** compose it from westron's core components where their cards allow it, or use
+  the system's control; do not add a component of the product's own that imitates a westron one. The gap goes to
+  westron as an issue (https://github.com/maldrakar/westron/issues): the product, the screen, what it needs and
+  what stands in for now. Draft it; open it when a person asks.
+<!-- westron:end -->
