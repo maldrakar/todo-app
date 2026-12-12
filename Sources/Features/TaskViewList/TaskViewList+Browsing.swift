@@ -6,13 +6,32 @@ import WestronTokens
 extension TaskViewList.Model {
     /// The Lists screen's browsing tree and floating bottom bar in westron's vocabulary (#258).
     ///
-    /// List nodes live in one flat array indexed by position (`nodes`) rather than holding recursive child arrays,
-    /// so Swift's synthesized `Equatable` and `deinit` never recurse over a deep synced chain on wasm32's 64 KiB
-    /// stack (`docs/style.md`, "No recursion over data-shaped depth").
+    /// Visible rows live in one flat array (`items`), built in a single pass over `shown.rows` with no recursion
+    /// over tree depth (`docs/style.md`, "No recursion over data-shaped depth").
     public struct Browsing: Equatable, Sendable {
-        /// One list row of the browsing tree, with its children referenced by index into `Browsing.nodes`.
-        public struct Node: Equatable, Sendable, Identifiable {
+        /// One visible row of the browsing tree: either an area separator or a list row.
+        public struct Item: Equatable, Sendable, Identifiable {
             public let id: ViewID
+            public let kind: Kind
+        }
+
+        /// What a visible row of the browsing tree is: an area's rule or a list's row.
+        public enum Kind: Equatable, Sendable {
+            case area(AreaRule)
+            case list(ListItem)
+        }
+
+        /// An area's rule heading and its context menu.
+        public struct AreaRule: Equatable, Sendable {
+            /// Uppercased area title for `Rule(label)`, or nil for an unnamed area (`Rule()`).
+            public let label: String?
+
+            /// Context menu opened by a long press on this area's rule.
+            public let menu: ContextMenu
+        }
+
+        /// One visible list row of the browsing tree.
+        public struct ListItem: Equatable, Sendable {
             public let title: String
             public let icon: Westron.Icon
             public let category: Westron.Category?
@@ -30,9 +49,6 @@ extension TaskViewList.Model {
             /// this collapsed branch).
             public let isSelected: Bool
 
-            /// Indices into `Browsing.nodes` of this list's direct children, in tree order.
-            public let childIndices: [Int]
-
             /// Action sent when tapping the row.
             public let selectAction: TaskViewList.UserAction
 
@@ -41,26 +57,6 @@ extension TaskViewList.Model {
 
             /// Context menu opened by a long press on this row.
             public let menu: ContextMenu
-        }
-
-        /// An area's rule heading and its context menu.
-        public struct AreaHeader: Equatable, Sendable, Identifiable {
-            public let id: ViewID
-
-            /// Uppercased area title for `Rule(label)`, or nil for an unnamed area (`Rule()`).
-            public let label: String?
-
-            /// Context menu opened by a long press on this area's rule.
-            public let menu: ContextMenu
-        }
-
-        /// A top-level section of the tree: either ungrouped root lists (`header == nil`) or an area and its lists.
-        public struct Group: Equatable, Sendable, Identifiable {
-            public let id: String
-            public let header: AreaHeader?
-
-            /// Indices into `Browsing.nodes` of the top-level list nodes in this group, in tree order.
-            public let rootNodeIndices: [Int]
         }
 
         /// A system menu or context menu: sections separated by dividers, each holding finished items.
@@ -104,12 +100,8 @@ extension TaskViewList.Model {
             public let add: FloatingMenuButton
         }
 
-        /// Flat storage of all list nodes in tree order, including children inside collapsed branches so a
-        /// `DisclosureGroup` can unfold them.
-        public let nodes: [Node]
-
-        /// Top-level groups in store order: root lists before the first area, then each area section.
-        public let groups: [Group]
+        /// Visible rows of the browsing tree in tree order, with descendants of collapsed folders omitted.
+        public let items: [Item]
 
         /// The floating bottom bar.
         public let bar: BottomBar
@@ -117,10 +109,49 @@ extension TaskViewList.Model {
 }
 
 extension TaskViewList {
+    /// Builds the visible browsing tree and floating bottom bar in one linear pass over `shown` rows (where collapsed
+    /// branches are already omitted and `highlighted` already points to any outermost collapsed ancestor).
+    static func browsing(
+        _ shown: [ReadRow], counts: [ViewID: Int], collapsedViews: Set<ViewID>, highlighted: ViewID?,
+        opensWindowsBeside: Bool, hasEditMode: Bool
+    ) -> Model.Browsing {
+        let items = shown.map { row in
+            let kind: Model.Browsing.Kind = switch row.kind {
+            case .area:
+                .area(Model.Browsing.AreaRule(
+                    label: row.title.isEmpty ? nil : row.title.uppercased(),
+                    menu: browsingAreaMenu(row.id)
+                ))
+            case .list:
+                .list(Model.Browsing.ListItem(
+                    title: row.title,
+                    icon: westronIcon(for: row.icon),
+                    category: westronCategory(for: row.color?.rawValue),
+                    count: counts[row.id].flatMap { $0 > 0 ? String($0) : nil },
+                    level: row.depth,
+                    isExpanded: !collapsedViews.contains(row.id),
+                    isSelected: row.id == highlighted,
+                    selectAction: .rowSelected(row.id),
+                    toggleAction: row.hasChildren ? .disclosureTapped(row.id) : nil,
+                    menu: browsingListMenu(row.id, opensWindowsBeside: opensWindowsBeside)
+                ))
+            }
+            return Model.Browsing.Item(id: row.id, kind: kind)
+        }
+
+        let bar = Model.Browsing.BottomBar(
+            more: hasEditMode ? browsingMoreButton : nil,
+            search: browsingSearchField,
+            add: browsingAddButton
+        )
+
+        return Model.Browsing(items: items, bar: bar)
+    }
+
     /// Maps a stored color name to `Westron.Category?` (owner decision, 2026-12-12):
     /// `"rose"` (Upcoming's seed color) → `.pink`; `"stone"` (Trash's seed color) → `nil` (neutral tile);
     /// any string matching `Westron.Category(rawValue:)` → that category; absent or unknown → `nil`.
-    static func westronCategory(for colorName: String?) -> Westron.Category? {
+    private static func westronCategory(for colorName: String?) -> Westron.Category? {
         guard let colorName else { return nil }
         switch colorName {
         case "rose": return .pink
@@ -130,99 +161,8 @@ extension TaskViewList {
     }
 
     /// Maps a stored icon name to `Westron.Icon`, falling back to `.fallback` (`.bullets`) for absent or unknown names.
-    static func westronIcon(for name: String?) -> Westron.Icon {
+    private static func westronIcon(for name: String?) -> Westron.Icon {
         name.flatMap(Westron.Icon.init(rawValue:)) ?? .fallback
-    }
-
-    /// Builds the browsing tree and floating bottom bar iteratively in one forward pass over `rows` (parents precede
-    /// children in `TaskViewList.rows(of:)`), with no recursion over tree depth.
-    static func browsing(
-        _ rows: [ReadRow], counts: [ViewID: Int], collapsedViews: Set<ViewID>, highlighted: ViewID?,
-        opensWindowsBeside: Bool, hasEditMode: Bool
-    ) -> Model.Browsing {
-        var listRows: [ReadRow] = []
-        listRows.reserveCapacity(rows.count)
-        var nodeIndexByID: [ViewID: Int] = [:]
-        var childIndicesByNode: [[Int]] = []
-        var groupHeaders: [Model.Browsing.AreaHeader?] = []
-        var groupRootNodes: [[Int]] = []
-        var groupIndexByAreaID: [ViewID: Int] = [:]
-
-        func appendToUngroupedRoot(_ nodeIndex: Int) {
-            if let last = groupHeaders.indices.last, groupHeaders[last] == nil {
-                groupRootNodes[last].append(nodeIndex)
-            } else {
-                groupHeaders.append(nil)
-                groupRootNodes.append([nodeIndex])
-            }
-        }
-
-        for row in rows {
-            switch row.kind {
-            case .area:
-                let header = Model.Browsing.AreaHeader(
-                    id: row.id,
-                    label: row.title.isEmpty ? nil : row.title.uppercased(),
-                    menu: browsingAreaMenu(row.id)
-                )
-                groupIndexByAreaID[row.id] = groupHeaders.count
-                groupHeaders.append(header)
-                groupRootNodes.append([])
-            case .list:
-                let nodeIndex = listRows.count
-                listRows.append(row)
-                nodeIndexByID[row.id] = nodeIndex
-                childIndicesByNode.append([])
-                if let parent = row.parent {
-                    if let parentNodeIndex = nodeIndexByID[parent] {
-                        childIndicesByNode[parentNodeIndex].append(nodeIndex)
-                    } else if let areaGroupIndex = groupIndexByAreaID[parent] {
-                        groupRootNodes[areaGroupIndex].append(nodeIndex)
-                    } else {
-                        appendToUngroupedRoot(nodeIndex)
-                    }
-                } else {
-                    appendToUngroupedRoot(nodeIndex)
-                }
-            }
-        }
-
-        let nodes = listRows.indices.map { index in
-            let row = listRows[index]
-            let children = childIndicesByNode[index]
-            let count = counts[row.id].flatMap { $0 > 0 ? String($0) : nil }
-            return Model.Browsing.Node(
-                id: row.id,
-                title: row.title,
-                icon: westronIcon(for: row.icon),
-                category: westronCategory(for: row.color?.rawValue),
-                count: count,
-                level: row.depth,
-                isExpanded: !collapsedViews.contains(row.id),
-                isSelected: row.id == highlighted,
-                childIndices: children,
-                selectAction: .rowSelected(row.id),
-                toggleAction: children.isEmpty ? nil : .disclosureTapped(row.id),
-                menu: browsingListMenu(row.id, opensWindowsBeside: opensWindowsBeside)
-            )
-        }
-
-        let groups = groupHeaders.indices.map { index in
-            let header = groupHeaders[index]
-            return Model.Browsing.Group(
-                id: header?.id.rawValue ?? "root-\(index)",
-                header: header,
-                rootNodeIndices: groupRootNodes[index]
-            )
-        }
-
-        let bar = Model.Browsing.BottomBar(
-            more: hasEditMode ? browsingMoreButton : nil,
-            search: browsingSearchField,
-            add: browsingAddButton
-        )
-
-        return Model.Browsing(nodes: nodes, groups: groups, bar: bar)
     }
 
     private static func browsingListMenu(_ id: ViewID, opensWindowsBeside: Bool) -> Model.Browsing.ContextMenu {

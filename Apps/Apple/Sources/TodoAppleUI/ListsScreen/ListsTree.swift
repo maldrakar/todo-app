@@ -50,6 +50,11 @@ struct ListsTree: View {
     /// Where the tree stands up and down in its viewport, which a field that opens is shown by (`showField`).
     @State private var treePosition = TreePosition()
 
+    /// The last `model.renaming` id scrolled into view, so a freshly mounted `ListsTree` (switching from
+    /// `ListsBrowsingView` on New list / New area / Rename) scrolls once its viewport size arrives and does not
+    /// re-scroll on later resizes.
+    @State private var lastShownRenaming: ViewID?
+
     #if os(macOS)
     /// Whether the pointer's drag is under way, from the press to the release or the cancel, which only the view can
     /// know: SwiftUI puts it back when the gesture ends either way (`pointerDrag(among:)`).
@@ -72,8 +77,18 @@ struct ListsTree: View {
                 tree(drawn, width: width, visibleRight: sidewaysOffset + viewport.width, items: items)
             }
             .coordinateSpace(.named(Self.viewportSpace))
-            .onChange(of: model.renaming) { _, id in
-                guard let id else { return }
+            .onChange(of: model.renaming, initial: true) { _, id in
+                guard let id else {
+                    lastShownRenaming = nil
+                    return
+                }
+                guard viewport.width > 0, viewport.height > 0 else { return }
+                lastShownRenaming = id
+                showField(of: id, among: items, width: width, scroller: scroller)
+            }
+            .onChange(of: viewport) { _, size in
+                guard size.width > 0, size.height > 0, let id = model.renaming, lastShownRenaming != id else { return }
+                lastShownRenaming = id
                 showField(of: id, among: items, width: width, scroller: scroller)
             }
         }

@@ -1,12 +1,12 @@
 // Tests/TaskViewListFeatureTests/TaskViewListBrowsingTests.swift
 import FeatureModule
 import SQLiteKit
+@testable import TaskViewListFeature
 import Testing
 import TestSupport
 import TodoCore
 import WestronContract
 import WestronTokens
-@testable import TaskViewListFeature
 
 private typealias Action = TaskViewList.UserAction
 private typealias Browsing = TaskViewList.Model.Browsing
@@ -20,42 +20,79 @@ private func makeList(
     try TaskViewList(store: store, route: .init(list: nil), width: width, day: testDay, capabilities: capabilities)
 }
 
-// MARK: - Color and icon mapping
-
-@Test func browsingMapsStoredColorNamesToWestronCategories() {
-    // Settled owner decisions for the two pilot colors absent from Westron.Category:
-    #expect(TaskViewList.westronCategory(for: "rose") == .pink)
-    #expect(TaskViewList.westronCategory(for: "stone") == nil)
-
-    // Every other TaskViewColor maps by raw value:
-    #expect(TaskViewList.westronCategory(for: "blue") == .blue)
-    #expect(TaskViewList.westronCategory(for: "amber") == .amber)
-    #expect(TaskViewList.westronCategory(for: "green") == .green)
-    #expect(TaskViewList.westronCategory(for: "indigo") == .indigo)
-    #expect(TaskViewList.westronCategory(for: "teal") == .teal)
-    #expect(TaskViewList.westronCategory(for: "pink") == .pink)
-    #expect(TaskViewList.westronCategory(for: "orange") == .orange)
-    #expect(TaskViewList.westronCategory(for: "violet") == .violet)
-    #expect(TaskViewList.westronCategory(for: "sky") == .sky)
-
-    // Westron categories not in TaskViewColor still resolve if synced by name:
-    for category in Westron.Category.allCases {
-        #expect(TaskViewList.westronCategory(for: category.rawValue) == category)
+private func listItem(_ id: ViewID, in browsing: Browsing) -> Browsing.ListItem? {
+    for item in browsing.items where item.id == id {
+        if case .list(let list) = item.kind { return list }
     }
-
-    // Absent, empty, or unknown names produce the neutral tile (nil):
-    #expect(TaskViewList.westronCategory(for: nil) == nil)
-    #expect(TaskViewList.westronCategory(for: "") == nil)
-    #expect(TaskViewList.westronCategory(for: "chartreuse") == nil)
+    return nil
 }
 
-@Test func browsingMapsStoredIconNamesToWestronIconsWithFallback() {
-    for icon in Westron.Icon.allCases {
-        #expect(TaskViewList.westronIcon(for: icon.rawValue) == icon)
+private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule? {
+    for item in browsing.items where item.id == id {
+        if case .area(let rule) = item.kind { return rule }
     }
-    #expect(TaskViewList.westronIcon(for: nil) == .fallback)
-    #expect(TaskViewList.westronIcon(for: "") == .fallback)
-    #expect(TaskViewList.westronIcon(for: "nonexistent-glyph") == .fallback)
+    return nil
+}
+
+// MARK: - Color and icon mapping (tested through TaskViewList.model.browsing)
+
+@Test func browsingMapsStoredColorsToWestronCategories() throws {
+    let store = try makeStore()
+    let expectedByColor: [(TaskViewColor, Westron.Category?)] = [
+        (.blue, .blue),
+        (.amber, .amber),
+        (.rose, .pink),     // Upcoming's seed color -> pink (owner decision, 2026-12-12)
+        (.green, .green),
+        (.stone, nil),      // Trash's seed color -> neutral tile (owner decision, 2026-12-12)
+        (.indigo, .indigo),
+        (.teal, .teal),
+        (.pink, .pink),
+        (.orange, .orange),
+        (.violet, .violet),
+        (.sky, .sky),
+    ]
+    var ids: [(ViewID, Westron.Category?)] = []
+    for (color, expected) in expectedByColor {
+        let id = try store.createView(NewTaskView(title: color.rawValue, color: color))
+        ids.append((id, expected))
+    }
+    let absent = try store.createView(NewTaskView(title: "No color", color: nil))
+    // Synced unknown color string from another device reads as neutral tile (nil).
+    let unknownID = ViewID()
+    let stamp = HLC(millis: 1, counter: 0)
+    try store.apply([
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "title", value: .text("Unknown"), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "color", value: .text("chartreuse"), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "rank", value: .text(Rank.initial), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "deleted", value: Value(false), clock: stamp, device: store.deviceID),
+    ])
+
+    let browsing = try makeList(store).model.browsing
+    for (id, expected) in ids {
+        #expect(listItem(id, in: browsing)?.category == expected)
+    }
+    #expect(listItem(absent, in: browsing)?.category == nil)
+    #expect(listItem(unknownID, in: browsing)?.category == nil)
+}
+
+@Test func browsingMapsStoredIconsToWestronIconsWithFallback() throws {
+    let store = try makeStore()
+    var ids: [(ViewID, Westron.Icon)] = []
+    for icon in Westron.Icon.allCases {
+        let id = try store.createView(NewTaskView(title: icon.rawValue, icon: icon.rawValue))
+        ids.append((id, icon))
+    }
+    let absent = try store.createView(NewTaskView(title: "No icon", icon: nil))
+    let empty = try store.createView(NewTaskView(title: "Empty icon", icon: ""))
+    let unknown = try store.createView(NewTaskView(title: "Unknown icon", icon: "nonexistent-glyph"))
+
+    let browsing = try makeList(store).model.browsing
+    for (id, expected) in ids {
+        #expect(listItem(id, in: browsing)?.icon == expected)
+    }
+    #expect(listItem(absent, in: browsing)?.icon == .fallback)
+    #expect(listItem(empty, in: browsing)?.icon == .fallback)
+    #expect(listItem(unknown, in: browsing)?.icon == .fallback)
     #expect(Westron.Icon.fallback == .bullets)
 }
 
@@ -69,19 +106,21 @@ private func makeList(
     let list = try makeList(store)
     let browsing = list.model.browsing
 
-    #expect(browsing.groups.count == 1)
-    #expect(browsing.groups[0].header == nil)
-    let rootNodes = browsing.groups[0].rootNodeIndices.map { browsing.nodes[$0] }
-    #expect(rootNodes.map(\.title) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
-    #expect(rootNodes.map(\.icon) == [.tray, .sun, .calendar, .logbook, .trash])
-    #expect(rootNodes.map(\.category) == [.blue, .amber, .pink, .green, nil])
-    #expect(rootNodes.map(\.level) == [0, 0, 0, 0, 0])
-    #expect(rootNodes.map(\.count) == ["1", "1", "1", nil, nil])
-    #expect(rootNodes.map(\.isSelected) == [true, false, false, false, false])
-    #expect(rootNodes.allSatisfy { $0.childIndices.isEmpty && $0.toggleAction == nil })
+    let lists = browsing.items.compactMap { item -> Browsing.ListItem? in
+        guard case .list(let list) = item.kind else { return nil }
+        return list
+    }
+    #expect(browsing.items.count == 5)
+    #expect(lists.map(\.title) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
+    #expect(lists.map(\.icon) == [.tray, .sun, .calendar, .logbook, .trash])
+    #expect(lists.map(\.category) == [.blue, .amber, .pink, .green, nil])
+    #expect(lists.map(\.level) == [0, 0, 0, 0, 0])
+    #expect(lists.map(\.count) == ["1", "1", "1", nil, nil])
+    #expect(lists.map(\.isSelected) == [true, false, false, false, false])
+    #expect(lists.allSatisfy { $0.toggleAction == nil })
 }
 
-@Test func browsingBuildsNamedAndUnnamedAreasAndNestedFolders() throws {
+@Test func browsingBuildsFlatVisibleItemsForNamedAndUnnamedAreasAndNestedFolders() throws {
     let store = try makeStore()
     let work = try store.createView(NewTaskView(title: "Work", kind: .area))
     let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
@@ -93,44 +132,35 @@ private func makeList(
     let list = try makeList(store)
     let browsing = list.model.browsing
 
-    #expect(browsing.groups.count == 3)
-    #expect(browsing.groups[0].header == nil)
-    #expect(browsing.groups[1].header?.id == work)
-    #expect(browsing.groups[1].header?.label == "WORK")
-    #expect(browsing.groups[2].header?.id == unnamed)
-    #expect(browsing.groups[2].header?.label == nil)
+    // 5 built-ins + Work + Projects + Design system + Tokens + unnamed + Home
+    #expect(browsing.items.map(\.id).suffix(6) == [work, projects, design, tokens, unnamed, home])
+    #expect(areaRule(work, in: browsing)?.label == "WORK")
+    #expect(areaRule(unnamed, in: browsing)?.label == nil)
 
-    let workRoots = browsing.groups[1].rootNodeIndices.map { browsing.nodes[$0] }
-    #expect(workRoots.map(\.id) == [projects])
-    let projectsNode = workRoots[0]
-    #expect(projectsNode.level == 0)
-    #expect(projectsNode.isExpanded == true)
-    #expect(projectsNode.toggleAction == .disclosureTapped(projects))
-    #expect(projectsNode.selectAction == .rowSelected(projects))
-    #expect(projectsNode.childIndices.count == 1)
+    let projectsItem = try #require(listItem(projects, in: browsing))
+    #expect(projectsItem.level == 0)
+    #expect(projectsItem.isExpanded == true)
+    #expect(projectsItem.toggleAction == .disclosureTapped(projects))
+    #expect(projectsItem.selectAction == .rowSelected(projects))
 
-    let designNode = browsing.nodes[projectsNode.childIndices[0]]
-    #expect(designNode.id == design)
-    #expect(designNode.level == 1)
-    #expect(designNode.category == .violet)
-    #expect(designNode.icon == .wrench)
-    #expect(designNode.toggleAction == .disclosureTapped(design))
-    #expect(designNode.childIndices.count == 1)
+    let designItem = try #require(listItem(design, in: browsing))
+    #expect(designItem.level == 1)
+    #expect(designItem.category == .violet)
+    #expect(designItem.icon == .wrench)
+    #expect(designItem.toggleAction == .disclosureTapped(design))
 
-    let tokensNode = browsing.nodes[designNode.childIndices[0]]
-    #expect(tokensNode.id == tokens)
-    #expect(tokensNode.level == 2)
-    #expect(tokensNode.childIndices.isEmpty)
-    #expect(tokensNode.toggleAction == nil)
+    let tokensItem = try #require(listItem(tokens, in: browsing))
+    #expect(tokensItem.level == 2)
+    #expect(tokensItem.toggleAction == nil)
 
-    let unnamedRoots = browsing.groups[2].rootNodeIndices.map { browsing.nodes[$0] }
-    #expect(unnamedRoots.map(\.id) == [home])
-    #expect(unnamedRoots[0].level == 0)
-    #expect(unnamedRoots[0].category == .orange)
-    #expect(unnamedRoots[0].icon == .house)
+    let homeItem = try #require(listItem(home, in: browsing))
+    #expect(homeItem.level == 0)
+    #expect(homeItem.category == .orange)
+    #expect(homeItem.icon == .house)
+    #expect(homeItem.toggleAction == nil)
 }
 
-@Test func browsingCollapsedFolderKeepsChildrenAndTransfersHighlightToOutermostCollapsedAncestor() throws {
+@Test func browsingCollapsedFolderOmitsDescendantsAndTransfersHighlightToOutermostCollapsedAncestor() throws {
     let store = try makeStore()
     let projects = try store.createView(NewTaskView(title: "Projects"))
     let design = try store.createView(NewTaskView(title: "Design system", parent: projects))
@@ -139,36 +169,40 @@ private func makeList(
 
     // Select deepest leaf while everything is expanded.
     #expect(list.send(.action(.rowSelected(tokens))) == nil)
-    func node(_ id: ViewID) -> Browsing.Node? {
-        list.model.browsing.nodes.first { $0.id == id }
-    }
-    #expect(node(projects)?.isSelected == false)
-    #expect(node(design)?.isSelected == false)
-    #expect(node(tokens)?.isSelected == true)
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(tokens, in: list.model.browsing)?.isSelected == true)
 
-    // Collapse Design system: highlight moves to Design system, and Tokens stays in `nodes` for DisclosureGroup.
+    // Collapse Design system: Tokens is omitted from visible items, Design system keeps its chevron and takes highlight.
     #expect(list.send(.action(.disclosureTapped(design))) == nil)
-    #expect(node(design)?.isExpanded == false)
-    #expect(node(design)?.childIndices.count == 1)
-    #expect(node(design)?.isSelected == true)
-    #expect(node(tokens)?.isSelected == false)
+    #expect(listItem(design, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(design, in: list.model.browsing)?.toggleAction == .disclosureTapped(design))
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
 
-    // Collapse Projects too: highlight moves to outermost collapsed ancestor (Projects).
+    // Collapse Projects too: Design system and Tokens are omitted, Projects takes highlight.
     #expect(list.send(.action(.disclosureTapped(projects))) == nil)
-    #expect(node(projects)?.isExpanded == false)
-    #expect(node(projects)?.isSelected == true)
-    #expect(node(design)?.isSelected == false)
-    #expect(node(tokens)?.isSelected == false)
+    #expect(listItem(projects, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(projects, in: list.model.browsing)?.toggleAction == .disclosureTapped(projects))
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(design, in: list.model.browsing) == nil)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
 
-    // Unfold Projects: Design system is still collapsed, so Design system carries the highlight.
+    // Unfold Projects: Design system reappears still collapsed and carries the highlight.
     #expect(list.send(.action(.disclosureTapped(projects))) == nil)
-    #expect(node(projects)?.isExpanded == true)
-    #expect(node(projects)?.isSelected == false)
-    #expect(node(design)?.isSelected == true)
+    #expect(listItem(projects, in: list.model.browsing)?.isExpanded == true)
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(design, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
 
     // Uncover (Back on phone): nothing stays selected.
     #expect(list.send(.uncovered) == nil)
-    #expect(list.model.browsing.nodes.allSatisfy { !$0.isSelected })
+    let anySelected = list.model.browsing.items.contains { item in
+        if case .list(let list) = item.kind { return list.isSelected }
+        return false
+    }
+    #expect(!anySelected)
 }
 
 // MARK: - Menus and bottom bar
@@ -179,11 +213,10 @@ private func makeList(
     let projects = try store.createView(NewTaskView(title: "Projects", parent: work))
 
     // iPhone: hasEditMode = true, opensWindowsBeside = false.
-    let phoneList = try makeList(store, capabilities: iPhone)
-    let phoneBrowsing = phoneList.model.browsing
+    let phoneBrowsing = try makeList(store, capabilities: iPhone).model.browsing
 
-    let projectsNode = try #require(phoneBrowsing.nodes.first { $0.id == projects })
-    #expect(projectsNode.menu == Browsing.ContextMenu(sections: [
+    let projectsItem = try #require(listItem(projects, in: phoneBrowsing))
+    #expect(projectsItem.menu == Browsing.ContextMenu(sections: [
         .init(items: [
             .init(title: "Rename", icon: .pen, isDestructive: false, action: .renameMenuItemChosen(projects)),
             .init(title: "New list", icon: .plus, isDestructive: false, action: .newListMenuItemChosen(in: projects)),
@@ -194,8 +227,8 @@ private func makeList(
         ]),
     ]))
 
-    let workHeader = try #require(phoneBrowsing.groups.compactMap(\.header).first { $0.id == work })
-    #expect(workHeader.menu == Browsing.ContextMenu(sections: [
+    let workRule = try #require(areaRule(work, in: phoneBrowsing))
+    #expect(workRule.menu == Browsing.ContextMenu(sections: [
         .init(items: [
             .init(title: "Rename", icon: .pen, isDestructive: false, action: .renameMenuItemChosen(work)),
             .init(title: "New list", icon: .plus, isDestructive: false, action: .newListMenuItemChosen(in: work)),
@@ -227,8 +260,8 @@ private func makeList(
     ))
 
     // iPad: opensWindowsBeside = true adds "Open in new window".
-    let padList = try makeList(store, capabilities: iPad)
-    let padProjects = try #require(padList.model.browsing.nodes.first { $0.id == projects })
+    let padBrowsing = try makeList(store, capabilities: iPad).model.browsing
+    let padProjects = try #require(listItem(projects, in: padBrowsing))
     #expect(padProjects.menu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window", "Move to…"])
     #expect(padProjects.menu.sections[0].items[2] == .init(
         title: "Open in new window", icon: .newWindow, isDestructive: false,
@@ -236,8 +269,8 @@ private func makeList(
     ))
 
     // Mac: hasEditMode = false omits More button.
-    let macList = try makeList(store, capabilities: mac)
-    #expect(macList.model.browsing.bar.more == nil)
+    let macBrowsing = try makeList(store, capabilities: mac).model.browsing
+    #expect(macBrowsing.bar.more == nil)
 }
 
 // MARK: - Deep chain without recursion (wasm32 64 KiB stack)
@@ -265,12 +298,18 @@ private func makeList(
     let second = list.model.browsing
     #expect(first == second, "flat Equatable comparison does not recurse over depth")
 
-    let deepNodes = first.nodes.filter { $0.id.rawValue.hasPrefix("deep-") }
-    #expect(deepNodes.map(\.id.rawValue) == ids)
-    #expect(deepNodes.map(\.level) == Array(0..<1_000))
-    for i in 0..<999 {
-        #expect(deepNodes[i].childIndices.count == 1)
-        #expect(first.nodes[deepNodes[i].childIndices[0]].id.rawValue == ids[i + 1])
+    let deepItems = first.items.filter { $0.id.rawValue.hasPrefix("deep-") }
+    #expect(deepItems.map(\.id.rawValue) == ids)
+    let levels = deepItems.compactMap { item -> Int? in
+        guard case .list(let list) = item.kind else { return nil }
+        return list.level
     }
-    #expect(deepNodes[999].childIndices.isEmpty)
+    #expect(levels == Array(0..<1_000))
+    for i in 0..<999 {
+        guard case .list(let list) = deepItems[i].kind else { Issue.record("expected list"); continue }
+        #expect(list.toggleAction == .disclosureTapped(deepItems[i].id))
+    }
+    if case .list(let leaf) = deepItems[999].kind {
+        #expect(leaf.toggleAction == nil)
+    }
 }

@@ -2,15 +2,21 @@
 import SwiftUI
 import TaskViewListFeature
 import WestronUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The Lists screen on a narrow window while browsing a non-empty tree (#258), built from `WestronUI` after the
-/// approved prototype (`iphone-browsing.html`): vertical scrolling tree of `ListRow`s, `IconTile`s, `DisclosureGroup`s
-/// with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and
-/// the floating bottom bar (`More` menu, inert `Search` field, `Add` menu) in `.safeAreaInset(edge: .bottom)`.
+/// approved prototype (`iphone-browsing.html`): flat `LazyVStack` of visible `ListRow`s, `IconTile`s,
+/// `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native
+/// `.contextMenu`s, and the floating bottom bar (`More` menu, inert `Search` field, `Add` menu) in
+/// `.safeAreaInset(edge: .bottom)`.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let problem: String?
     private let send: (TaskViewList.UserAction) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         browsing: TaskViewList.Model.Browsing,
@@ -33,13 +39,13 @@ struct ListsBrowsingView: View {
     }
 
     private var tree: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(browsing.groups) { group in
-                if let header = group.header {
-                    areaRule(header)
-                }
-                ForEach(group.rootNodeIndices.map { browsing.nodes[$0] }) { node in
-                    BrowsingBranch(nodes: browsing.nodes, node: node, send: send)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(browsing.items) { item in
+                switch item.kind {
+                case .area(let rule):
+                    areaRule(rule)
+                case .list(let list):
+                    listRow(list)
                 }
             }
         }
@@ -50,11 +56,14 @@ struct ListsBrowsingView: View {
         .disclosureAlignsLeaves()
         .disclosureGroupStyle(.chevron)
         #endif
+        #if os(iOS)
+        .background { BrowsingHorizontalSwipeGuard() }
+        #endif
     }
 
-    private func areaRule(_ header: TaskViewList.Model.Browsing.AreaHeader) -> some View {
+    private func areaRule(_ rule: TaskViewList.Model.Browsing.AreaRule) -> some View {
         Group {
-            if let label = header.label {
+            if let label = rule.label {
                 WestronUI.Rule(label)
             } else {
                 WestronUI.Rule()
@@ -66,9 +75,68 @@ struct ListsBrowsingView: View {
         .contentShape(Rectangle())
         #if !os(watchOS)
         .contextMenu {
-            BrowsingMenuItems(menu: header.menu, send: send)
+            BrowsingMenuItems(menu: rule.menu, send: send)
         }
         #endif
+    }
+
+    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        #if !os(watchOS)
+        if let toggleAction = list.toggleAction {
+            DisclosureGroup(
+                isExpanded: Binding(
+                    get: { list.isExpanded },
+                    set: { expanded in
+                        if expanded != list.isExpanded {
+                            send(toggleAction)
+                        }
+                    }
+                )
+            ) {
+                EmptyView()
+            } label: {
+                row(list)
+            }
+        } else {
+            row(list)
+        }
+        #else
+        row(list)
+        #endif
+    }
+
+    private func row(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        rowContent(list)
+            .selected(list.isSelected)
+            #if !os(watchOS)
+            .contextMenu {
+                BrowsingMenuItems(menu: list.menu, send: send)
+            }
+            #endif
+    }
+
+    @ViewBuilder private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        let title = Text(list.title)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        if let count = list.count {
+            WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
+                title
+            } leading: {
+                IconTile(list.icon)
+                    .category(list.category)
+            } trailing: {
+                Text(count)
+                    .textRole(.subheadline.regular)
+                    .foregroundStyle(.text.secondary)
+            }
+        } else {
+            WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
+                title
+            } leading: {
+                IconTile(list.icon)
+                    .category(list.category)
+            }
+        }
     }
 
     private var bottom: some View {
@@ -128,92 +196,92 @@ struct ListsBrowsingView: View {
         )
         .textFieldStyle(search.variant, size: search.size, leadingIcon: search.leadingIcon)
         .allowsHitTesting(false)
+        // Absorb taps on the opaque Search capsule so they neither open the keyboard nor pass through `.safeAreaInset`
+        // to a `ListRow` scrolled behind the bottom bar.
+        .contentShape(Capsule())
+        .onTapGesture {}
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(search.placeholder)
         .accessibilityAddTraits(.isSearchField)
     }
 }
 
-/// One node of the browsing tree: a `ListRow` for a leaf, or a `DisclosureGroup` wrapping the `ListRow` and its
-/// children for a folder.
-private struct BrowsingBranch: View {
-    let nodes: [TaskViewList.Model.Browsing.Node]
-    let node: TaskViewList.Model.Browsing.Node
-    let send: (TaskViewList.UserAction) -> Void
+#if os(iOS)
+/// Claims horizontal drags across the vertical-only browsing `ScrollView` so a horizontal swipe on the root Lists
+/// screen cancels touches on `ListRow` `Button`s instead of activating the row under the release point, while leaving
+/// vertical scrolling, taps, and long-press context menus untouched.
+private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.coordinator = context.coordinator
+        return view
+    }
 
-    var body: some View {
-        if node.childIndices.isEmpty {
-            row
-        } else {
-            #if !os(watchOS)
-            DisclosureGroup(
-                isExpanded: Binding(
-                    get: { node.isExpanded },
-                    set: { expanded in
-                        if expanded != node.isExpanded, let action = node.toggleAction {
-                            send(action)
-                        }
-                    }
-                )
-            ) {
-                children
-            } label: {
-                row
+    func updateUIView(_ uiView: AnchorView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class AnchorView: UIView {
+        weak var coordinator: Coordinator?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                coordinator?.attach(to: enclosingScrollView)
+            } else {
+                coordinator?.detach()
             }
-            #else
-            row
-            if node.isExpanded {
-                children
-            }
-            #endif
         }
     }
 
-    private var children: some View {
-        ForEach(node.childIndices.map { nodes[$0] }) { child in
-            BrowsingBranch(nodes: nodes, node: child, send: send)
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private weak var scrollView: UIScrollView?
+        private var recognizer: UIPanGestureRecognizer?
+
+        func attach(to scrollView: UIScrollView?) {
+            guard self.scrollView !== scrollView else { return }
+            detach()
+            guard let scrollView else { return }
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = self
+            scrollView.addGestureRecognizer(pan)
+            self.scrollView = scrollView
+            self.recognizer = pan
         }
-    }
 
-    private var rowTitle: some View {
-        Text(node.title)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-    }
+        func detach() {
+            if let recognizer, let scrollView {
+                scrollView.removeGestureRecognizer(recognizer)
+            }
+            recognizer = nil
+            scrollView = nil
+        }
 
-    @ViewBuilder private var row: some View {
-        rowContent
-            .selected(node.isSelected)
-            #if !os(watchOS)
-            .contextMenu {
-                BrowsingMenuItems(menu: node.menu, send: send)
-            }
-            #endif
-    }
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {}
 
-    @ViewBuilder private var rowContent: some View {
-        if let count = node.count {
-            WestronUI.ListRow(level: node.level, action: { send(node.selectAction) }) {
-                rowTitle
-            } leading: {
-                IconTile(node.icon)
-                    .category(node.category)
-            } trailing: {
-                Text(count)
-                    .textRole(.subheadline.regular)
-                    .foregroundStyle(.text.secondary)
-            }
-        } else {
-            WestronUI.ListRow(level: node.level, action: { send(node.selectAction) }) {
-                rowTitle
-            } leading: {
-                IconTile(node.icon)
-                    .category(node.category)
-            }
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
+            let velocity = pan.velocity(in: view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
         }
     }
 }
+#endif
 
 #if !os(watchOS)
 /// Native system menu items built from `Label(_:icon:)`, keeping every item reachable by assistive technology.

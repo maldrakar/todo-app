@@ -927,7 +927,7 @@ public final class TaskViewList: Routable {
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
             let browsing = TaskViewList.browsing(
-                rows, counts: counts, collapsedViews: collapsedViews, highlighted: shown.highlighted,
+                shown.rows, counts: counts, collapsedViews: collapsedViews, highlighted: shown.highlighted,
                 opensWindowsBeside: capabilities.opensWindowsBeside, hasEditMode: capabilities.hasEditMode
             )
             return Model(

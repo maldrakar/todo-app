@@ -233,7 +233,10 @@ final class BackWalks: Walk {
         app.buttons["Back"].firstMatch.tap()
         settle(1)
         XCTAssertTrue(isRoot, "the glass back went to the Lists screen")
-        XCTAssertEqual(app.textFields.count, 0, "the glass back closed the card")
+        let openEditorFields = app.textFields.matching(
+            NSPredicate(format: "NOT (label == %@ OR placeholderValue == %@)", "Search", "Search")
+        ).count
+        XCTAssertEqual(openEditorFields, 0, "the glass back closed the card")
         open("/view/" + Self.today)
         edgeSwipe()
         XCTAssertTrue(isRoot, "the swipe from the edge went back to the Lists screen")
