@@ -196,6 +196,7 @@ struct ListsBrowsingView: View {
             ToolbarItem(placement: .bottomBar) {
                 toolbarMenu(browsing.bar.add)
             }
+            .sharedBackgroundVisibility(browsing.bar.add.variant == .primary ? .hidden : .automatic)
         } else {
             ToolbarItemGroup(placement: .bottomBar) {
                 if let more = browsing.bar.more {
@@ -221,7 +222,10 @@ struct ListsBrowsingView: View {
         if menu.variant == .primary {
             if #available(iOS 26, *) {
                 control
-                    .buttonStyle(.borderedProminent)
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.circle)
+                    .menuStyle(.button)
+                    .buttonStyle(.glassProminent)
                     .tint(.background.accent)
             } else {
                 control
