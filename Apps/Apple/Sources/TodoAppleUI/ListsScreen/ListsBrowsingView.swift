@@ -18,8 +18,7 @@ struct ListsBrowsingView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewport = CGSize.zero
-    @State private var widestRow: CGFloat = 0
-    @State private var widthGeneration = 0
+    @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
 
     init(
         browsing: TaskViewList.Model.Browsing,
@@ -38,8 +37,8 @@ struct ListsBrowsingView: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         .onChange(of: browsing.items) {
-            widestRow = 0
-            widthGeneration &+= 1
+            let visibleIDs = Set(browsing.items.map(\.id))
+            naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
         }
         .background(.background.canvas)
         .foregroundStyle(.text.primary)
@@ -58,8 +57,8 @@ struct ListsBrowsingView: View {
 
     private var tree: some View {
         let widens = !dynamicTypeSize.isAccessibilitySize
+        let widestRow = naturalRowWidths.values.max() ?? 0
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
-        let generation = widthGeneration
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(browsing.items) { item in
                 switch item.kind {
@@ -68,14 +67,19 @@ struct ListsBrowsingView: View {
                 case .list(let list):
                     NaturalMinWidth(enabled: widens) {
                         listRow(list)
-                    }
-                    .onGeometryChange(for: RowWidthSample.self) { proxy in
-                        RowWidthSample(generation: generation, width: proxy.size.width)
-                    } action: { sample in
-                        let needed = sample.width + .space100 + .space100
-                        if needed > widestRow {
-                            widestRow = needed
-                        }
+                        Color.clear
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { naturalWidth in
+                                if naturalWidth > 0 {
+                                    let needed = naturalWidth + .space100 + .space100
+                                    if naturalRowWidths[item.id] != needed {
+                                        naturalRowWidths[item.id] = needed
+                                    }
+                                } else {
+                                    naturalRowWidths.removeValue(forKey: item.id)
+                                }
+                            }
                     }
                 }
             }
@@ -246,30 +250,36 @@ struct ListsBrowsingView: View {
     #endif
 }
 
-/// Pairs a row's measured width with a generation counter so `onGeometryChange` re-reports unchanged deep rows after
-/// `browsing.items` changes and `widestRow` resets.
-private struct RowWidthSample: Equatable {
-    let generation: Int
-    let width: CGFloat
-}
-
 /// Ensures a row in a `LazyVStack` never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
-/// while still expanding to fill any wider width the stack proposes. At accessibility text sizes (`enabled == false`),
-/// passes the stack's proposal through unchanged so titles wrap to the viewport width.
+/// while still expanding to fill any wider width the stack proposes. Places an optional zero-height second subview
+/// at the unexpanded ideal width so the caller can observe natural width changes without re-rendering the row.
+/// At accessibility text sizes (`enabled == false`), passes the stack's proposal through unchanged so titles wrap
+/// to the viewport width and sizes the probe to zero.
 private struct NaturalMinWidth: Layout {
     let enabled: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> CGFloat? { nil }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) -> CGSize {
         guard let child = subviews.first else { return .zero }
-        guard enabled else { return child.sizeThatFits(proposal) }
+        guard enabled else {
+            cache = 0
+            return child.sizeThatFits(proposal)
+        }
         let ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+        cache = ideal.width
         let width = max(proposal.width ?? 0, ideal.width)
         return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) {
         guard let child = subviews.first else { return }
         child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+        guard let probe = subviews.dropFirst().first else { return }
+        let probeWidth = enabled
+            ? (cache ?? child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height)).width)
+            : 0
+        probe.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: probeWidth, height: 0))
     }
 }
 

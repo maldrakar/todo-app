@@ -162,6 +162,162 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     #expect(abs(widthAfterCollapse - 392) <= 1, "collapsed tree stayed wide at \(widthAfterCollapse) pt")
 }
 
+/// Selecting a row or otherwise mutating `browsing.items` on a wide unfolded tree preserves the horizontal scroll
+/// offset rather than snapping back to `x = 0`.
+@MainActor
+@Test func listsBrowsingViewPreservesHorizontalScrollOffsetAcrossBrowsingItemsMutation() throws {
+    let store = try makeBrowsingStore()
+    var parent: ViewID?
+    for depth in 0..<12 {
+        let title = depth == 11 ? "Deeply nested project list with a very long title" : "Branch \(depth)"
+        parent = try store.createView(NewTaskView(title: title, parent: parent))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 844)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.width > 392 + 100, "deep unfolded chain widened scroll document: \(document.frame.width)")
+
+    scrollView.contentView.scroll(to: NSPoint(x: 120, y: scrollView.documentVisibleRect.minY))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    #expect(
+        abs(scrollView.documentVisibleRect.minX - 120) <= 1,
+        "scroll view did not hold initial horizontal offset: \(scrollView.documentVisibleRect.minX)"
+    )
+
+    let itemsBefore = harness.model.browsing.items
+    harness.send(.rowSelected(BuiltInTaskViews.today))
+    #expect(harness.model.browsing.items != itemsBefore, "selection mutated browsing.items")
+
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    #expect(
+        abs(scrollView.documentVisibleRect.minX - 120) <= 1,
+        "horizontal scroll offset snapped to \(scrollView.documentVisibleRect.minX) pt after browsing.items mutated"
+    )
+}
+
+/// Narrowing the viewport from landscape (`730 pt`) to portrait (`392 pt`) on a shallow tree shrinks the horizontal
+/// scroll document back to `392 pt` instead of leaving blank overhang.
+@MainActor
+@Test func listsBrowsingViewShrinksShallowTreeWhenViewportNarrows() throws {
+    let store = try makeBrowsingStore()
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 730, height: 844)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(abs(document.frame.width - 730) <= 1, "shallow tree at 730 pt had document width \(document.frame.width)")
+
+    harness.resize(width: 392)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    #expect(
+        abs(document.frame.width - 392) <= 1,
+        "shallow tree stayed wide at \(document.frame.width) pt after viewport narrowed to 392 pt"
+    )
+}
+
+/// Shrinking a row's rendered natural width without changing `browsing.items` (on iOS, lowering Dynamic Type from
+/// `.xxxLarge` to `.large`; exercised on macOS via `.fontWidth(.expanded)` → `.standard`, since macOS does not scale
+/// fonts with `dynamicTypeSize`) shrinks a tree that fits at the smaller width back to the `392 pt` viewport width.
+@MainActor
+@Test func listsBrowsingViewShrinksTreeWhenRowNaturalWidthDecreases() throws {
+    let store = try makeBrowsingStore()
+    var parent: ViewID?
+    for depth in 0..<5 {
+        let title = depth == 4 ? "Quarterly roadmap planning" : "Branch \(depth)"
+        parent = try store.createView(NewTaskView(title: title, parent: parent))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 844, fontWidth: .expanded)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(
+        document.frame.width > 392 + 10,
+        "medium tree did not exceed 392 pt at .expanded font width: \(document.frame.width)"
+    )
+
+    let itemsBefore = harness.model.browsing.items
+    harness.setFontWidth(.standard)
+    #expect(harness.model.browsing.items == itemsBefore)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    #expect(
+        abs(document.frame.width - 392) <= 1,
+        "tree stayed wide at \(document.frame.width) pt after row natural width shrank"
+    )
+}
+
+/// Switching Dynamic Type into an accessibility size disables horizontal widening so titles wrap to the viewport width,
+/// and returning to `.large` re-widens the deep chain cleanly.
+@MainActor
+@Test func listsBrowsingViewDisablesAndRestoresWideningAcrossAccessibilityDynamicType() throws {
+    let store = try makeBrowsingStore()
+    var parent: ViewID?
+    for depth in 0..<12 {
+        let title = depth == 11 ? "Deeply nested project list with a very long title" : "Branch \(depth)"
+        parent = try store.createView(NewTaskView(title: title, parent: parent))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 844, dynamicTypeSize: .large)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.width > 392 + 100, "deep chain widened at .large: \(document.frame.width)")
+
+    harness.setDynamicTypeSize(.accessibility1)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        abs(document.frame.width - 392) <= 1,
+        "accessibility size did not disable widening: \(document.frame.width)"
+    )
+
+    harness.setDynamicTypeSize(.large)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        document.frame.width > 392 + 100,
+        "deep chain did not re-widen after returning to .large: \(document.frame.width)"
+    )
+}
+
 /// Choosing `New list` while browsing a tree taller than the viewport mounts `ListsTree` and scrolls the newly opened
 /// `TitleField` into view rather than leaving the scroll view at `y = 0`.
 @MainActor
@@ -195,15 +351,27 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private let height: CGFloat
+    private(set) var width: CGFloat
+    private(set) var dynamicTypeSize: DynamicTypeSize
+    private(set) var fontWidth: Font.Width
     private(set) var model: TaskViewList.Model
     @ObservationIgnored private let window: NSWindow
 
-    init(module: TaskViewList, height: CGFloat = 400) {
+    init(
+        module: TaskViewList,
+        width: CGFloat = 392,
+        height: CGFloat = 400,
+        dynamicTypeSize: DynamicTypeSize = .large,
+        fontWidth: Font.Width = .standard
+    ) {
         self.module = module
+        self.width = width
         self.height = height
+        self.dynamicTypeSize = dynamicTypeSize
+        self.fontWidth = fontWidth
         self.model = module.model
         window = NSWindow(
-            contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: height),
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -217,6 +385,19 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     func send(_ action: TaskViewList.UserAction) {
         _ = module.send(.action(action))
         model = module.model
+    }
+
+    func resize(width: CGFloat) {
+        self.width = width
+        window.setContentSize(NSSize(width: width, height: height))
+    }
+
+    func setDynamicTypeSize(_ size: DynamicTypeSize) {
+        dynamicTypeSize = size
+    }
+
+    func setFontWidth(_ width: Font.Width) {
+        fontWidth = width
     }
 
     func pump() {
@@ -246,7 +427,9 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
 
         var body: some View {
             ListsScreen(model: harness.model, send: harness.send)
-                .frame(width: 392, height: harness.height)
+                .frame(width: harness.width, height: harness.height)
+                .environment(\.dynamicTypeSize, harness.dynamicTypeSize)
+                .fontWidth(harness.fontWidth)
         }
     }
 }
