@@ -141,24 +141,27 @@ struct WindowView: View {
     }
 
     var body: some View {
-        if let window {
-            takingLinks(RootView(host: window.host))
-                .onOpenURL(perform: window.open)
-                .onChange(of: window.host.route.path) { _, routeText in keep(routeText) }
-                // On the first frame as well, `initial`, for a class that moved after the window was made; a width the
-                // window has already moves nothing in the root.
-                .onChange(of: width, initial: true) { _, width in window.widthChanged(width) }
-                // Not on the first frame: the window was made with the day a moment ago.
-                .onChange(of: scenePhase) { window.dayChanged(day) }
-                .task { await reportTheDay(whenever: .NSCalendarDayChanged, to: window) }
-                .task { await reportTheDay(whenever: .NSSystemTimeZoneDidChange, to: window) }
-        } else {
-            // A view that fills the window, because a view with nothing in it never appears: on 2026-10-18 an
-            // `onAppear` on a `Group` holding nothing never ran in a window of the group, and the window stayed
-            // empty. Once the window is made this view goes, so it appears once.
-            Color.clear
-                .onAppear(perform: makeWindow)
+        Group {
+            if let window {
+                takingLinks(RootView(host: window.host))
+                    .onOpenURL(perform: window.open)
+                    .onChange(of: window.host.route.path) { _, routeText in keep(routeText) }
+                    // On the first frame as well, `initial`, for a class that moved after the window was made; a width the
+                    // window has already moves nothing in the root.
+                    .onChange(of: width, initial: true) { _, width in window.widthChanged(width) }
+                    // Not on the first frame: the window was made with the day a moment ago.
+                    .onChange(of: scenePhase) { window.dayChanged(day) }
+                    .task { await reportTheDay(whenever: .NSCalendarDayChanged, to: window) }
+                    .task { await reportTheDay(whenever: .NSSystemTimeZoneDidChange, to: window) }
+            } else {
+                // A view that fills the window, because a view with nothing in it never appears: on 2026-10-18 an
+                // `onAppear` on a `Group` holding nothing never ran in a window of the group, and the window stayed
+                // empty. Once the window is made this view goes, so it appears once.
+                Color.clear
+                    .onAppear(perform: makeWindow)
+            }
         }
+        .preferredColorScheme(app.colorScheme)
     }
 
     private func makeWindow() {

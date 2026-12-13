@@ -52,6 +52,7 @@ struct ListsBrowsingView: View {
         }
         #if os(iOS)
         .toolbar { bottomToolbar }
+        .modifier(HiddenBottomBarBackground())
         #endif
     }
 
@@ -202,9 +203,7 @@ struct ListsBrowsingView: View {
                 if let more = browsing.bar.more {
                     toolbarMenu(more)
                 }
-                Spacer()
                 searchItem
-                Spacer()
                 toolbarMenu(browsing.bar.add)
             }
         }
@@ -249,18 +248,43 @@ struct ListsBrowsingView: View {
         return HStack(spacing: .space100) {
             WestronUI.Icon(search.icon)
             Text(search.placeholder)
+                .lineLimit(1)
             Spacer(minLength: 0)
         }
         .textRole(.body.regular)
         .foregroundStyle(.text.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, .space150)
+        .frame(
+            minWidth: 0,
+            idealWidth: viewport.width > 0 ? viewport.width : nil,
+            maxWidth: .infinity,
+            alignment: .leading
+        )
+        .contentShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(search.placeholder)
         .accessibilityAddTraits(.isSearchField)
     }
     #endif
 }
+
+#if os(iOS)
+/// On iOS 26+, where floating Liquid Glass platters wrap each toolbar item, hides the system `.bottomBar` rectangular
+/// background, top hairline separator, and bottom scroll edge effect across all scroll states while keeping the
+/// floating controls intact. On iOS 17–18, leaves the system bar unchanged so its standard scroll-under blur separates
+/// bare toolbar items from scrolling rows.
+private struct HiddenBottomBarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .toolbarBackgroundVisibility(.hidden, for: .bottomBar)
+                .scrollEdgeEffectHidden(true, for: .bottom)
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Ensures a row in a `LazyVStack` never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
 /// while still expanding to fill any wider width the stack proposes. Places an optional zero-height second subview

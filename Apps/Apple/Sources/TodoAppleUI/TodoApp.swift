@@ -3,6 +3,7 @@ import AppFeature
 import DeviceFile
 import FeatureModule
 import Foundation
+import SwiftUI
 import TodoCore
 
 /// The composition root: one store per process, opened at launch under the device's identity, and a host per window,
@@ -54,9 +55,15 @@ final class TodoApp {
     /// (2026-10-20).
     let launchRoute: AppModule.Route?
 
-    private init(store: Store, launchRoute: AppModule.Route?) {
+    /// The color scheme `TODO_APPEARANCE` requested at launch (`"dark"` or `"light"`), and nil when unset or
+    /// unrecognized, so headless UI walks and local runs can launch in a fixed appearance without changing the system
+    /// setting.
+    let colorScheme: ColorScheme?
+
+    private init(store: Store, launchRoute: AppModule.Route?, colorScheme: ColorScheme?) {
         self.store = store
         self.launchRoute = launchRoute
+        self.colorScheme = colorScheme
     }
 
     /// The store at its path, the composition root around it, and the store's `onChange` wired to the fan-out.
@@ -80,7 +87,12 @@ final class TodoApp {
         // cannot keep it leaves that row behind and the next launch mints another.
         if held == nil { try DeviceFile.keep(device, beside: database) }
         let launchRoute = environment["TODO_ROUTE"].flatMap { try? AppModule.Route(path: $0) }
-        let app = TodoApp(store: store, launchRoute: launchRoute)
+        let colorScheme: ColorScheme? = switch environment["TODO_APPEARANCE"] {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+        let app = TodoApp(store: store, launchRoute: launchRoute, colorScheme: colorScheme)
         // Weakly, because the composition root holds the store: a strong one would close a cycle through the
         // store, and the database would stay open for the life of the process, beside whatever store is opened
         // over the same file next (`Store`, ADR-0005).
