@@ -221,7 +221,7 @@ struct ListsBrowsingView: View {
         if menu.variant == .primary {
             if #available(iOS 26, *) {
                 control
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .tint(.background.accent)
             } else {
                 control

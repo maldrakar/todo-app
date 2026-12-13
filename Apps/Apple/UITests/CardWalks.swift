@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 /// The card a tap opens in place: its title, its notes, its subtasks and the ways a new task is added.
@@ -169,6 +170,28 @@ final class CardWalks: Walk {
         XCTAssertEqual(app.buttons.matching(identifier: "Complete: q").count, 12, "subtasks in the store")
     }
 
+    /// On iOS 26+, the Lists screen's primary Add (`+`) toolbar button renders with a prominent accent fill while More
+    /// (`…`) stays neutral glass.
+    func testListsScreenAddButtonHasProminentAccentFill() throws {
+        guard #available(iOS 26, *) else {
+            throw XCTSkip("prominent Liquid Glass bar buttons start in iOS 26")
+        }
+        let add = app.buttons["Add"].firstMatch
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
+        let addRGB = try backgroundRGB(of: add, named: "Add")
+        let moreRGB = try backgroundRGB(of: more, named: "More")
+        XCTAssertGreaterThan(
+            Int(addRGB.b) - Int(addRGB.r), 40,
+            "Add button background is not blue-dominant, sampled rgb=\(addRGB)"
+        )
+        XCTAssertLessThan(
+            abs(Int(moreRGB.b) - Int(moreRGB.r)), 25,
+            "More button background is not neutral glass, sampled rgb=\(moreRGB)"
+        )
+    }
+
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
@@ -330,5 +353,32 @@ final class CardWalks: Walk {
         let predicate = NSPredicate(format: "label CONTAINS %@", part)
         return (app.buttons.matching(predicate).allElementsBoundByIndex
             + app.staticTexts.matching(predicate).allElementsBoundByIndex).map(\.label)
+    }
+
+    /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.
+    private func backgroundRGB(of element: XCUIElement, named label: String) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let cgImage = try XCTUnwrap(element.screenshot().image.cgImage, "\(label) screenshot has no CGImage")
+        let pixelRect = CGRect(x: cgImage.width / 4, y: cgImage.height / 2, width: 1, height: 1)
+        let pixel = try XCTUnwrap(cgImage.cropping(to: pixelRect), "could not crop pixel from \(label) screenshot")
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let baseAddress = buffer.baseAddress,
+                  let context = CGContext(
+                      data: baseAddress,
+                      width: 1,
+                      height: 1,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else {
+                return false
+            }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        XCTAssertTrue(drew, "could not sample pixel from \(label) screenshot")
+        return (rgba[0], rgba[1], rgba[2])
     }
 }
