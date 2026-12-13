@@ -1,0 +1,315 @@
+// Tests/TaskViewListFeatureTests/TaskViewListBrowsingTests.swift
+import FeatureModule
+import SQLiteKit
+@testable import TaskViewListFeature
+import Testing
+import TestSupport
+import TodoCore
+import WestronContract
+import WestronTokens
+
+private typealias Action = TaskViewList.UserAction
+private typealias Browsing = TaskViewList.Model.Browsing
+
+private let iPad = WindowCapabilities(opensWindowsBeside: true, hasEditMode: true)
+private let mac = WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+
+private func makeList(
+    _ store: Store, width: WindowWidth = .narrow, capabilities: WindowCapabilities = iPhone
+) throws -> TaskViewList {
+    try TaskViewList(store: store, route: .init(list: nil), width: width, day: testDay, capabilities: capabilities)
+}
+
+private func listItem(_ id: ViewID, in browsing: Browsing) -> Browsing.ListItem? {
+    for item in browsing.items where item.id == id {
+        if case .list(let list) = item.kind { return list }
+    }
+    return nil
+}
+
+private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule? {
+    for item in browsing.items where item.id == id {
+        if case .area(let rule) = item.kind { return rule }
+    }
+    return nil
+}
+
+// MARK: - Color and icon mapping (tested through TaskViewList.model.browsing)
+
+@Test func browsingMapsStoredColorsToWestronCategories() throws {
+    let store = try makeStore()
+    let expectedByColor: [(TaskViewColor, Westron.Category?)] = [
+        (.blue, .blue),
+        (.amber, .amber),
+        (.rose, .pink),     // Upcoming's seed color -> pink (owner decision, 2026-12-12)
+        (.green, .green),
+        (.stone, nil),      // Trash's seed color -> neutral tile (owner decision, 2026-12-12)
+        (.indigo, .indigo),
+        (.teal, .teal),
+        (.pink, .pink),
+        (.orange, .orange),
+        (.violet, .violet),
+        (.sky, .sky),
+    ]
+    var ids: [(ViewID, Westron.Category?)] = []
+    for (color, expected) in expectedByColor {
+        let id = try store.createView(NewTaskView(title: color.rawValue, color: color))
+        ids.append((id, expected))
+    }
+    let absent = try store.createView(NewTaskView(title: "No color", color: nil))
+    // Synced unknown color string from another device reads as neutral tile (nil).
+    let unknownID = ViewID()
+    let stamp = HLC(millis: 1, counter: 0)
+    try store.apply([
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "title", value: .text("Unknown"), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "color", value: .text("chartreuse"), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "rank", value: .text(Rank.initial), clock: stamp, device: store.deviceID),
+        JournalOperation(entity: .view, entityID: unknownID.rawValue, field: "deleted", value: Value(false), clock: stamp, device: store.deviceID),
+    ])
+
+    let browsing = try makeList(store).model.browsing
+    for (id, expected) in ids {
+        #expect(listItem(id, in: browsing)?.category == expected)
+    }
+    #expect(listItem(absent, in: browsing)?.category == nil)
+    #expect(listItem(unknownID, in: browsing)?.category == nil)
+}
+
+@Test func browsingMapsStoredIconsToWestronIconsWithFallback() throws {
+    let store = try makeStore()
+    var ids: [(ViewID, Westron.Icon)] = []
+    for icon in Westron.Icon.allCases {
+        let id = try store.createView(NewTaskView(title: icon.rawValue, icon: icon.rawValue))
+        ids.append((id, icon))
+    }
+    let absent = try store.createView(NewTaskView(title: "No icon", icon: nil))
+    let empty = try store.createView(NewTaskView(title: "Empty icon", icon: ""))
+    let unknown = try store.createView(NewTaskView(title: "Unknown icon", icon: "nonexistent-glyph"))
+
+    let browsing = try makeList(store).model.browsing
+    for (id, expected) in ids {
+        #expect(listItem(id, in: browsing)?.icon == expected)
+    }
+    #expect(listItem(absent, in: browsing)?.icon == .fallback)
+    #expect(listItem(empty, in: browsing)?.icon == .fallback)
+    #expect(listItem(unknown, in: browsing)?.icon == .fallback)
+    #expect(Westron.Icon.fallback == .bullets)
+}
+
+// MARK: - Built-ins, areas, nesting, counts, and folds
+
+@Test func browsingBuiltInsHavePrototypeIconsCategoriesAndCounts() throws {
+    let store = try makeStore()
+    try store.createTask(NewTask(title: "Inbox task"))
+    try store.createTask(NewTask(title: "Today task", when: testDay.day))
+    try store.createTask(NewTask(title: "Upcoming task", when: testDay.day.advanced(by: 1)))
+    let list = try makeList(store)
+    let browsing = list.model.browsing
+
+    let lists = browsing.items.compactMap { item -> Browsing.ListItem? in
+        guard case .list(let list) = item.kind else { return nil }
+        return list
+    }
+    #expect(browsing.items.count == 5)
+    #expect(lists.map(\.title) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
+    #expect(lists.map(\.icon) == [.tray, .sun, .calendar, .logbook, .trash])
+    #expect(lists.map(\.category) == [.blue, .amber, .pink, .green, nil])
+    #expect(lists.map(\.level) == [0, 0, 0, 0, 0])
+    #expect(lists.map(\.count) == ["1", "1", "1", nil, nil])
+    #expect(lists.map(\.isSelected) == [true, false, false, false, false])
+    #expect(lists.allSatisfy { $0.toggleAction == nil })
+}
+
+@Test func browsingBuildsFlatVisibleItemsForNamedAndUnnamedAreasAndNestedFolders() throws {
+    let store = try makeStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let design = try store.createView(NewTaskView(title: "Design system", parent: projects, color: .violet, icon: "wrench"))
+    let tokens = try store.createView(NewTaskView(title: "Tokens", parent: design, color: .violet, icon: "bullets"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let home = try store.createView(NewTaskView(title: "Home", parent: unnamed, color: .orange, icon: "house"))
+
+    let list = try makeList(store)
+    let browsing = list.model.browsing
+
+    // 5 built-ins + Work + Projects + Design system + Tokens + unnamed + Home
+    #expect(browsing.items.map(\.id).suffix(6) == [work, projects, design, tokens, unnamed, home])
+    #expect(areaRule(work, in: browsing)?.label == "WORK")
+    #expect(areaRule(unnamed, in: browsing)?.label == nil)
+
+    let projectsItem = try #require(listItem(projects, in: browsing))
+    #expect(projectsItem.level == 0)
+    #expect(projectsItem.isExpanded == true)
+    #expect(projectsItem.toggleAction == .disclosureTapped(projects))
+    #expect(projectsItem.selectAction == .rowSelected(projects))
+
+    let designItem = try #require(listItem(design, in: browsing))
+    #expect(designItem.level == 1)
+    #expect(designItem.category == .violet)
+    #expect(designItem.icon == .wrench)
+    #expect(designItem.toggleAction == .disclosureTapped(design))
+
+    let tokensItem = try #require(listItem(tokens, in: browsing))
+    #expect(tokensItem.level == 2)
+    #expect(tokensItem.toggleAction == nil)
+
+    let homeItem = try #require(listItem(home, in: browsing))
+    #expect(homeItem.level == 0)
+    #expect(homeItem.category == .orange)
+    #expect(homeItem.icon == .house)
+    #expect(homeItem.toggleAction == nil)
+}
+
+@Test func browsingCollapsedFolderOmitsDescendantsAndTransfersHighlightToOutermostCollapsedAncestor() throws {
+    let store = try makeStore()
+    let projects = try store.createView(NewTaskView(title: "Projects"))
+    let design = try store.createView(NewTaskView(title: "Design system", parent: projects))
+    let tokens = try store.createView(NewTaskView(title: "Tokens", parent: design))
+    let list = try makeList(store)
+
+    // Select deepest leaf while everything is expanded.
+    #expect(list.send(.action(.rowSelected(tokens))) == nil)
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(tokens, in: list.model.browsing)?.isSelected == true)
+
+    // Collapse Design system: Tokens is omitted from visible items, Design system keeps its chevron and takes highlight.
+    #expect(list.send(.action(.disclosureTapped(design))) == nil)
+    #expect(listItem(design, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(design, in: list.model.browsing)?.toggleAction == .disclosureTapped(design))
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
+
+    // Collapse Projects too: Design system and Tokens are omitted, Projects takes highlight.
+    #expect(list.send(.action(.disclosureTapped(projects))) == nil)
+    #expect(listItem(projects, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(projects, in: list.model.browsing)?.toggleAction == .disclosureTapped(projects))
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(design, in: list.model.browsing) == nil)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
+
+    // Unfold Projects: Design system reappears still collapsed and carries the highlight.
+    #expect(list.send(.action(.disclosureTapped(projects))) == nil)
+    #expect(listItem(projects, in: list.model.browsing)?.isExpanded == true)
+    #expect(listItem(projects, in: list.model.browsing)?.isSelected == false)
+    #expect(listItem(design, in: list.model.browsing)?.isExpanded == false)
+    #expect(listItem(design, in: list.model.browsing)?.isSelected == true)
+    #expect(listItem(tokens, in: list.model.browsing) == nil)
+
+    // Uncover (Back on phone): nothing stays selected.
+    #expect(list.send(.uncovered) == nil)
+    let anySelected = list.model.browsing.items.contains { item in
+        if case .list(let list) = item.kind { return list.isSelected }
+        return false
+    }
+    #expect(!anySelected)
+}
+
+// MARK: - Menus and bottom bar
+
+@Test func browsingMenusMatchPrototypeItemsAndCapabilities() throws {
+    let store = try makeStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work))
+
+    // iPhone: hasEditMode = true, opensWindowsBeside = false.
+    let phoneBrowsing = try makeList(store, capabilities: iPhone).model.browsing
+
+    let projectsItem = try #require(listItem(projects, in: phoneBrowsing))
+    #expect(projectsItem.menu == Browsing.ContextMenu(sections: [
+        .init(items: [
+            .init(title: "Rename", icon: .pen, isDestructive: false, action: .renameMenuItemChosen(projects)),
+            .init(title: "New list", icon: .plus, isDestructive: false, action: .newListMenuItemChosen(in: projects)),
+            .init(title: "Move to…", icon: .folder, isDestructive: false, action: .moveToMenuItemChosen(projects)),
+        ]),
+        .init(items: [
+            .init(title: "Delete", icon: .trash, isDestructive: true, action: .deleteMenuItemChosen(projects)),
+        ]),
+    ]))
+
+    let workRule = try #require(areaRule(work, in: phoneBrowsing))
+    #expect(workRule.menu == Browsing.ContextMenu(sections: [
+        .init(items: [
+            .init(title: "Rename", icon: .pen, isDestructive: false, action: .renameMenuItemChosen(work)),
+            .init(title: "New list", icon: .plus, isDestructive: false, action: .newListMenuItemChosen(in: work)),
+        ]),
+        .init(items: [
+            .init(title: "Delete area", icon: .trash, isDestructive: true, action: .deleteMenuItemChosen(work)),
+        ]),
+    ]))
+
+    // Bottom toolbar on iPhone: More (secondary/ellipsis), Search (magnifier), Add (primary/plus).
+    #expect(phoneBrowsing.bar.more == Browsing.ToolbarMenu(
+        label: "More", icon: .ellipsis, variant: .secondary,
+        menu: .init(sections: [
+            .init(items: [.init(title: "Edit", icon: .grip, isDestructive: false, action: .editMenuItemChosen)]),
+        ])
+    ))
+    #expect(phoneBrowsing.bar.search == Browsing.SearchItem(
+        placeholder: "Search", icon: .magnifier
+    ))
+    #expect(phoneBrowsing.bar.add == Browsing.ToolbarMenu(
+        label: "Add", icon: .plus, variant: .primary,
+        menu: .init(sections: [
+            .init(items: [
+                .init(title: "New task", icon: .checkCircle, isDestructive: false, action: .newTaskMenuItemChosen),
+                .init(title: "New list", icon: .list, isDestructive: false, action: .newListMenuItemChosen(in: nil)),
+                .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
+            ]),
+        ])
+    ))
+
+    // iPad: opensWindowsBeside = true adds "Open in new window".
+    let padBrowsing = try makeList(store, capabilities: iPad).model.browsing
+    let padProjects = try #require(listItem(projects, in: padBrowsing))
+    #expect(padProjects.menu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window", "Move to…"])
+    #expect(padProjects.menu.sections[0].items[2] == .init(
+        title: "Open in new window", icon: .newWindow, isDestructive: false,
+        action: .openInNewWindowMenuItemChosen(projects)
+    ))
+
+    // Mac: hasEditMode = false omits More button.
+    let macBrowsing = try makeList(store, capabilities: mac).model.browsing
+    #expect(macBrowsing.bar.more == nil)
+}
+
+// MARK: - Deep chain without recursion (wasm32 64 KiB stack)
+
+@Test func browsingReadsAThousandDeepChainIteratively() throws {
+    let store = try makeStore()
+    let stamp = HLC(millis: 1, counter: 0)
+    var ops: [JournalOperation] = []
+    var ids: [String] = []
+    for depth in 0..<1_000 {
+        let id = "deep-\(depth)"
+        let fields: [(String, Value)] = [
+            ("title", .text("d\(depth)")), ("parent", depth == 0 ? .null : .text(ids[depth - 1])),
+            ("rank", .text(Rank.initial)), ("deleted", Value(false)),
+        ]
+        ops += fields.map {
+            JournalOperation(entity: .view, entityID: id, field: $0.0, value: $0.1, clock: stamp, device: store.deviceID)
+        }
+        ids.append(id)
+    }
+    try store.apply(ops)
+
+    let list = try makeList(store)
+    let first = list.model.browsing
+    let second = list.model.browsing
+    #expect(first == second, "flat Equatable comparison does not recurse over depth")
+
+    let deepItems = first.items.filter { $0.id.rawValue.hasPrefix("deep-") }
+    #expect(deepItems.map(\.id.rawValue) == ids)
+    let levels = deepItems.compactMap { item -> Int? in
+        guard case .list(let list) = item.kind else { return nil }
+        return list.level
+    }
+    #expect(levels == Array(0..<1_000))
+    for i in 0..<999 {
+        guard case .list(let list) = deepItems[i].kind else { Issue.record("expected list"); continue }
+        #expect(list.toggleAction == .disclosureTapped(deepItems[i].id))
+    }
+    if case .list(let leaf) = deepItems[999].kind {
+        #expect(leaf.toggleAction == nil)
+    }
+}

@@ -6,7 +6,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# 7.3125 MiB. The probe measures 7,317,818 bytes with Swift 6.4.0 as this is written, so the budget is that with four
+# 7.6875 MiB. The probe measures 7,738,266 bytes with Swift 6.4.2 (239,123 over the 7,499,143-byte Swift 6.4.2 baseline
+# on `main`, 802f606) once `TaskViewList` builds `Model.browsing` with `WestronTokens` and `WestronContract` alongside
+# `DesignSystem` during the screen-by-screen migration (#258), so the budget is that with four percent to spare, rounded
+# up to a whole 64 KiB. Before #258 it was 7.3125 MiB: the probe measured 7,317,818 bytes with Swift 6.4.0, with four
 # percent to spare, rounded up to a whole 64 KiB. What has moved the reading since is the code: 7,146,702 bytes on the
 # `main` this was measured beside, 5f74248, and the other 171,116 once the task list made every write its screen has,
 # the check and the Done strip, the card, adding a task and a list, deleting, the reorder and the drop, its rule read as
@@ -44,7 +47,7 @@ cd "$(dirname "$0")/.."
 # plus half a megabyte of slack for the code the core would add. That code, with the JSON coding it pulls in, costs 2.8
 # MB instead. SQLite and FoundationEssentials sit inside the floor, on both sides of the comparison, so they are not
 # what the difference is made of. Moving this number is a decision, so it lives here in one place and nowhere else.
-BUDGET_BYTES=7667712
+BUDGET_BYTES=8060928
 SDK=swift-6.4.2-RELEASE_wasm
 PRODUCT=wasm-size-probe
 

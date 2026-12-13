@@ -41,6 +41,9 @@ let package = Package(
         // home of `xcprojformatter`, which keeps that file canonical when run from here through `swift run`
         // (ADR-0008, amended 2026-10-14). Exact, because the format and the library are weeks old.
         .package(url: "https://github.com/apple/xcode-project-format", exact: "0.1.0"),
+        // westron's SwiftUI components and the accessors of its tokens, which the redesigned screens are drawn with
+        // (#258), at the revision the root manifest pins for the models' vocabulary, which must be the same one.
+        .package(url: "https://github.com/maldrakar/westron", revision: "9fd6ebffb50d7a11cbb27c788b260b3cd906d529"),
     ],
     targets: [
         .target(name: "TodoAppleUI", dependencies: [
@@ -54,6 +57,7 @@ let package = Package(
             .product(name: "TaskScreenFeature", package: "todo-core"),
             .product(name: "TaskViewListFeature", package: "todo-core"),
             .product(name: "TodoCore", package: "todo-core"),
+            .product(name: "WestronUI", package: "westron"),
         ]),
         // The `@main`, and the activation an executable without a bundle needs: the app is `TodoAppleUI`, and the
         // iOS app target of `Todo.xcodeproj`, whose `@main` is `Sources/todo-ios`, outside every target here,

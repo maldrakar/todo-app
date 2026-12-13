@@ -166,13 +166,13 @@ final class BackWalks: Walk {
     /// A list opened from the Lists screen and left by the glass back, Project's and then Today's: the Lists screen
     /// comes back with no row and no button left selected.
     func testGlassBackLeavesNothingSelected() {
-        app.staticTexts["Project"].firstMatch.tap()
+        listRow(named: "Project").tap()
         settle(1.2)
         app.buttons["Back"].firstMatch.tap()
         settle(1.8)
         XCTAssertTrue(isRoot, "the glass back went to the Lists screen")
         XCTAssertEqual(selectedLabels, [], "nothing is left selected after Project")
-        topmost("Today").tap()
+        listRow(named: "Today").tap()
         settle(1.2)
         app.buttons["Back"].firstMatch.tap()
         settle(1.8)
@@ -184,7 +184,7 @@ final class BackWalks: Walk {
     /// nothing, and a row opens its list after it.
     func testGlassBackThenASwipeOnTheRoot() {
         for round in 1...3 {
-            topmost("Today").tap()
+            listRow(named: "Today").tap()
             XCTAssertTrue(isListOpen, "round \(round): Today opened")
             app.buttons["Back"].firstMatch.tap()
             settle(1)
@@ -192,7 +192,7 @@ final class BackWalks: Walk {
             edgeSwipe()
             XCTAssertTrue(isRoot, "round \(round): the swipe on the Lists screen left it there")
         }
-        topmost("Today").tap()
+        listRow(named: "Today").tap()
         XCTAssertTrue(isListOpen, "Today opened after the last swipe")
     }
 
@@ -233,7 +233,10 @@ final class BackWalks: Walk {
         app.buttons["Back"].firstMatch.tap()
         settle(1)
         XCTAssertTrue(isRoot, "the glass back went to the Lists screen")
-        XCTAssertEqual(app.textFields.count, 0, "the glass back closed the card")
+        let openEditorFields = app.textFields.matching(
+            NSPredicate(format: "NOT (label == %@ OR placeholderValue == %@)", "Search", "Search")
+        ).count
+        XCTAssertEqual(openEditorFields, 0, "the glass back closed the card")
         open("/view/" + Self.today)
         edgeSwipe()
         XCTAssertTrue(isRoot, "the swipe from the edge went back to the Lists screen")
@@ -265,12 +268,12 @@ final class BackWalks: Walk {
         XCTAssertTrue(isRoot, "the glass back went to the Lists screen")
         edgeSwipe()
         XCTAssertTrue(isRoot, "the swipe on the Lists screen left it there")
-        topmost("Today").tap()
+        listRow(named: "Today").tap()
         XCTAssertTrue(isListOpen, "a row of the Lists screen opens its list")
         app.buttons["Back"].firstMatch.tap()
         settle(1)
         edgeSwipe()
-        app.staticTexts["Upcoming"].firstMatch.tap()
+        listRow(named: "Upcoming").tap()
         XCTAssertTrue(app.staticTexts["Tomorrow"].waitForExistence(timeout: 2), "Upcoming opened, its first day shown")
         XCTAssertTrue(isListOpen, "Upcoming stands over the Lists screen")
     }
@@ -290,7 +293,7 @@ final class BackWalks: Walk {
         XCTAssertEqual(app.navigationBars.count, 1, "the task screen shows its bar")
         edgeSwipe()
         XCTAssertTrue(topmost("Today").exists, "the swipe went back to Today")
-        XCTAssertFalse(app.staticTexts["Inbox"].exists, "the swipe went back one screen")
+        XCTAssertFalse(listRow(named: "Inbox").exists, "the swipe went back one screen")
         topmost("Today").tap()
         settle(0.5)
         edgeSwipe()
@@ -312,13 +315,13 @@ final class BackWalks: Walk {
         XCTAssertFalse(app.staticTexts["Upcoming"].exists, "the group's screen stands over Upcoming")
         edgeSwipe()
         XCTAssertTrue(app.staticTexts["Tomorrow"].exists, "one back: Upcoming, its first day shown")
-        XCTAssertFalse(app.staticTexts["Inbox"].exists, "one back: not the Lists screen")
+        XCTAssertFalse(listRow(named: "Inbox").exists, "one back: not the Lists screen")
         edgeSwipe()
         XCTAssertTrue(isRoot, "two back: the Lists screen")
         XCTAssertFalse(app.staticTexts["Tomorrow"].exists, "two back: Upcoming is gone")
         edgeSwipe()
         XCTAssertTrue(isRoot, "the swipe on the Lists screen left it there")
-        topmost("Today").tap()
+        listRow(named: "Today").tap()
         XCTAssertTrue(isListOpen, "a row of the Lists screen opens its list")
         app.buttons["Back"].firstMatch.tap()
         settle(1)

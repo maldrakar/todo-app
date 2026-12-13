@@ -1,6 +1,14 @@
 {
-  "originHash" : "11890f7836baab4a3dac2d1f5c5e96cf421e0ed3575838152d093cb1ce4edff9",
+  "originHash" : "affff6e793523ace17411275b3163d984d606c599cd4e53a57fa34e72a7cc37f",
   "pins" : [
+    {
+      "identity" : "westron",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/maldrakar/westron",
+      "state" : {
+        "revision" : "9fd6ebffb50d7a11cbb27c788b260b3cd906d529"
+      }
+    },
     {
       "identity" : "xcode-project-format",
       "kind" : "remoteSourceControl",

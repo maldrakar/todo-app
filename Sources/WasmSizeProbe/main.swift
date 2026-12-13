@@ -367,6 +367,7 @@ private enum WasmSizeProbe {
         print("snapshot \(snapshot.count) bytes, schema \(try restored.schemaVersion()), device \(restored.deviceID.count) characters, clock \(stamp > (exported.last?.clock ?? stamp)), rank \(Rank.between(nil, Rank.initial)) valid \(Rank.isValid(Rank.initial))")
         print("root \(root.taskViewList.rows.count) rows, renamed \(renamed), new list \(newListDraft), quick entry from the sidebar \(askedForQuickEntry), problem \(root.taskViewList.problem != nil)")
         print("sidebar wide \(wideSidebar); narrow \(narrowSidebar)")
+        print("browsing \(browsingLine(of: root)); without edit mode \(browsingLine(of: withoutEditMode.model))")
         print("picker \(picker), then dropped \(dropped)")
         print("bar \(bar); in edit mode \(editBar); without edit mode \(barLine(of: withoutEditMode.model))")
         print("asked \(asked ?? "nothing"); drag \(drag), narrow \(narrowDrag)")
@@ -483,6 +484,44 @@ private enum WasmSizeProbe {
             }
         }
         return "\(lists) lists, \(folded) folded, areas \(areas.joined(separator: " and ")), first \(first)"
+    }
+
+    /// The westron browsing model as a line: visible items (areas and lists with icon, category, count, level, fold,
+    /// selection, actions, and context menus) and the bottom toolbar (More, Search, Add), so nothing in
+    /// `TaskViewList+Browsing`, `WestronTokens`, or `WestronContract` is dead-stripped behind the probe's back (#258).
+    private static func browsingLine(of model: AppModule.Model) -> String {
+        let browsing = model.taskViewList.browsing
+        var areas: [String] = []
+        var lists = 0
+        var folded = 0
+        var selected = 0
+        var first = "no list"
+        for item in browsing.items {
+            switch item.kind {
+            case .area(let rule):
+                let menuCount = rule.menu.sections.flatMap(\.items).count
+                areas.append("\(rule.label ?? "unnamed")(\(menuCount))")
+            case .list(let list):
+                if !list.isExpanded { folded += 1 }
+                if list.isSelected { selected += 1 }
+                if lists == 0 {
+                    let menu = list.menu.sections.flatMap(\.items).map {
+                        "\($0.title):\($0.icon.rawValue)\($0.isDestructive ? "!" : "")"
+                    }.joined(separator: "/")
+                    first = "\(list.title) [\(list.icon.rawValue)/\(list.category?.rawValue ?? "neutral")]"
+                        + " lvl \(list.level) count \(list.count ?? "none")"
+                        + " toggle \(list.toggleAction != nil) select \(list.selectAction) menu \(menu)"
+                }
+                lists += 1
+            }
+        }
+        let bar = browsing.bar
+        let more = bar.more.map {
+            "\($0.label)(\($0.variant.rawValue)/\($0.icon.rawValue)/\($0.menu.sections.flatMap(\.items).count))"
+        } ?? "no more"
+        let search = "\(bar.search.placeholder)(\(bar.search.icon.rawValue))"
+        let add = "\(bar.add.label)(\(bar.add.variant.rawValue)/\(bar.add.icon.rawValue)/\(bar.add.menu.sections.flatMap(\.items).count))"
+        return "\(lists) lists (\(folded) folded, \(selected) selected), areas \(areas.joined(separator: ", ")), first \(first), bar \(more) | \(search) | \(add)"
     }
 
     /// The move picker as a line: its title, how many rows it offers and how many of them are greyed out, the present

@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 /// The card a tap opens in place: its title, its notes, its subtasks and the ways a new task is added.
@@ -169,12 +170,42 @@ final class CardWalks: Walk {
         XCTAssertEqual(app.buttons.matching(identifier: "Complete: q").count, 12, "subtasks in the store")
     }
 
-    /// On the Lists screen, "+", New List and a name typed: the new list's row reads that name alone, which replaced
+    /// On iOS 26+, the Lists screen's primary Add (`+`) toolbar button renders as a circular full-size touch target
+    /// with a prominent accent fill while More (`…`) stays neutral glass.
+    func testListsScreenAddButtonHasProminentAccentFill() throws {
+        guard #available(iOS 26, *) else {
+            throw XCTSkip("prominent Liquid Glass bar buttons start in iOS 26")
+        }
+        let add = app.buttons["Add"].firstMatch
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
+        XCTAssertGreaterThanOrEqual(
+            add.frame.height, 44,
+            "Add button height \(add.frame.height) is below the 44pt minimum target (More height is \(more.frame.height))"
+        )
+        XCTAssertEqual(
+            add.frame.width, add.frame.height, accuracy: 3,
+            "Add button \(add.frame.size) is not circular"
+        )
+        let addRGB = try backgroundRGB(of: add, named: "Add")
+        let moreRGB = try backgroundRGB(of: more, named: "More")
+        XCTAssertGreaterThan(
+            Int(addRGB.b) - Int(addRGB.r), 40,
+            "Add button background is not blue-dominant, sampled rgb=\(addRGB)"
+        )
+        XCTAssertLessThan(
+            abs(Int(moreRGB.b) - Int(moreRGB.r)), 25,
+            "More button background is not neutral glass, sampled rgb=\(moreRGB)"
+        )
+    }
+
+    /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
         app.buttons["Add"].firstMatch.tap()
-        let newList = app.buttons["New List"].firstMatch
-        XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
+        let newList = app.buttons["New list"].firstMatch
+        XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New list")
         newList.tap()
         settle(1)
         app.typeText("Groceries\n")
@@ -213,15 +244,15 @@ final class CardWalks: Walk {
         )
     }
 
-    /// Ten lists named at test speed through the Lists screen's "+", New List: every letter of each name is kept, on
+    /// Ten lists named at test speed through the Lists screen's "+", New list: every letter of each name is kept, on
     /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {
         let names = (0..<10).map { "Quick \($0)x" }
         var lost: [String] = []
         for name in names {
             app.buttons["Add"].firstMatch.tap()
-            let newList = app.buttons["New List"].firstMatch
-            XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New List")
+            let newList = app.buttons["New list"].firstMatch
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "+ offers no New list")
             newList.tap()
             settle(0.8)
             app.typeText(name + "\n")
@@ -322,11 +353,40 @@ final class CardWalks: Walk {
 
     /// A list's line on the Lists screen, by its whole name.
     private func listNamed(_ name: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        listRow(named: name)
     }
 
-    /// The texts on the screen that hold `part`, for a failure to say what a row reads instead.
+    /// The texts and list row buttons on the screen that hold `part`, for a failure to say what a row reads instead.
     private func titles(containing part: String) -> [String] {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).allElementsBoundByIndex.map(\.label)
+        let predicate = NSPredicate(format: "label CONTAINS %@", part)
+        return (app.buttons.matching(predicate).allElementsBoundByIndex
+            + app.staticTexts.matching(predicate).allElementsBoundByIndex).map(\.label)
+    }
+
+    /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.
+    private func backgroundRGB(of element: XCUIElement, named label: String) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let cgImage = try XCTUnwrap(element.screenshot().image.cgImage, "\(label) screenshot has no CGImage")
+        let pixelRect = CGRect(x: cgImage.width / 4, y: cgImage.height / 2, width: 1, height: 1)
+        let pixel = try XCTUnwrap(cgImage.cropping(to: pixelRect), "could not crop pixel from \(label) screenshot")
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let baseAddress = buffer.baseAddress,
+                  let context = CGContext(
+                      data: baseAddress,
+                      width: 1,
+                      height: 1,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else {
+                return false
+            }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        XCTAssertTrue(drew, "could not sample pixel from \(label) screenshot")
+        return (rgba[0], rgba[1], rgba[2])
     }
 }

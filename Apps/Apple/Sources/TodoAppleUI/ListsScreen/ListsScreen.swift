@@ -20,16 +20,33 @@ struct ListsScreen: View {
     }
 
     var body: some View {
+        content
+            #if !os(macOS)
+            // The canvas and westron prototype have no title and no bar over the tree; the screens pushed over it keep
+            // theirs. The placement is unavailable on macOS.
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+            .modifier(ListsDialogs(model: model, send: send) { MovePickerSheet(model: $0, send: send) })
+    }
+
+    /// Uses the new `WestronUI` browsing view while browsing a non-empty tree (#258), falling back temporarily to the
+    /// legacy `ListsTree` + `Bar` layout for the empty state, edit mode, and inline rename until their own iterations.
+    @ViewBuilder private var content: some View {
+        if !model.rows.isEmpty && !model.isEditing && model.renaming == nil {
+            ListsBrowsingView(browsing: model.browsing, problem: model.problem, send: send)
+        } else {
+            legacyContent
+        }
+    }
+
+    private var legacyContent: some View {
         ListsTree(model: model, send: send)
             .background(Color(.paper))
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
-            #if !os(macOS)
-            // The canvas has no title and no bar over the tree; the screens pushed over it keep theirs. The placement
-            // is unavailable on macOS.
-            .toolbar(.hidden, for: .navigationBar)
+            #if os(iOS)
+            .toolbar(.hidden, for: .bottomBar)
             #endif
-            .modifier(ListsDialogs(model: model, send: send) { MovePickerSheet(model: $0, send: send) })
     }
 
     /// The bar, and the sentence under the rows above it, where it stays as the sidebar's does, with the root's strip

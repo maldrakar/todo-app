@@ -55,6 +55,9 @@ jobs:
       - name: Build
         run: swift build
 
+      - name: Raw-values lint
+        run: swift package westron-lint
+
       - name: Test on the host
         run: swift test
 

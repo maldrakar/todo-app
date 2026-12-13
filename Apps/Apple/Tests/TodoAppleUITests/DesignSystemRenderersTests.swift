@@ -55,7 +55,7 @@ import Testing
 /// animation compares equal to the same one built again and unequal to one of another delay, curve or duration, and
 /// one delayed by 0 is unequal to the same one undelayed (probed 2026-10-26), so every motion is compared delayed.
 @Test func aMotionRendersItsCurveDurationAndDelay() {
-    #expect(Animation(.check) == .spring(duration: 0.45).delay(0))
+    #expect(Animation(DesignSystem.Animation.check) == .spring(duration: 0.45).delay(0))
     #expect(Animation(.rowLeaves) == .easeIn(duration: 0.32).delay(0.7))
     #expect(Animation(.pushPop) == .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.32).delay(0))
     #expect(Animation(.popover) == .spring(duration: 0.2).delay(0))

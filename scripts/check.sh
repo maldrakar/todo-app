@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs the fast local checks of the whole repository, one step after another, and stops at the first that fails: the
-# root package's build and its suite on the host, and on macOS the suite of the package in Apps/Apple and the build of
-# its Mac app with the SDK's version stamped in it (scripts/mac-sdk-stamp.sh), all with the toolchain .swift-version
-# pins. It is the command the orchestrator's test gate runs in an implementer's worktree
+# root package's build, westron's raw-values lint and its suite on the host, and on macOS the suite of the package in
+# Apps/Apple and the build of its Mac app with the SDK's version stamped in it (scripts/mac-sdk-stamp.sh), all with the
+# toolchain .swift-version pins. It is the command the orchestrator's test gate runs in an implementer's worktree
 # (.agy/test-command) and the one to run before a pull request (#216). The wasm32 suite, the size budget and the
 # Xcode project's build stay in CI, and the list screen's walks in scripts/ui-walks.sh.
 set -eu
@@ -38,6 +38,7 @@ step() {
 }
 
 step . build
+step . package westron-lint
 step . test
 # Apps/Apple imports SwiftUI and AppKit, which only a Mac's SDK has.
 if [ "$(uname -s)" = Darwin ]; then

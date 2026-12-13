@@ -25,9 +25,10 @@ struct ListScreen: View {
     var body: some View {
         ListSurface(model: model, send: send) { _ in GlassRow(model: model, send: send) }
             #if !os(macOS)
-            // The canvas has no bar over the content; the screens pushed over it keep theirs. The placement is
-            // unavailable on macOS.
+            // The canvas has no bar over the content and no bottom bar; the screens pushed over it keep theirs. The
+            // placements are unavailable on macOS.
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .bottomBar)
             #endif
             #if os(iOS)
             // iOS alone: the Mac and the watch have no `interactivePopGestureRecognizer`.
