@@ -211,29 +211,36 @@ struct ListsBrowsingView: View {
     }
 
     @ViewBuilder private func toolbarMenu(_ menu: TaskViewList.Model.Browsing.ToolbarMenu) -> some View {
-        let control = Menu {
-            BrowsingMenuItems(menu: menu.menu, send: send)
-        } label: {
-            Label(menu.label, icon: menu.icon)
-        }
-        .menuOrder(.fixed)
-        .accessibilityLabel(menu.label)
+        if menu.variant == .primary, #available(iOS 26, *) {
+            Menu {
+                BrowsingMenuItems(menu: menu.menu, send: send)
+            } label: {
+                WestronUI.Icon(menu.icon)
+                    .textRole(.body.strong)
+                    .foregroundStyle(.text.onAccent)
+                    .frame(width: .size.target.minimum, height: .size.target.minimum)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.tint(Color(.background.accent)).interactive(), in: Circle())
+            }
+            .menuOrder(.fixed)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .accessibilityLabel(menu.label)
+        } else {
+            let control = Menu {
+                BrowsingMenuItems(menu: menu.menu, send: send)
+            } label: {
+                Label(menu.label, icon: menu.icon)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(menu.label)
 
-        if menu.variant == .primary {
-            if #available(iOS 26, *) {
+            if menu.variant == .primary {
                 control
-                    .labelStyle(.iconOnly)
-                    .controlSize(.large)
-                    .buttonBorderShape(.circle)
-                    .menuStyle(.button)
-                    .buttonStyle(.glassProminent)
                     .tint(.background.accent)
             } else {
                 control
-                    .tint(.background.accent)
             }
-        } else {
-            control
         }
     }
 
