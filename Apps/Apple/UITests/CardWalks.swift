@@ -200,6 +200,69 @@ final class CardWalks: Walk {
         )
     }
 
+    /// On the Lists browsing screen, More sits near the leading edge, Add sits near the trailing edge, the inert
+    /// Search pill stretches across the available horizontal width between them without opening a keyboard on tap,
+    /// scrolling to the bottom end keeps the bottom-most row above the floating controls, and no rectangular toolbar
+    /// backing or top hairline appears behind the bottom bar (#261).
+    func testListsScreenBottomBarLayout() throws {
+        let more = app.buttons["More"].firstMatch
+        let add = app.buttons["Add"].firstMatch
+        let search = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Search"))
+            .firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
+        XCTAssertTrue(search.waitForExistence(timeout: 2), "Lists screen shows no Search item")
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
+
+        let screenWidth = app.windows.firstMatch.frame.width
+        let frames = "screenWidth=\(screenWidth), More=\(more.frame), Search=\(search.frame), Add=\(add.frame)"
+        XCTContext.runActivity(named: "Bottom bar frames: \(frames)") { _ in }
+        XCTAssertLessThanOrEqual(more.frame.minX, 36, "More is not near the leading edge: \(frames)")
+        XCTAssertLessThanOrEqual(
+            screenWidth - add.frame.maxX, 36,
+            "Add is not near the trailing edge: \(frames)"
+        )
+        XCTAssertLessThanOrEqual(add.frame.maxX, screenWidth, "Add overflows the trailing edge: \(frames)")
+        XCTAssertGreaterThanOrEqual(search.frame.minX, more.frame.maxX, "Search overlaps More: \(frames)")
+        XCTAssertLessThanOrEqual(search.frame.maxX, add.frame.minX, "Search overlaps Add: \(frames)")
+        XCTAssertEqual(search.frame.midY, more.frame.midY, accuracy: 6, "Search is not aligned with More: \(frames)")
+        XCTAssertEqual(search.frame.midY, add.frame.midY, accuracy: 6, "Search is not aligned with Add: \(frames)")
+
+        let availableGap = add.frame.minX - more.frame.maxX
+        XCTAssertGreaterThanOrEqual(
+            search.frame.width, availableGap - 48,
+            "Search does not stretch across the space between More and Add (gap=\(availableGap)): \(frames)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            search.frame.width, screenWidth * 0.5,
+            "Search does not span the majority of the bar width: \(frames)"
+        )
+
+        search.tap()
+        settle(0.5)
+        XCTAssertEqual(app.keyboards.count, 0, "tapping inert Search opened a keyboard")
+        let openEditorFields = app.textFields.matching(
+            NSPredicate(format: "NOT (label == %@ OR placeholderValue == %@)", "Search", "Search")
+        ).count
+        XCTAssertEqual(openEditorFields, 0, "tapping inert Search opened a text field")
+
+        try assertNoBottomBarBacking(more: more, add: add, screenWidth: screenWidth, phase: "at rest")
+
+        scrollToTheEnd()
+        settle(0.6)
+
+        let bottomRow = app.buttons.allElementsBoundByIndex
+            .filter { $0.frame.width > 200 }
+            .max { $0.frame.maxY < $1.frame.maxY }
+        let lastRow = try XCTUnwrap(bottomRow, "Lists screen shows no list rows after scrolling to the end")
+        XCTAssertLessThanOrEqual(
+            lastRow.frame.maxY, add.frame.minY,
+            "bottom-most row \(lastRow.label) (\(lastRow.frame)) is obscured behind the bottom bar \(add.frame)"
+        )
+
+        try assertNoBottomBarBacking(more: more, add: add, screenWidth: screenWidth, phase: "scrolled to bottom end")
+    }
+
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
@@ -363,10 +426,82 @@ final class CardWalks: Walk {
             + app.staticTexts.matching(predicate).allElementsBoundByIndex).map(\.label)
     }
 
+    /// Verifies that the far-left and trailing margins across the bottom bar match the canvas color above it, with no
+    /// rectangular toolbar backing or 1px top hairline border.
+    private func assertNoBottomBarBacking(
+        more: XCUIElement,
+        add: XCUIElement,
+        screenWidth: CGFloat,
+        phase: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let screenshot = XCUIScreen.main.screenshot().image
+        let cgImage = try XCTUnwrap(screenshot.cgImage, "screen screenshot has no CGImage", file: file, line: line)
+        let scale = screenshot.scale
+
+        let canvasRGB = try pixelRGB(in: cgImage, at: CGPoint(x: 6, y: more.frame.minY - 60), scale: scale)
+        let topScanY = Int(more.frame.minY - 30)
+        let bottomScanY = Int(add.frame.maxY + 8)
+        for y in topScanY...bottomScanY {
+            let sample = try pixelRGB(in: cgImage, at: CGPoint(x: 6, y: CGFloat(y)), scale: scale)
+            let diff = max(
+                abs(Int(sample.r) - Int(canvasRGB.r)),
+                abs(Int(sample.g) - Int(canvasRGB.g)),
+                abs(Int(sample.b) - Int(canvasRGB.b))
+            )
+            XCTAssertLessThanOrEqual(
+                diff, 6,
+                "unexpected bottom bar backing/hairline (\(phase)) at (6, \(y)): rgb=\(sample) vs canvas=\(canvasRGB)",
+                file: file,
+                line: line
+            )
+        }
+
+        let trailingRGB = try pixelRGB(
+            in: cgImage, at: CGPoint(x: screenWidth - 6, y: add.frame.midY), scale: scale
+        )
+        let trailingDiff = max(
+            abs(Int(trailingRGB.r) - Int(canvasRGB.r)),
+            abs(Int(trailingRGB.g) - Int(canvasRGB.g)),
+            abs(Int(trailingRGB.b) - Int(canvasRGB.b))
+        )
+        XCTAssertLessThanOrEqual(
+            trailingDiff, 6,
+            "unexpected bottom bar backing (\(phase)) at trailing edge: rgb=\(trailingRGB) vs canvas=\(canvasRGB)",
+            file: file,
+            line: line
+        )
+    }
+
     /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.
     private func backgroundRGB(of element: XCUIElement, named label: String) throws -> (r: UInt8, g: UInt8, b: UInt8) {
-        let cgImage = try XCTUnwrap(element.screenshot().image.cgImage, "\(label) screenshot has no CGImage")
-        let pixelRect = CGRect(x: cgImage.width / 4, y: cgImage.height / 2, width: 1, height: 1)
+        let image = element.screenshot().image
+        let cgImage = try XCTUnwrap(image.cgImage, "\(label) screenshot has no CGImage")
+        return try pixelRGB(
+            in: cgImage,
+            atPixel: CGPoint(x: cgImage.width / 4, y: cgImage.height / 2),
+            named: label
+        )
+    }
+
+    /// Samples a single pixel at a point in UIKit points from a `CGImage` at `scale` as 8-bit RGB.
+    private func pixelRGB(
+        in cgImage: CGImage,
+        at point: CGPoint,
+        scale: CGFloat
+    ) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let px = max(0, min(cgImage.width - 1, Int((point.x * scale).rounded())))
+        let py = max(0, min(cgImage.height - 1, Int((point.y * scale).rounded())))
+        return try pixelRGB(in: cgImage, atPixel: CGPoint(x: px, y: py), named: "screen(\(Int(point.x)),\(Int(point.y)))")
+    }
+
+    private func pixelRGB(
+        in cgImage: CGImage,
+        atPixel pixelPoint: CGPoint,
+        named label: String
+    ) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let pixelRect = CGRect(x: Int(pixelPoint.x), y: Int(pixelPoint.y), width: 1, height: 1)
         let pixel = try XCTUnwrap(cgImage.cropping(to: pixelRect), "could not crop pixel from \(label) screenshot")
         var rgba = [UInt8](repeating: 0, count: 4)
         let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
