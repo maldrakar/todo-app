@@ -170,8 +170,8 @@ final class CardWalks: Walk {
         XCTAssertEqual(app.buttons.matching(identifier: "Complete: q").count, 12, "subtasks in the store")
     }
 
-    /// On iOS 26+, the Lists screen's primary Add (`+`) toolbar button renders with a prominent accent fill while More
-    /// (`…`) stays neutral glass.
+    /// On iOS 26+, the Lists screen's primary Add (`+`) toolbar button renders as a circular full-size touch target
+    /// with a prominent accent fill while More (`…`) stays neutral glass.
     func testListsScreenAddButtonHasProminentAccentFill() throws {
         guard #available(iOS 26, *) else {
             throw XCTSkip("prominent Liquid Glass bar buttons start in iOS 26")
@@ -180,6 +180,14 @@ final class CardWalks: Walk {
         let more = app.buttons["More"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
         XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
+        XCTAssertGreaterThanOrEqual(
+            add.frame.height, 44,
+            "Add button height \(add.frame.height) is below the 44pt minimum target (More height is \(more.frame.height))"
+        )
+        XCTAssertEqual(
+            add.frame.width, add.frame.height, accuracy: 3,
+            "Add button \(add.frame.size) is not circular"
+        )
         let addRGB = try backgroundRGB(of: add, named: "Add")
         let moreRGB = try backgroundRGB(of: more, named: "More")
         XCTAssertGreaterThan(

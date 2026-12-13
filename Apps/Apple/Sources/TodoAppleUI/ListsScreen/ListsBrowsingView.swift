@@ -223,6 +223,7 @@ struct ListsBrowsingView: View {
             if #available(iOS 26, *) {
                 control
                     .labelStyle(.iconOnly)
+                    .controlSize(.large)
                     .buttonBorderShape(.circle)
                     .menuStyle(.button)
                     .buttonStyle(.glassProminent)
