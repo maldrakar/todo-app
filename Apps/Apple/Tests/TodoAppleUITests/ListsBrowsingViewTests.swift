@@ -99,6 +99,69 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     #expect(hosting.bounds.width == 392 && hosting.bounds.height == 844)
 }
 
+/// Under `.listRowPinsTrailing()`, a shallow tree keeps the horizontal scroll document at the 392 pt viewport width,
+/// while a deep unfolded chain with a long title widens the horizontal scroll document beyond 392 pt.
+@MainActor
+@Test func listsBrowsingViewWidensHorizontalScrollDocumentOnlyForDeepChains() throws {
+    func documentWidth(for module: TaskViewList) throws -> CGFloat {
+        let harness = ListsScreenScrollHarness(module: module, height: 844)
+        defer { harness.close() }
+        for _ in 0..<10 {
+            harness.pump()
+        }
+        let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+        let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+        return document.frame.width
+    }
+
+    // Shallow tree (default built-ins): stays at viewport width (392 pt).
+    let shallowStore = try makeBrowsingStore()
+    let shallowModule = try TaskViewList(
+        store: shallowStore, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let shallowWidth = try documentWidth(for: shallowModule)
+    #expect(abs(shallowWidth - 392) <= 1, "shallow tree widened scroll document to \(shallowWidth) pt")
+
+    // Deep unfolded chain (depth 12 with a long title): widens scroll document well beyond 392 pt, stays wide when
+    // selection changes, and shrinks back to 392 pt when collapsed.
+    let deepStore = try makeBrowsingStore()
+    var rootBranch: ViewID?
+    var parent: ViewID?
+    for depth in 0..<12 {
+        let title = depth == 11 ? "Deeply nested project list with a very long title" : "Branch \(depth)"
+        let id = try deepStore.createView(NewTaskView(title: title, parent: parent))
+        if depth == 0 { rootBranch = id }
+        parent = id
+    }
+    let deepModule = try TaskViewList(
+        store: deepStore, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let deepHarness = ListsScreenScrollHarness(module: deepModule, height: 844)
+    defer { deepHarness.close() }
+    func currentDocumentWidth() throws -> CGFloat {
+        for _ in 0..<10 {
+            deepHarness.pump()
+        }
+        let scrollView = try #require(deepHarness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+        let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+        return document.frame.width
+    }
+
+    let deepWidth = try currentDocumentWidth()
+    #expect(deepWidth > 392 + 100, "deep unfolded chain did not widen scroll document beyond 392 pt: \(deepWidth)")
+
+    // Selecting another row keeps the wide chain widened.
+    deepHarness.send(.rowSelected(BuiltInTaskViews.today))
+    let widthAfterSelect = try currentDocumentWidth()
+    #expect(widthAfterSelect > 392 + 100, "deep chain lost horizontal width after selection: \(widthAfterSelect)")
+
+    // Collapsing the root branch shrinks the document width back to 392 pt.
+    let branchID = try #require(rootBranch)
+    deepHarness.send(.disclosureTapped(branchID))
+    let widthAfterCollapse = try currentDocumentWidth()
+    #expect(abs(widthAfterCollapse - 392) <= 1, "collapsed tree stayed wide at \(widthAfterCollapse) pt")
+}
+
 /// Choosing `New list` while browsing a tree taller than the viewport mounts `ListsTree` and scrolls the newly opened
 /// `TitleField` into view rather than leaving the scroll view at `y = 0`.
 @MainActor
@@ -131,14 +194,16 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
 
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
+    private let height: CGFloat
     private(set) var model: TaskViewList.Model
     @ObservationIgnored private let window: NSWindow
 
-    init(module: TaskViewList) {
+    init(module: TaskViewList, height: CGFloat = 400) {
         self.module = module
+        self.height = height
         self.model = module.model
         window = NSWindow(
-            contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 400),
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: height),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -181,7 +246,7 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
 
         var body: some View {
             ListsScreen(model: harness.model, send: harness.send)
-                .frame(width: 392, height: 400)
+                .frame(width: 392, height: harness.height)
         }
     }
 }

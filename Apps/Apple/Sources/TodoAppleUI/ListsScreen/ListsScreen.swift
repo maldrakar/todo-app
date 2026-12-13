@@ -44,6 +44,9 @@ struct ListsScreen: View {
             .background(Color(.paper))
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            #if os(iOS)
+            .toolbar(.hidden, for: .bottomBar)
+            #endif
     }
 
     /// The bar, and the sentence under the rows above it, where it stays as the sidebar's does, with the root's strip

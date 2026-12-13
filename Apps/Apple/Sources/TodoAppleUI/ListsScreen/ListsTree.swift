@@ -84,12 +84,14 @@ struct ListsTree: View {
                 }
                 guard viewport.width > 0, viewport.height > 0 else { return }
                 lastShownRenaming = id
-                showField(of: id, among: items, width: width, scroller: scroller)
+                showField(of: id, among: items, width: width, scroller: scroller, animated: true)
             }
             .onChange(of: viewport) { _, size in
                 guard size.width > 0, size.height > 0, let id = model.renaming, lastShownRenaming != id else { return }
                 lastShownRenaming = id
-                showField(of: id, among: items, width: width, scroller: scroller)
+                // On initial mount (e.g. transitioning from `ListsBrowsingView` to inline rename), jump straight to
+                // the opened field without animating from the top of the tree.
+                showField(of: id, among: items, width: width, scroller: scroller, animated: false)
             }
         }
         // A tree as narrow as the screen does not move sideways under a finger, as the canvas's does not.
@@ -285,9 +287,9 @@ struct ListsTree: View {
     /// row wider than the screen is never wholly in view (the iOS 26.3 simulator, 2026-10-29). The scroll is the
     /// platform's, and so is its motion, the popover's.
     private func showField(
-        of id: ViewID, among items: [ListsTreeItem], width: CGFloat, scroller: ScrollViewProxy
+        of id: ViewID, among items: [ListsTreeItem], width: CGFloat, scroller: ScrollViewProxy, animated: Bool
     ) {
-        let motion = reduceMotion ? nil : Animation(.popover)
+        let motion = animated && !reduceMotion ? Animation(.popover) : nil
         if let frame = itemFrames.byID[.row(id)], treePosition.shows(frame, in: viewport.height) {
             Task { @MainActor in
                 withAnimation(motion) { scroller.scrollTo(Self.fieldSpanID) }

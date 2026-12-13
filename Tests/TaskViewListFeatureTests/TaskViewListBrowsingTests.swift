@@ -238,18 +238,18 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
         ]),
     ]))
 
-    // Bottom bar on iPhone: More (secondary/m/ellipsis), Search (framed/m/magnifier), Add (primary/m/plus).
-    #expect(phoneBrowsing.bar.more == Browsing.FloatingMenuButton(
-        label: "More", icon: .ellipsis, variant: .secondary, size: .m,
+    // Bottom toolbar on iPhone: More (secondary/ellipsis), Search (magnifier), Add (primary/plus).
+    #expect(phoneBrowsing.bar.more == Browsing.ToolbarMenu(
+        label: "More", icon: .ellipsis, variant: .secondary,
         menu: .init(sections: [
             .init(items: [.init(title: "Edit", icon: .grip, isDestructive: false, action: .editMenuItemChosen)]),
         ])
     ))
-    #expect(phoneBrowsing.bar.search == Browsing.SearchField(
-        placeholder: "Search", variant: .framed, size: .m, leadingIcon: .magnifier
+    #expect(phoneBrowsing.bar.search == Browsing.SearchItem(
+        placeholder: "Search", icon: .magnifier
     ))
-    #expect(phoneBrowsing.bar.add == Browsing.FloatingMenuButton(
-        label: "Add", icon: .plus, variant: .primary, size: .m,
+    #expect(phoneBrowsing.bar.add == Browsing.ToolbarMenu(
+        label: "Add", icon: .plus, variant: .primary,
         menu: .init(sections: [
             .init(items: [
                 .init(title: "New task", icon: .checkCircle, isDestructive: false, action: .newTaskMenuItemChosen),

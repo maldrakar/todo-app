@@ -4,7 +4,7 @@ import WestronContract
 import WestronTokens
 
 extension TaskViewList.Model {
-    /// The Lists screen's browsing tree and floating bottom bar in westron's vocabulary (#258).
+    /// The Lists screen's browsing tree and bottom toolbar in westron's vocabulary (#258).
     ///
     /// Visible rows live in one flat array (`items`), built in a single pass over `shown.rows` with no recursion
     /// over tree depth (`docs/style.md`, "No recursion over data-shaped depth").
@@ -75,41 +75,38 @@ extension TaskViewList.Model {
             public let sections: [Section]
         }
 
-        /// A floating icon-only menu trigger on the bottom bar (`More` or `Add`).
-        public struct FloatingMenuButton: Equatable, Sendable {
+        /// A menu trigger on the bottom toolbar (`More` or `Add`).
+        public struct ToolbarMenu: Equatable, Sendable {
             public let label: String
             public let icon: Westron.Icon
             public let variant: ButtonVariant
-            public let size: ButtonSize
             public let menu: ContextMenu
         }
 
-        /// The inert search field on the bottom bar (until the Search epic).
-        public struct SearchField: Equatable, Sendable {
+        /// The inert search item on the bottom toolbar (until the Search epic).
+        public struct SearchItem: Equatable, Sendable {
             public let placeholder: String
-            public let variant: TextFieldVariant
-            public let size: TextFieldSize
-            public let leadingIcon: Westron.Icon
+            public let icon: Westron.Icon
         }
 
-        /// The floating bottom bar in browsing mode.
+        /// The bottom toolbar in browsing mode.
         public struct BottomBar: Equatable, Sendable {
             /// Present on platforms with edit mode; nil where edit mode is absent.
-            public let more: FloatingMenuButton?
-            public let search: SearchField
-            public let add: FloatingMenuButton
+            public let more: ToolbarMenu?
+            public let search: SearchItem
+            public let add: ToolbarMenu
         }
 
         /// Visible rows of the browsing tree in tree order, with descendants of collapsed folders omitted.
         public let items: [Item]
 
-        /// The floating bottom bar.
+        /// The bottom toolbar.
         public let bar: BottomBar
     }
 }
 
 extension TaskViewList {
-    /// Builds the visible browsing tree and floating bottom bar in one linear pass over `shown` rows (where collapsed
+    /// Builds the visible browsing tree and bottom toolbar in one linear pass over `shown` rows (where collapsed
     /// branches are already omitted and `highlighted` already points to any outermost collapsed ancestor).
     static func browsing(
         _ shown: [ReadRow], counts: [ViewID: Int], collapsedViews: Set<ViewID>, highlighted: ViewID?,
@@ -140,9 +137,9 @@ extension TaskViewList {
         }
 
         let bar = Model.Browsing.BottomBar(
-            more: hasEditMode ? browsingMoreButton : nil,
-            search: browsingSearchField,
-            add: browsingAddButton
+            more: hasEditMode ? browsingMoreMenu : nil,
+            search: browsingSearchItem,
+            add: browsingAddMenu
         )
 
         return Model.Browsing(items: items, bar: bar)
@@ -199,11 +196,10 @@ extension TaskViewList {
         ])
     }
 
-    private static let browsingMoreButton = Model.Browsing.FloatingMenuButton(
+    private static let browsingMoreMenu = Model.Browsing.ToolbarMenu(
         label: "More",
         icon: .ellipsis,
         variant: .secondary,
-        size: .m,
         menu: .init(sections: [
             .init(items: [
                 .init(title: "Edit", icon: .grip, isDestructive: false, action: .editMenuItemChosen),
@@ -211,18 +207,15 @@ extension TaskViewList {
         ])
     )
 
-    private static let browsingSearchField = Model.Browsing.SearchField(
+    private static let browsingSearchItem = Model.Browsing.SearchItem(
         placeholder: "Search",
-        variant: .framed,
-        size: .m,
-        leadingIcon: .magnifier
+        icon: .magnifier
     )
 
-    private static let browsingAddButton = Model.Browsing.FloatingMenuButton(
+    private static let browsingAddMenu = Model.Browsing.ToolbarMenu(
         label: "Add",
         icon: .plus,
         variant: .primary,
-        size: .m,
         menu: .init(sections: [
             .init(items: [
                 .init(title: "New task", icon: .checkCircle, isDestructive: false, action: .newTaskMenuItemChosen),

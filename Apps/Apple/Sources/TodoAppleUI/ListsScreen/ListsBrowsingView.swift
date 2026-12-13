@@ -7,16 +7,19 @@ import UIKit
 #endif
 
 /// The Lists screen on a narrow window while browsing a non-empty tree (#258), built from `WestronUI` after the
-/// approved prototype (`iphone-browsing.html`): flat `LazyVStack` of visible `ListRow`s, `IconTile`s,
-/// `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native
-/// `.contextMenu`s, and the floating bottom bar (`More` menu, inert `Search` field, `Add` menu) in
-/// `.safeAreaInset(edge: .bottom)`.
+/// approved prototype (`iphone-browsing.html`): flat `LazyVStack` of visible `ListRow`s inside a two-axis `ScrollView`
+/// with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and
+/// `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar
+/// (`More` menu, inert `Search` item, `Add` menu).
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let problem: String?
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var viewport = CGSize.zero
+    @State private var widestRow: CGFloat = 0
+    @State private var widthGeneration = 0
 
     init(
         browsing: TaskViewList.Model.Browsing,
@@ -29,29 +32,63 @@ struct ListsBrowsingView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView([.horizontal, .vertical]) {
             tree
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+        .onChange(of: browsing.items) {
+            widestRow = 0
+            widthGeneration &+= 1
         }
         .background(.background.canvas)
         .foregroundStyle(.text.primary)
         .textRole(.body.regular)
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let problem {
+                BrowsingStatusLine(sentence: problem)
+                    .padding(.horizontal, .space.page.narrow)
+                    .padding(.vertical, .space100)
+            }
+        }
+        #if os(iOS)
+        .toolbar { bottomToolbar }
+        #endif
     }
 
     private var tree: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        let widens = !dynamicTypeSize.isAccessibilitySize
+        let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
+        let generation = widthGeneration
+        return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(browsing.items) { item in
                 switch item.kind {
                 case .area(let rule):
                     areaRule(rule)
                 case .list(let list):
-                    listRow(list)
+                    NaturalMinWidth(enabled: widens) {
+                        listRow(list)
+                    }
+                    .onGeometryChange(for: RowWidthSample.self) { proxy in
+                        RowWidthSample(generation: generation, width: proxy.size.width)
+                    } action: { sample in
+                        let needed = sample.width + .space100 + .space100
+                        if needed > widestRow {
+                            widestRow = needed
+                        }
+                    }
                 }
             }
         }
         .padding(.top, .space300)
         .padding(.horizontal, .space100)
         .padding(.bottom, .space200)
+        .frame(
+            width: contentWidth > 0 ? contentWidth : nil,
+            alignment: .topLeading
+        )
+        .frame(minHeight: viewport.height, alignment: .topLeading)
+        .listRowPinsTrailing()
         #if !os(watchOS)
         .disclosureAlignsLeaves()
         .disclosureGroupStyle(.chevron)
@@ -139,77 +176,108 @@ struct ListsBrowsingView: View {
         }
     }
 
-    private var bottom: some View {
-        VStack(spacing: 0) {
-            if let problem {
-                BrowsingStatusLine(sentence: problem)
-                    .padding(.horizontal, .space.page.narrow)
-                    .padding(.top, .space100)
-            }
-            bottomBar
-        }
-    }
-
-    private var bottomBar: some View {
-        HStack(spacing: .space200) {
+    #if os(iOS)
+    @ToolbarContentBuilder private var bottomToolbar: some ToolbarContent {
+        if #available(iOS 26, *) {
             if let more = browsing.bar.more {
-                menuButton(more)
+                ToolbarItem(placement: .bottomBar) {
+                    toolbarMenu(more)
+                }
+                ToolbarSpacer(.fixed, placement: .bottomBar)
             }
-            searchField
-            menuButton(browsing.bar.add)
+            ToolbarItem(placement: .bottomBar) {
+                searchItem
+            }
+            ToolbarSpacer(.fixed, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                toolbarMenu(browsing.bar.add)
+            }
+        } else {
+            ToolbarItemGroup(placement: .bottomBar) {
+                if let more = browsing.bar.more {
+                    toolbarMenu(more)
+                }
+                Spacer()
+                searchItem
+                Spacer()
+                toolbarMenu(browsing.bar.add)
+            }
         }
-        .padding(.vertical, .space200)
-        .padding(.horizontal, .space.page.narrow)
     }
 
-    @ViewBuilder private func menuButton(_ button: TaskViewList.Model.Browsing.FloatingMenuButton) -> some View {
-        #if !os(watchOS)
-        Menu {
-            BrowsingMenuItems(menu: button.menu, send: send)
+    @ViewBuilder private func toolbarMenu(_ menu: TaskViewList.Model.Browsing.ToolbarMenu) -> some View {
+        let control = Menu {
+            BrowsingMenuItems(menu: menu.menu, send: send)
         } label: {
-            // SwiftUI's `Menu` on iOS does not apply a custom `PrimitiveButtonStyle` (`ButtonVariantStyle`), so the
-            // floating westron `Button` renders the trigger while the outer `Menu` owns the tap and menu presentation.
-            Button {} label: {
-                Label(button.label, icon: button.icon)
-            }
-            .buttonStyle(button.variant, size: button.size, iconOnly: true, floating: true)
-            .allowsHitTesting(false)
+            Label(menu.label, icon: menu.icon)
         }
-        #if os(macOS)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        #endif
         .menuOrder(.fixed)
-        .accessibilityLabel(button.label)
-        #else
-        EmptyView()
-        #endif
+        .accessibilityLabel(menu.label)
+
+        if menu.variant == .primary {
+            if #available(iOS 26, *) {
+                control
+                    .buttonStyle(.glassProminent)
+                    .tint(.background.accent)
+            } else {
+                control
+                    .tint(.background.accent)
+            }
+        } else {
+            control
+        }
     }
 
-    private var searchField: some View {
+    private var searchItem: some View {
         let search = browsing.bar.search
-        return TextField(
-            search.placeholder,
-            text: .constant(""),
-            prompt: Text(search.placeholder).foregroundStyle(.text.placeholder)
-        )
-        .textFieldStyle(search.variant, size: search.size, leadingIcon: search.leadingIcon)
-        .allowsHitTesting(false)
-        // Absorb taps on the opaque Search capsule so they neither open the keyboard nor pass through `.safeAreaInset`
-        // to a `ListRow` scrolled behind the bottom bar.
-        .contentShape(Capsule())
-        .onTapGesture {}
+        return HStack(spacing: .space100) {
+            WestronUI.Icon(search.icon)
+            Text(search.placeholder)
+            Spacer(minLength: 0)
+        }
+        .textRole(.body.regular)
+        .foregroundStyle(.text.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, .space150)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(search.placeholder)
         .accessibilityAddTraits(.isSearchField)
     }
+    #endif
+}
+
+/// Pairs a row's measured width with a generation counter so `onGeometryChange` re-reports unchanged deep rows after
+/// `browsing.items` changes and `widestRow` resets.
+private struct RowWidthSample: Equatable {
+    let generation: Int
+    let width: CGFloat
+}
+
+/// Ensures a row in a `LazyVStack` never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
+/// while still expanding to fill any wider width the stack proposes. At accessibility text sizes (`enabled == false`),
+/// passes the stack's proposal through unchanged so titles wrap to the viewport width.
+private struct NaturalMinWidth: Layout {
+    let enabled: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        guard enabled else { return child.sizeThatFits(proposal) }
+        let ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+        let width = max(proposal.width ?? 0, ideal.width)
+        return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
 }
 
 #if os(iOS)
-/// Claims horizontal drags across the vertical-only browsing `ScrollView` so a horizontal swipe on the root Lists
-/// screen cancels touches on `ListRow` `Button`s instead of activating the row under the release point, while leaving
-/// vertical scrolling, taps, and long-press context menus untouched.
+/// Claims horizontal drags across the browsing `ScrollView` only when the tree fits horizontally inside the viewport
+/// (`contentSize.width <= bounds.width + 1`), so a horizontal swipe on a shallow root Lists screen cancels touches on
+/// `ListRow` `Button`s instead of activating the row under the release point, while wide/deep trees keep smooth
+/// horizontal scrolling untouched.
 private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -268,8 +336,11 @@ private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
         @objc private func handlePan(_ pan: UIPanGestureRecognizer) {}
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
-            let velocity = pan.velocity(in: view)
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let scrollView,
+                  scrollView.contentSize.width <= scrollView.bounds.width + 1
+            else { return false }
+            let velocity = pan.velocity(in: scrollView)
             return abs(velocity.x) > abs(velocity.y)
         }
 
@@ -307,7 +378,7 @@ private struct BrowsingMenuItems: View {
 }
 #endif
 
-/// Westron status line for a failure sentence above the floating bottom bar (`patterns/errors.md`).
+/// Westron status line for a failure sentence above the bottom toolbar (`patterns/errors.md`).
 private struct BrowsingStatusLine: View {
     let sentence: String
 

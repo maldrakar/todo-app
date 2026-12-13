@@ -487,7 +487,7 @@ private enum WasmSizeProbe {
     }
 
     /// The westron browsing model as a line: visible items (areas and lists with icon, category, count, level, fold,
-    /// selection, actions, and context menus) and the floating bottom bar (More, Search, Add), so nothing in
+    /// selection, actions, and context menus) and the bottom toolbar (More, Search, Add), so nothing in
     /// `TaskViewList+Browsing`, `WestronTokens`, or `WestronContract` is dead-stripped behind the probe's back (#258).
     private static func browsingLine(of model: AppModule.Model) -> String {
         let browsing = model.taskViewList.browsing
@@ -517,10 +517,10 @@ private enum WasmSizeProbe {
         }
         let bar = browsing.bar
         let more = bar.more.map {
-            "\($0.label)(\($0.variant.rawValue)/\($0.size.rawValue)/\($0.icon.rawValue)/\($0.menu.sections.flatMap(\.items).count))"
+            "\($0.label)(\($0.variant.rawValue)/\($0.icon.rawValue)/\($0.menu.sections.flatMap(\.items).count))"
         } ?? "no more"
-        let search = "\(bar.search.placeholder)(\(bar.search.variant.rawValue)/\(bar.search.size.rawValue)/\(bar.search.leadingIcon.rawValue))"
-        let add = "\(bar.add.label)(\(bar.add.variant.rawValue)/\(bar.add.size.rawValue)/\(bar.add.icon.rawValue)/\(bar.add.menu.sections.flatMap(\.items).count))"
+        let search = "\(bar.search.placeholder)(\(bar.search.icon.rawValue))"
+        let add = "\(bar.add.label)(\(bar.add.variant.rawValue)/\(bar.add.icon.rawValue)/\(bar.add.menu.sections.flatMap(\.items).count))"
         return "\(lists) lists (\(folded) folded, \(selected) selected), areas \(areas.joined(separator: ", ")), first \(first), bar \(more) | \(search) | \(add)"
     }
 
