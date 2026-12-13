@@ -118,6 +118,26 @@ import TodoCore
     }
 }
 
+/// `TODO_APPEARANCE` selects `.dark` for `"dark"`, `.light` for `"light"`, and `nil` when unset, empty, or
+/// unrecognized.
+@Test @MainActor func appearanceIsReadFromTheEnvironment() throws {
+    try withFreshDatabase { database in
+        let cases: [(String?, ColorScheme?)] = [
+            ("dark", .dark),
+            ("light", .light),
+            (nil, nil),
+            ("", nil),
+            ("system", nil),
+            ("DARK", nil),
+        ]
+        for (value, expected) in cases {
+            let environment = ["TODO_DB": database, "TODO_APPEARANCE": value].compactMapValues { $0 }
+            let app = try TodoApp.launch(environment: environment)
+            #expect(app.colorScheme == expected, "\(String(describing: value))")
+        }
+    }
+}
+
 /// `TODO_ROUTE` goes to the first window made with no path of its own and is spent there: every later window made with
 /// none, New Window's, opens the default window (the owner, 2026-10-20).
 @Test @MainActor func theFirstWindowMadeWithNoPathOpensTheLaunchRoute() throws {

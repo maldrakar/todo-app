@@ -200,12 +200,37 @@ final class CardWalks: Walk {
         )
     }
 
-    /// On the Lists browsing screen, More sits near the leading edge, Add sits near the trailing edge, the inert
-    /// Search pill stretches across the available horizontal width between them without opening a keyboard on tap,
-    /// scrolling to the bottom end keeps the bottom-most row above the floating controls, and no rectangular toolbar
-    /// backing or top hairline appears behind the bottom bar (#261).
+    /// On the Lists browsing screen with an overflowing 23-row tree in dark mode, More sits near the leading edge, Add
+    /// sits near the trailing edge, the inert Search pill stretches across the available horizontal width between them
+    /// without opening a keyboard on tap, scrolling to the bottom end keeps the bottom-most row above the floating
+    /// controls, and on iOS 26+ no rectangular toolbar backing or top hairline appears behind the bottom bar either with
+    /// rows beneath it or scrolled to the bottom end (#261).
     func testListsScreenBottomBarLayout() throws {
         let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
+        more.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 2), "More menu offers no Edit item")
+        edit.tap()
+        settle(0.6)
+        let newList = app.buttons["New List"].firstMatch
+        XCTAssertTrue(newList.waitForExistence(timeout: 2), "Edit bar shows no New List button")
+        for index in 0..<10 {
+            newList.tap()
+            settle(0.5)
+            app.typeText("Extra \(index)\n")
+            settle(0.3)
+        }
+        app.buttons["Done"].firstMatch.tap()
+        settle(0.6)
+
+        app.launchEnvironment["TODO_APPEARANCE"] = "dark"
+        defer {
+            app.launchEnvironment.removeValue(forKey: "TODO_APPEARANCE")
+        }
+        relaunch()
+        settle(0.6)
+
         let add = app.buttons["Add"].firstMatch
         let search = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Search"))
@@ -214,7 +239,8 @@ final class CardWalks: Walk {
         XCTAssertTrue(search.waitForExistence(timeout: 2), "Lists screen shows no Search item")
         XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
 
-        let screenWidth = app.windows.firstMatch.frame.width
+        let windowFrame = app.windows.firstMatch.frame
+        let screenWidth = windowFrame.width
         let frames = "screenWidth=\(screenWidth), More=\(more.frame), Search=\(search.frame), Add=\(add.frame)"
         XCTContext.runActivity(named: "Bottom bar frames: \(frames)") { _ in }
         XCTAssertLessThanOrEqual(more.frame.minX, 36, "More is not near the leading edge: \(frames)")
@@ -246,21 +272,42 @@ final class CardWalks: Walk {
         ).count
         XCTAssertEqual(openEditorFields, 0, "tapping inert Search opened a text field")
 
-        try assertNoBottomBarBacking(more: more, add: add, screenWidth: screenWidth, phase: "at rest")
+        let inbox = listNamed("Inbox")
+        let lastExtra = listNamed("Extra 9")
+        XCTAssertTrue(inbox.exists, "Lists screen shows no Inbox row at top")
+        XCTAssertLessThan(
+            inbox.frame.maxY, windowFrame.height * 0.5,
+            "Inbox is not in the upper half of the screen at top: \(inbox.frame)"
+        )
+        XCTAssertTrue(
+            !lastExtra.exists || lastExtra.frame.maxY > add.frame.minY,
+            "23-row tree does not overflow past the bottom bar: Extra 9=\(lastExtra.frame), Add=\(add.frame)"
+        )
+
+        if #available(iOS 26, *) {
+            try assertNoBottomBarBacking(
+                more: more, add: add, screenWidth: screenWidth, phase: "at top with rows beneath bottomBar"
+            )
+        }
 
         scrollToTheEnd()
         settle(0.6)
 
-        let bottomRow = app.buttons.allElementsBoundByIndex
-            .filter { $0.frame.width > 200 }
-            .max { $0.frame.maxY < $1.frame.maxY }
-        let lastRow = try XCTUnwrap(bottomRow, "Lists screen shows no list rows after scrolling to the end")
+        XCTAssertTrue(
+            !inbox.exists || inbox.frame.maxY <= 0,
+            "scrolling to the end did not move Inbox off the top of the screen: \(inbox.frame)"
+        )
+        XCTAssertTrue(lastExtra.exists, "bottom-most row Extra 9 is not visible after scrolling to the end")
         XCTAssertLessThanOrEqual(
-            lastRow.frame.maxY, add.frame.minY,
-            "bottom-most row \(lastRow.label) (\(lastRow.frame)) is obscured behind the bottom bar \(add.frame)"
+            lastExtra.frame.maxY, add.frame.minY,
+            "bottom-most row Extra 9 (\(lastExtra.frame)) is obscured behind the bottom bar \(add.frame)"
         )
 
-        try assertNoBottomBarBacking(more: more, add: add, screenWidth: screenWidth, phase: "scrolled to bottom end")
+        if #available(iOS 26, *) {
+            try assertNoBottomBarBacking(
+                more: more, add: add, screenWidth: screenWidth, phase: "scrolled to bottom end"
+            )
+        }
     }
 
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
@@ -426,8 +473,9 @@ final class CardWalks: Walk {
             + app.staticTexts.matching(predicate).allElementsBoundByIndex).map(\.label)
     }
 
-    /// Verifies that the far-left and trailing margins across the bottom bar match the canvas color above it, with no
-    /// rectangular toolbar backing or 1px top hairline border.
+    /// Verifies that dark mode is active and that the far-left and trailing margins (strictly inside the 8pt outer
+    /// horizontal canvas margin) across the bottom bar match the canvas color above it, with no rectangular toolbar
+    /// backing or 1px top hairline border.
     private func assertNoBottomBarBacking(
         more: XCUIElement,
         add: XCUIElement,
@@ -440,11 +488,19 @@ final class CardWalks: Walk {
         let cgImage = try XCTUnwrap(screenshot.cgImage, "screen screenshot has no CGImage", file: file, line: line)
         let scale = screenshot.scale
 
-        let canvasRGB = try pixelRGB(in: cgImage, at: CGPoint(x: 6, y: more.frame.minY - 60), scale: scale)
+        let leadingX: CGFloat = 4
+        let trailingX: CGFloat = screenWidth - 4
+        let canvasRGB = try pixelRGB(in: cgImage, at: CGPoint(x: leadingX, y: more.frame.minY - 120), scale: scale)
+        XCTAssertLessThan(
+            max(canvasRGB.r, canvasRGB.g, canvasRGB.b), 80,
+            "dark mode is not active (\(phase)): canvas rgb=\(canvasRGB)",
+            file: file,
+            line: line
+        )
         let topScanY = Int(more.frame.minY - 30)
         let bottomScanY = Int(add.frame.maxY + 8)
         for y in topScanY...bottomScanY {
-            let sample = try pixelRGB(in: cgImage, at: CGPoint(x: 6, y: CGFloat(y)), scale: scale)
+            let sample = try pixelRGB(in: cgImage, at: CGPoint(x: leadingX, y: CGFloat(y)), scale: scale)
             let diff = max(
                 abs(Int(sample.r) - Int(canvasRGB.r)),
                 abs(Int(sample.g) - Int(canvasRGB.g)),
@@ -452,14 +508,14 @@ final class CardWalks: Walk {
             )
             XCTAssertLessThanOrEqual(
                 diff, 6,
-                "unexpected bottom bar backing/hairline (\(phase)) at (6, \(y)): rgb=\(sample) vs canvas=\(canvasRGB)",
+                "unexpected bottom bar backing/hairline (\(phase)) at (\(Int(leadingX)), \(y)): rgb=\(sample) vs canvas=\(canvasRGB)",
                 file: file,
                 line: line
             )
         }
 
         let trailingRGB = try pixelRGB(
-            in: cgImage, at: CGPoint(x: screenWidth - 6, y: add.frame.midY), scale: scale
+            in: cgImage, at: CGPoint(x: trailingX, y: add.frame.midY), scale: scale
         )
         let trailingDiff = max(
             abs(Int(trailingRGB.r) - Int(canvasRGB.r)),
@@ -468,7 +524,7 @@ final class CardWalks: Walk {
         )
         XCTAssertLessThanOrEqual(
             trailingDiff, 6,
-            "unexpected bottom bar backing (\(phase)) at trailing edge: rgb=\(trailingRGB) vs canvas=\(canvasRGB)",
+            "unexpected bottom bar backing (\(phase)) at trailing edge (\(Int(trailingX)), \(Int(add.frame.midY))): rgb=\(trailingRGB) vs canvas=\(canvasRGB)",
             file: file,
             line: line
         )

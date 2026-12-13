@@ -269,18 +269,18 @@ struct ListsBrowsingView: View {
 }
 
 #if os(iOS)
-/// Hides the system `.bottomBar` rectangular background, top hairline separator, and bottom scroll edge effect across
-/// all scroll states while keeping the floating Liquid Glass controls intact.
+/// On iOS 26+, where floating Liquid Glass platters wrap each toolbar item, hides the system `.bottomBar` rectangular
+/// background, top hairline separator, and bottom scroll edge effect across all scroll states while keeping the
+/// floating controls intact. On iOS 17–18, leaves the system bar unchanged so its standard scroll-under blur separates
+/// bare toolbar items from scrolling rows.
 private struct HiddenBottomBarBackground: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .bottomBar)
                 .scrollEdgeEffectHidden(true, for: .bottom)
-        } else if #available(iOS 18, *) {
-            content.toolbarBackgroundVisibility(.hidden, for: .bottomBar)
         } else {
-            content.toolbarBackground(.hidden, for: .bottomBar)
+            content
         }
     }
 }
