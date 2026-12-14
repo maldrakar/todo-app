@@ -403,7 +403,7 @@ struct ListsBrowsingView: View {
                 ToolbarSpacer(.fixed, placement: .bottomBar)
             }
             ToolbarItem(placement: .bottomBar) {
-                searchItem(bar.search)
+                searchItem(bar.search, hasMore: bar.more != nil)
             }
             ToolbarSpacer(.fixed, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
@@ -415,7 +415,7 @@ struct ListsBrowsingView: View {
                 if let more = bar.more {
                     toolbarMenu(more)
                 }
-                searchItem(bar.search)
+                searchItem(bar.search, hasMore: bar.more != nil)
                 toolbarMenu(bar.add)
             }
         }
@@ -491,8 +491,17 @@ struct ListsBrowsingView: View {
         }
     }
 
-    private func searchItem(_ search: TaskViewList.Model.Browsing.SearchItem) -> some View {
-        HStack(spacing: .space100) {
+    /// The inert search slot: the magnifier and the placeholder at the leading edge of a capsule that stretches across
+    /// the bar between More and "+". On iOS 26+, the slot sizes itself to the bar's available width after the other
+    /// buttons, spacers, and outer margins so `_UIButtonBar` places the capsule and its label flush without shifting or
+    /// clipping (#273).
+    private func searchItem(_ search: TaskViewList.Model.Browsing.SearchItem, hasMore: Bool) -> some View {
+        let baseChrome = CGFloat.size.target.minimum + .size.target.minimum + .size.target.minimum
+        let buttonChrome = hasMore
+            ? baseChrome + .size.target.minimum + .space200
+            : baseChrome
+        let slotWidth = viewport.width > buttonChrome ? viewport.width - buttonChrome : nil
+        let content = HStack(spacing: .space100) {
             WestronUI.Icon(search.icon)
             Text(search.placeholder)
                 .lineLimit(1)
@@ -501,12 +510,16 @@ struct ListsBrowsingView: View {
         .textRole(.body.regular)
         .foregroundStyle(.text.secondary)
         .padding(.horizontal, .space150)
-        .frame(
-            minWidth: 0,
-            idealWidth: viewport.width > 0 ? viewport.width : nil,
-            maxWidth: .infinity,
-            alignment: .leading
-        )
+
+        return Group {
+            if #available(iOS 26, *) {
+                content
+                    .frame(width: slotWidth, alignment: .leading)
+            } else {
+                content
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+        }
         .contentShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(search.placeholder)

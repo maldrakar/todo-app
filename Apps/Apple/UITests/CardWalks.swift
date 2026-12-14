@@ -311,6 +311,7 @@ final class CardWalks: Walk {
             try assertNoBottomBarBacking(
                 more: more, add: add, screenWidth: screenWidth, phase: "scrolled to bottom end"
             )
+            try assertSearchLabelInsideCapsule(search: search, more: more, add: add, frames: frames)
         }
     }
 
@@ -529,6 +530,57 @@ final class CardWalks: Walk {
         XCTAssertLessThanOrEqual(
             trailingDiff, 6,
             "unexpected bottom bar backing (\(phase)) at trailing edge (\(Int(trailingX)), \(Int(add.frame.midY))): rgb=\(trailingRGB) vs canvas=\(canvasRGB)",
+            file: file,
+            line: line
+        )
+    }
+
+    /// Verifies, once scrolled to the bottom end so pure canvas sits behind the bar, that the magnifier and "Search"
+    /// are drawn in the leading half of the Search capsule (where #273 left empty glass) and that nothing of the label
+    /// spills into the gap between the capsule and "+", which matches the canvas above the bar.
+    private func assertSearchLabelInsideCapsule(
+        search: XCUIElement,
+        more: XCUIElement,
+        add: XCUIElement,
+        frames: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let screenshot = XCUIScreen.main.screenshot().image
+        let cgImage = try XCTUnwrap(screenshot.cgImage, "screen screenshot has no CGImage", file: file, line: line)
+        let scale = screenshot.scale
+        func luminance(_ rgb: (r: UInt8, g: UInt8, b: UInt8)) -> Int {
+            (299 * Int(rgb.r) + 587 * Int(rgb.g) + 114 * Int(rgb.b)) / 1000
+        }
+
+        var darkest = Int.max
+        var lightest = Int.min
+        let leadingXs = stride(from: search.frame.minX + 10, through: search.frame.midX, by: 1)
+        for y in [search.frame.midY - 2, search.frame.midY, search.frame.midY + 2] {
+            for x in leadingXs {
+                let level = luminance(try pixelRGB(in: cgImage, at: CGPoint(x: x, y: y), scale: scale))
+                darkest = min(darkest, level)
+                lightest = max(lightest, level)
+            }
+        }
+        XCTAssertGreaterThanOrEqual(
+            lightest - darkest, 40,
+            "the leading half of Search shows no icon or text over its glass (luminance \(darkest)...\(lightest)): \(frames)",
+            file: file,
+            line: line
+        )
+
+        let canvasRGB = try pixelRGB(in: cgImage, at: CGPoint(x: 4, y: more.frame.minY - 120), scale: scale)
+        let gapPoint = CGPoint(x: Int((search.frame.maxX + add.frame.minX) / 2), y: Int(search.frame.midY))
+        let gapRGB = try pixelRGB(in: cgImage, at: gapPoint, scale: scale)
+        let gapDiff = max(
+            abs(Int(gapRGB.r) - Int(canvasRGB.r)),
+            abs(Int(gapRGB.g) - Int(canvasRGB.g)),
+            abs(Int(gapRGB.b) - Int(canvasRGB.b))
+        )
+        XCTAssertLessThanOrEqual(
+            gapDiff, 10,
+            "the gap between Search and Add at \(gapPoint) is not the canvas: rgb=\(gapRGB) vs canvas=\(canvasRGB): \(frames)",
             file: file,
             line: line
         )
