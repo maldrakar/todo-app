@@ -94,9 +94,9 @@ struct ListsBrowsingView: View {
         } else {
             ScrollViewReader { scroller in
                 ScrollView([.horizontal, .vertical]) {
-                    // `ListRow`'s horizontal spacing, which the drag's indent and grip hit target read.
+                    // `ListRow`'s indent per level, which the finger's sideways travel is counted in.
                     ListsRowSpacingReader { spacing in
-                        tree(spacing: spacing)
+                        tree(indent: spacing.indent)
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -169,7 +169,7 @@ struct ListsBrowsingView: View {
     }
 
     /// The tree, every row reporting its frame to the drag, with `ListRow`'s horizontal metrics.
-    private func tree(spacing: ListsRowSpacing) -> some View {
+    private func tree(indent: CGFloat) -> some View {
         let widens = !dynamicTypeSize.isAccessibilitySize
         let widestRow = naturalRowWidths.values.max() ?? 0
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
@@ -241,7 +241,7 @@ struct ListsBrowsingView: View {
                     )
                 }
             ) { phase in
-                pressChanged(phase, indent: spacing.indent)
+                pressChanged(phase, indent: indent)
             }
         }
         #endif
