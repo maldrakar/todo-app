@@ -12,15 +12,18 @@ main_root=${ORCH_MAIN_ROOT:-$(cd "$(git rev-parse --git-common-dir)/.." && pwd -
 # The installer of the westron checkout the worktree resolved, else the main checkout's, else the main checkout's own
 # copy of the plugin, else the worktree's packages are resolved for it.
 installer=
-for candidate in \
-  "$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh" \
-  "$main_root/.build/checkouts/westron/plugins/westron/install-agy.sh" \
-  "$main_root/.agents/plugins/westron/install-agy.sh"; do
-  if [ -x "$candidate" ]; then
-    installer=$candidate
-    break
-  fi
-done
+if [ -x "$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh" ]; then
+  installer="$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh"
+elif [ "$worktree" != "$main_root" ]; then
+  for candidate in \
+    "$main_root/.build/checkouts/westron/plugins/westron/install-agy.sh" \
+    "$main_root/.agents/plugins/westron/install-agy.sh"; do
+    if [ -x "$candidate" ]; then
+      installer=$candidate
+      break
+    fi
+  done
+fi
 
 if [ -z "$installer" ]; then
   swift="${HOME}/.swiftly/bin/swift"
