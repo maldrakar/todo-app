@@ -34,6 +34,32 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
     return nil
 }
 
+private func areaRow(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRow? {
+    for item in browsing.items where item.id == id {
+        if case .areaRow(let row) = item.kind { return row }
+    }
+    return nil
+}
+
+private func listField(_ id: ViewID, in browsing: Browsing) -> Browsing.ListField? {
+    for item in browsing.items where item.id == id {
+        if case .listField(let field) = item.kind { return field }
+    }
+    return nil
+}
+
+private func areaField(_ id: ViewID, in browsing: Browsing) -> Browsing.Field? {
+    for item in browsing.items where item.id == id {
+        if case .areaField(let field) = item.kind { return field }
+    }
+    return nil
+}
+
+private func browsingBar(_ browsing: Browsing) -> Browsing.BrowsingBar? {
+    if case .browsing(let bar) = browsing.bar { return bar }
+    return nil
+}
+
 // MARK: - Color and icon mapping (tested through TaskViewList.model.browsing)
 
 @Test func browsingMapsStoredColorsToWestronCategories() throws {
@@ -238,16 +264,17 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
     ]))
 
     // Bottom toolbar on iPhone: More (secondary/ellipsis), Search (magnifier), Add (primary/plus).
-    #expect(phoneBrowsing.bar.more == Browsing.ToolbarMenu(
+    let phoneBar = try #require(browsingBar(phoneBrowsing))
+    #expect(phoneBar.more == Browsing.ToolbarMenu(
         label: "More", icon: .ellipsis, variant: .secondary,
         menu: .init(sections: [
             .init(items: [.init(title: "Edit", icon: .grip, isDestructive: false, action: .editMenuItemChosen)]),
         ])
     ))
-    #expect(phoneBrowsing.bar.search == Browsing.SearchItem(
+    #expect(phoneBar.search == Browsing.SearchItem(
         placeholder: "Search", icon: .magnifier
     ))
-    #expect(phoneBrowsing.bar.add == Browsing.ToolbarMenu(
+    #expect(phoneBar.add == Browsing.ToolbarMenu(
         label: "Add", icon: .plus, variant: .primary,
         menu: .init(sections: [
             .init(items: [
@@ -261,15 +288,157 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
     // iPad: opensWindowsBeside = true adds "Open in new window".
     let padBrowsing = try makeList(store, capabilities: iPad).model.browsing
     let padProjects = try #require(listItem(projects, in: padBrowsing))
-    #expect(padProjects.menu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window"])
-    #expect(padProjects.menu.sections[0].items[2] == .init(
+    let padMenu = try #require(padProjects.menu)
+    #expect(padMenu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window"])
+    #expect(padMenu.sections[0].items[2] == .init(
         title: "Open in new window", icon: .newWindow, isDestructive: false,
         action: .openInNewWindowMenuItemChosen(projects)
     ))
 
     // Mac: hasEditMode = false omits More button.
     let macBrowsing = try makeList(store, capabilities: mac).model.browsing
-    #expect(macBrowsing.bar.more == nil)
+    #expect(try #require(browsingBar(macBrowsing)).more == nil)
+}
+
+// MARK: - Edit mode
+
+/// In edit mode (`iphone-browsing.brief.md`, "Lists — Edit mode & Rename") the counts leave the rows, every list's
+/// row ends with the grip, no row is highlighted or has a menu, a tap on any row opens its name field, the areas are
+/// pressable rows labelled WORK and AREA, the bar is Variant 1's Done and the neutral "+" with New list and New area
+/// alone, and a long press drags rows; Done puts browsing back.
+@Test func browsingEditModeShowsGripsAndAreaRowsAndTheEditingBar() throws {
+    let store = try makeStore()
+    try store.createTask(NewTask(title: "Inbox task"))
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    _ = try store.createView(NewTaskView(title: "Design system", parent: projects))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let list = try makeList(store)
+    #expect(list.model.browsing.dragsRows == false)
+
+    #expect(list.send(.action(.editMenuItemChosen)) == nil)
+    let browsing = list.model.browsing
+    let lists = browsing.items.compactMap { item -> Browsing.ListItem? in
+        guard case .list(let list) = item.kind else { return nil }
+        return list
+    }
+    #expect(lists.count == 7)
+    #expect(lists.allSatisfy { $0.count == nil && $0.showsGrip && $0.menu == nil && !$0.isSelected })
+    let inbox = try #require(listItem(BuiltInTaskViews.inbox, in: browsing))
+    #expect(inbox.selectAction == .rowSelected(BuiltInTaskViews.inbox))
+    let projectsItem = try #require(listItem(projects, in: browsing))
+    #expect(projectsItem.toggleAction == .disclosureTapped(projects))
+    #expect(areaRule(work, in: browsing) == nil)
+    #expect(areaRow(work, in: browsing) == Browsing.AreaRow(label: "WORK", selectAction: .rowSelected(work)))
+    #expect(areaRow(unnamed, in: browsing) == Browsing.AreaRow(label: "AREA", selectAction: .rowSelected(unnamed)))
+    #expect(browsing.bar == .editing(Browsing.EditingBar(
+        done: Browsing.ToolbarButton(label: "Done", icon: .check, action: .doneButtonTapped),
+        add: Browsing.ToolbarMenu(
+            label: "Add", icon: .plus, variant: .secondary,
+            menu: .init(sections: [
+                .init(items: [
+                    .init(title: "New list", icon: .list, isDestructive: false, action: .newListMenuItemChosen(in: nil)),
+                    .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
+                ]),
+            ])
+        )
+    )))
+    #expect(browsing.dragsRows)
+    #expect(browsing.renaming == nil)
+
+    #expect(list.send(.action(.doneButtonTapped)) == nil)
+    let after = list.model.browsing
+    #expect(browsingBar(after) != nil)
+    #expect(after.dragsRows == false)
+    #expect(listItem(BuiltInTaskViews.inbox, in: after)?.count == "1")
+    #expect(listItem(BuiltInTaskViews.inbox, in: after)?.showsGrip == false)
+    #expect(areaRule(work, in: after)?.label == "WORK")
+}
+
+// MARK: - Name fields
+
+/// A list's name field replaces its row, at its tile and level, holding the draft as typed, "List name" its placeholder
+/// and its name, its text selected as it opens; an empty name Return cannot settle is refused under the field, and the
+/// status line does not repeat it; typing again takes the refusal away.
+@Test func browsingListFieldCarriesTheDraftAndTheRefusalOfAnEmptyName() throws {
+    let store = try makeStore()
+    let projects = try store.createView(NewTaskView(title: "Projects", color: .indigo, icon: "folder"))
+    let design = try store.createView(NewTaskView(title: "Design system", parent: projects, color: .violet, icon: "wrench"))
+    let list = try makeList(store)
+
+    #expect(list.send(.action(.renameMenuItemChosen(design))) == nil)
+    var browsing = list.model.browsing
+    #expect(browsing.renaming == design)
+    #expect(browsing.dragsRows == false)
+    #expect(listItem(design, in: browsing) == nil)
+    #expect(listField(design, in: browsing) == Browsing.ListField(
+        icon: .wrench, category: .violet, level: 1,
+        field: Browsing.Field(
+            text: "Design system", placeholder: "List name", accessibilityLabel: "List name", selectsAllOnFocus: true,
+            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, lostFocus: .titleFieldLostFocus
+        ),
+        error: nil
+    ))
+    // The other rows keep browsing's look and menus while a field is open outside edit mode.
+    #expect(listItem(projects, in: browsing)?.menu != nil)
+
+    _ = list.send(.action(.titleFieldChanged("  ")))
+    #expect(listField(design, in: list.model.browsing)?.field.text == "  ")
+    _ = list.send(.action(.titleFieldSubmitted))
+    browsing = list.model.browsing
+    #expect(list.model.problem == "A title cannot be empty.")
+    #expect(listField(design, in: browsing)?.error == "A title cannot be empty.")
+    #expect(browsing.problem == nil, "the refusal stands under the field, not on the status line")
+
+    _ = list.send(.action(.titleFieldChanged("Design")))
+    browsing = list.model.browsing
+    #expect(listField(design, in: browsing)?.error == nil)
+    #expect(browsing.problem == nil)
+    _ = list.send(.action(.titleFieldSubmitted))
+    #expect(list.model.browsing.renaming == nil)
+    #expect(listItem(design, in: list.model.browsing)?.title == "Design")
+}
+
+/// In edit mode a tap on a list's row opens its field, and Done with an empty name stays in edit mode with the field
+/// open and the refusal under it.
+@Test func browsingEditModeTapOpensTheFieldAndDoneKeepsARefusedOne() throws {
+    let store = try makeStore()
+    let list = try makeList(store)
+    _ = list.send(.action(.editMenuItemChosen))
+    _ = list.send(.action(.rowSelected(BuiltInTaskViews.today)))
+    #expect(list.model.browsing.renaming == BuiltInTaskViews.today)
+    #expect(list.model.browsing.dragsRows == false)
+    _ = list.send(.action(.titleFieldChanged("")))
+    _ = list.send(.action(.doneButtonTapped))
+    let browsing = list.model.browsing
+    #expect(list.model.isEditing)
+    #expect(browsing.renaming == BuiltInTaskViews.today)
+    #expect(listField(BuiltInTaskViews.today, in: browsing)?.error == "A title cannot be empty.")
+    if case .editing = browsing.bar {} else { Issue.record("edit mode's bar stays") }
+}
+
+/// An area's name field holds its name as it is stored, not in capitals, with "AREA" as its placeholder and "Area name"
+/// its name; a new area's is empty, and Return on it leaves the area unnamed.
+@Test func browsingAreaFieldHoldsTheStoredNameWithItsPlaceholder() throws {
+    let store = try makeStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let list = try makeList(store)
+    _ = list.send(.action(.editMenuItemChosen))
+    _ = list.send(.action(.rowSelected(work)))
+    #expect(list.model.browsing.renaming == work)
+    #expect(areaField(work, in: list.model.browsing) == Browsing.Field(
+        text: "Work", placeholder: "AREA", accessibilityLabel: "Area name", selectsAllOnFocus: true,
+        submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, lostFocus: .titleFieldLostFocus
+    ))
+    _ = list.send(.action(.titleFieldCancelled))
+
+    _ = list.send(.action(.newAreaMenuItemChosen))
+    let area = try #require(list.model.browsing.renaming)
+    #expect(areaField(area, in: list.model.browsing)?.text == "")
+    _ = list.send(.action(.titleFieldSubmitted))
+    #expect(list.model.browsing.renaming == nil)
+    #expect(areaRow(area, in: list.model.browsing)?.label == "AREA")
+    #expect(list.model.problem == nil)
 }
 
 // MARK: - Empty state
@@ -297,7 +466,7 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
         icon: .bullets, title: "No lists yet", message: "Lists you make with New list will show up here.",
         actionTitle: "New list", action: .newListMenuItemChosen(in: nil)
     ))
-    #expect(browsing.bar.more != nil && browsing.bar.add.label == "Add", "the bottom bar stays")
+    #expect(browsingBar(browsing).map { $0.more != nil && $0.add.label == "Add" } == true, "the bottom bar stays")
 
     let action = try #require(browsing.empty?.action)
     #expect(list.send(.action(action)) == nil)

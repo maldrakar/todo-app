@@ -3,7 +3,10 @@
     "paths": [
       "Sources/Features/TaskViewList/TaskViewList+Browsing.swift",
       "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsBrowsingView.swift",
-      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsDialogs.swift"
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsBrowsingDrag.swift",
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsDialogs.swift",
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsNameFields.swift",
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsScreen.swift"
     ]
   }
 }

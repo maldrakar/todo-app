@@ -1,0 +1,210 @@
+// Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsNameFields.swift
+import SwiftUI
+import TaskViewListFeature
+import WestronUI
+
+/// The composition `renaming-list-row` of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"; #270): the list's
+/// `IconTile` beside a framed `TextField`, "List name", at the row's own indent, which a list's row is replaced by while
+/// it is renamed, since a control in a `ListRow`'s title would fold into the row's one element. The indent, the padding
+/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`), and the vertical padding `container.paddingVertical`,
+/// scaled at every text size. The field is at least a finger's target wide. The sentence that refused an empty name
+/// stands under the field, in `footnote.regular` and `status.danger.text`, since a `TextField` has no error state of its
+/// own.
+struct ListsListNameRow: View {
+    private let list: TaskViewList.Model.Browsing.ListField
+    private let send: (TaskViewList.UserAction) -> Void
+
+    @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
+
+    init(_ list: TaskViewList.Model.Browsing.ListField, send: @escaping (TaskViewList.UserAction) -> Void) {
+        self.list = list
+        self.send = send
+    }
+
+    var body: some View {
+        ListsRowSpacingReader { spacing in
+            HStack(alignment: .firstTextBaseline, spacing: spacing.gap) {
+                IconTile(list.icon)
+                    .category(list.category)
+                VStack(alignment: .leading, spacing: .space50) {
+                    ListsNameField(list.field, variant: .framed, send: send)
+                        .frame(minWidth: .size.target.minimum)
+                    if let error = list.error {
+                        Text(error)
+                            .textRole(.footnote.regular)
+                            .foregroundStyle(.status.danger.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onAppear { AccessibilityNotification.Announcement(error).post() }
+                    }
+                }
+            }
+            .padding(.leading, spacing.padding + CGFloat(list.level) * spacing.indent)
+            .padding(.trailing, spacing.padding)
+            .padding(.vertical, paddingVertical)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+        }
+    }
+}
+
+/// The composition `renaming-area-line` of `iphone-browsing.brief.md` (westron's decisions/0014, "Rule with a label; an
+/// inline TextField in the label's place while it is named"; #270): an inline `TextField`, "Area name", holding the
+/// area's name as it is stored, with "AREA" as its placeholder, in the label's place, in `heading.overline` and
+/// `text.secondary`, then the rule's unlabelled line across the rest of the row. The field hugs its text, at least a
+/// finger's target wide and no wider than the row leaves it beside a finger's target of the line, so that a long name
+/// scrolls inside the field and the line stays on the screen; it stands far enough from the line for westron's focus
+/// ring around it.
+struct ListsAreaNameLine: View {
+    private let field: TaskViewList.Model.Browsing.Field
+    private let send: (TaskViewList.UserAction) -> Void
+
+    @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
+
+    init(_ field: TaskViewList.Model.Browsing.Field, send: @escaping (TaskViewList.UserAction) -> Void) {
+        self.field = field
+        self.send = send
+    }
+
+    var body: some View {
+        ListsRowSpacingReader { spacing in
+            HStack(alignment: .center, spacing: .space150) {
+                ListsHuggingWidth {
+                    ListsNameField(field, variant: .inline, send: send)
+                        .textRole(.heading.overline)
+                        .foregroundStyle(.text.secondary)
+                }
+                .frame(minWidth: .size.target.minimum, alignment: .leading)
+                .layoutPriority(1)
+                WestronUI.Rule()
+                    .frame(minWidth: .size.target.minimum)
+            }
+            .padding(.horizontal, spacing.padding)
+            .padding(.vertical, paddingVertical)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+        }
+    }
+}
+
+/// `ListRow`'s horizontal metrics, `container.paddingHorizontal`, `container.indent` per level and `container.gap`, as
+/// the row scales them with the body text: no further than `xxxLarge`, so that at the accessibility text sizes a row the
+/// Lists screen draws of its own, a name field's, stands in the column of the `ListRow`s around it, and the drag counts
+/// the finger's sideways travel in the rows' own indent.
+struct ListsRowSpacing {
+    let padding: CGFloat
+    let indent: CGFloat
+    let gap: CGFloat
+}
+
+/// Hands its content `ListsRowSpacing`, read under the text size capped at `xxxLarge`, as westron's `ListRow` reads its
+/// own, the content laid out under the person's own text size.
+struct ListsRowSpacingReader<Content: View>: View {
+    @ViewBuilder let content: (ListsRowSpacing) -> Content
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        ListsCappedRowSpacing(size: size, content: content)
+            .environment(\.dynamicTypeSize, min(size, .xxxLarge))
+    }
+}
+
+private struct ListsCappedRowSpacing<Content: View>: View {
+    let size: DynamicTypeSize
+    let content: (ListsRowSpacing) -> Content
+
+    @ScaledMetric(relativeTo: .body) private var padding: CGFloat = .space150
+    @ScaledMetric(relativeTo: .body) private var indent: CGFloat = .space300
+    @ScaledMetric(relativeTo: .body) private var gap: CGFloat = .space150
+
+    var body: some View {
+        content(ListsRowSpacing(padding: padding, indent: indent, gap: gap))
+            .environment(\.dynamicTypeSize, size)
+    }
+}
+
+/// Gives its one subview its ideal width, the width of its text, as `fixedSize` would, but no wider than the width
+/// offered.
+private struct ListsHuggingWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let ideal = subview.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+        let width = min(ideal.width, proposal.width ?? ideal.width)
+        return subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// The name field itself, a view of its own so that each field watches its own focus, as `TitleField` does for the
+/// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
+/// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
+/// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Each row
+/// that opens a field makes a field of its own, with its own state and focus, since the tree draws a field in place of
+/// the row and not inside it.
+private struct ListsNameField: View {
+    private let field: TaskViewList.Model.Browsing.Field
+    private let variant: TextFieldVariant
+    private let send: (TaskViewList.UserAction) -> Void
+
+    /// Whether the caret is in this field, which only the view can know.
+    @FocusState private var isFocused: Bool
+
+    /// Whether this field is still on screen: a lost focus settles the rename in the module, and the caret is asked
+    /// back only if the field stayed open after that update, which happens when the module refused an empty name
+    /// (#248).
+    @State private var isOpen = true
+
+    /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
+    @State private var typed: TypedText
+
+    init(
+        _ field: TaskViewList.Model.Browsing.Field, variant: TextFieldVariant,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
+        self.field = field
+        self.variant = variant
+        self.send = send
+        _typed = State(initialValue: TypedText(field.text))
+    }
+
+    var body: some View {
+        TextField(
+            field.accessibilityLabel,
+            text: Binding(get: { typed.text }, set: { text in
+                if typed.typed(text, goesUp: isFocused) { send(.titleFieldChanged(text)) }
+            }),
+            prompt: Text(field.placeholder)
+        )
+        .textFieldStyle(variant)
+        .accessibilityLabel(field.accessibilityLabel)
+        .focused($isFocused)
+        .onSubmit {
+            send(field.submitted)
+            typed.settled()
+        }
+        #if os(macOS)
+        // Esc. iOS and watchOS lack the modifier.
+        .onExitCommand { send(field.cancelled) }
+        #endif
+        .selectsAllOnFocus(field.selectsAllOnFocus)
+        // A field opens for a person to type in, whether a tap in edit mode, a row's menu or the bar's "+" opened it.
+        .onAppear {
+            isOpen = true
+            isFocused = true
+        }
+        .onDisappear { isOpen = false }
+        .onChange(of: isFocused) { _, focused in
+            guard !focused else { return }
+            // Wait for the transaction `send` drives to finish before asking the caret back: a field that closes on
+            // the lost focus has disappeared by then, while one the module kept open after refusing an empty name
+            // takes it back (#248).
+            var transaction = Transaction()
+            transaction.addAnimationCompletion {
+                if isOpen { isFocused = true }
+            }
+            withTransaction(transaction) { send(field.lostFocus) }
+            typed.settled()
+        }
+        .onChange(of: field.text) { _, text in typed.modelHolds(text) }
+    }
+}

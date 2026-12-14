@@ -1,0 +1,438 @@
+// Apps/Apple/Tests/TodoAppleUITests/ListsScreenEditTests.swift
+import AppKit
+import FeatureModule
+import Observation
+import SwiftUI
+import TaskViewListFeature
+import Testing
+import TodoCore
+@testable import TodoAppleUI
+
+// The Lists screen's edit mode and name fields built from `WestronUI` (#270), end to end in the process: the narrow
+// window's `ListsScreen` over a real `TaskViewList` with a phone's edit mode, in a window off the screen that never
+// becomes key, keys given through `sendEvent`.
+
+extension TypingInAWindow {
+    /// In edit mode a tap on a list's row opens its westron name field, "List name", with the caret in it and its text
+    /// selected, so the letters typed replace the name, and Return keeps it; Done then leaves edit mode.
+    @Test func anEditModeTapOpensTheListsFieldAndTypingReplacesItsName() async throws {
+        let screen = try ListsScreenWindow()
+        defer { screen.close() }
+        await screen.send(.editMenuItemChosen)
+        #expect(screen.textField(placeholder: "List name") == nil, "no field is open in edit mode at first")
+
+        await screen.send(.rowSelected(BuiltInTaskViews.today))
+        let field = try #require(screen.textField(placeholder: "List name"), "the tap opened the westron field")
+        #expect(screen.fieldHasTheCaret(field), "the field opened with the caret in it")
+        #expect(field.stringValue == "Today")
+
+        for (code, letter) in [(UInt16(45), "n"), (0, "a"), (46, "m"), (14, "e"), (2, "d")] {
+            await screen.key(code, letter)
+        }
+        #expect(screen.model.browsing.items.contains { item in
+            if case .listField(let list) = item.kind { return list.field.text == "named" }
+            return false
+        }, "the letters replaced the selected name instead of adding to it")
+        await screen.key(36, "\r")
+        #expect(screen.model.renaming == nil)
+        #expect(screen.title(of: BuiltInTaskViews.today) == "named")
+        #expect(screen.model.isEditing, "Return keeps edit mode")
+
+        await screen.send(.doneButtonTapped)
+        #expect(!screen.model.isEditing)
+    }
+
+    /// An empty list name is refused: the field stays open with the caret in it and the sentence under it, which the
+    /// status line does not repeat, and Done keeps edit mode while it is refused.
+    @Test func anEmptyListNameKeepsTheFieldOpenAndFocusedWithTheRefusalUnderIt() async throws {
+        let screen = try ListsScreenWindow()
+        defer { screen.close() }
+        await screen.send(.editMenuItemChosen)
+        await screen.send(.rowSelected(BuiltInTaskViews.today))
+        let field = try #require(screen.textField(placeholder: "List name"))
+        await screen.key(51, "\u{7F}")
+        #expect(field.stringValue == "", "Delete emptied the selected name; this is the setup")
+        await screen.key(36, "\r")
+
+        #expect(screen.model.renaming == BuiltInTaskViews.today, "the refused field stays open")
+        #expect(screen.model.problem == "A title cannot be empty.")
+        #expect(screen.model.browsing.problem == nil, "the status line does not repeat the refusal")
+        let refused = try #require(screen.textField(placeholder: "List name"), "the refused field is still drawn")
+        #expect(screen.fieldHasTheCaret(refused), "the refused field keeps the caret")
+
+        await screen.send(.doneButtonTapped)
+        #expect(screen.model.isEditing, "Done keeps edit mode while the name is refused")
+        #expect(screen.model.renaming == BuiltInTaskViews.today)
+
+        for (code, letter) in [(UInt16(45), "n"), (0, "a")] {
+            await screen.key(code, letter)
+        }
+        await screen.send(.doneButtonTapped)
+        #expect(!screen.model.isEditing, "Done keeps a valid name and leaves edit mode")
+        #expect(screen.title(of: BuiltInTaskViews.today) == "na")
+    }
+
+    /// A new area opens its westron field, "AREA" its placeholder, empty; Return leaves the area unnamed, which an
+    /// area may be, and says nothing. A tap on a named area in edit mode opens its field on the name as it is stored.
+    @Test func anAreasFieldLeftEmptyLeavesTheAreaUnnamed() async throws {
+        let screen = try ListsScreenWindow(area: "Work")
+        defer { screen.close() }
+        await screen.send(.editMenuItemChosen)
+        await screen.send(.newAreaMenuItemChosen)
+        let field = try #require(screen.textField(placeholder: "AREA"), "the new area's westron field is open")
+        #expect(field.stringValue == "")
+        await screen.key(36, "\r")
+        #expect(screen.model.renaming == nil)
+        #expect(screen.model.problem == nil)
+        #expect(screen.textField(placeholder: "AREA") == nil)
+
+        await screen.send(.rowSelected(screen.area))
+        let named = try #require(screen.textField(placeholder: "AREA"), "the tap opened the area's field")
+        #expect(named.stringValue == "Work", "the field holds the stored name, not its capitals")
+    }
+
+    /// The refusal of an empty name stands under the list's framed field, which the row grows down for, and the field
+    /// keeps its tile and its width: the row with the sentence is taller than the row without it by at least a line.
+    @Test func theRefusalStandsUnderTheListsField() throws {
+        let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+        let module = try TaskViewList(
+            store: store, route: .init(list: nil), width: .narrow, day: testDay,
+            capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+        )
+        func field() -> TaskViewList.Model.Browsing.ListField? {
+            for item in module.model.browsing.items {
+                if case .listField(let list) = item.kind { return list }
+            }
+            return nil
+        }
+        _ = module.send(.action(.renameMenuItemChosen(BuiltInTaskViews.today)))
+        let open = try #require(field())
+        _ = module.send(.action(.titleFieldChanged("")))
+        _ = module.send(.action(.titleFieldSubmitted))
+        let refused = try #require(field())
+        #expect(refused.error == "A title cannot be empty.")
+
+        func height(_ list: TaskViewList.Model.Browsing.ListField) -> CGFloat {
+            let hosting = NSHostingView(rootView: ListsListNameRow(list, send: { _ in }).frame(width: 392))
+            hosting.layoutSubtreeIfNeeded()
+            return hosting.fittingSize.height
+        }
+        let plain = height(open)
+        let withRefusal = height(refused)
+        #expect(withRefusal >= plain + 10, "the refusal did not grow the row under the field: \(plain) → \(withRefusal)")
+    }
+}
+
+/// The narrow window's Lists screen over a real module with a phone's edit mode, in an off-screen window.
+@MainActor @Observable private final class ListsScreenWindow {
+    @ObservationIgnored private let module: TaskViewList
+    @ObservationIgnored private let window: NSWindow
+    @ObservationIgnored let area: ViewID
+    private(set) var model: TaskViewList.Model
+
+    init(area title: String = "") throws {
+        let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+        area = try store.createView(NewTaskView(title: title, kind: .area))
+        _ = try store.createView(NewTaskView(title: "Home", parent: area))
+        module = try TaskViewList(
+            store: store, route: .init(list: nil), width: .narrow, day: testDay,
+            capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+        )
+        model = module.model
+        window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: HarnessView(screen: self))
+        window.orderFront(nil)
+        settleTheRunLoop()
+    }
+
+    func close() {
+        window.close()
+    }
+
+    /// Sends an action as the screen does, and lets the window draw what it opened.
+    func send(_ action: TaskViewList.UserAction) async {
+        receive(action)
+        await settleTheRunLoopAndTheMainQueue()
+    }
+
+    /// What the screen's view sends.
+    func receive(_ action: TaskViewList.UserAction) {
+        _ = module.send(.action(action))
+        model = module.model
+    }
+
+    /// A key pressed and let go, its code and its characters as AppKit gives them.
+    func key(_ code: UInt16, _ characters: String) async {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            window.sendEvent(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            )!)
+        }
+        await settleTheRunLoopAndTheMainQueue()
+    }
+
+    /// The title of a list's row, and nil when none holds the view.
+    func title(of id: ViewID) -> String? {
+        for item in model.browsing.items where item.id == id {
+            if case .list(let list) = item.kind { return list.title }
+        }
+        return nil
+    }
+
+    /// The editable text field drawn with the placeholder, and nil when none is.
+    func textField(placeholder: String) -> NSTextField? {
+        guard let root = window.contentView else { return nil }
+        var stack: [NSView] = [root]
+        while let view = stack.popLast() {
+            if let field = view as? NSTextField, field.isEditable, field.placeholderString == placeholder {
+                return field
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    /// Whether the window's caret is in the field: its field editor is the window's first responder.
+    func fieldHasTheCaret(_ field: NSTextField) -> Bool {
+        (window.firstResponder as? NSText)?.delegate === field
+    }
+
+    private struct HarnessView: View {
+        let screen: ListsScreenWindow
+
+        var body: some View {
+            ListsScreen(model: screen.model, send: screen.receive)
+                .frame(width: 392, height: 700)
+        }
+    }
+}
+
+// The edit mode's rows as they are drawn (#270, the review of PR #272): the area's rule across its row, the grips in the
+// decorative icon's ink, and the frames the drag reads, measured on the rows and not on the gaps above them.
+
+/// The edit mode's model of a store with a named area and an unnamed one, each with a list.
+@MainActor private func editModeModule() throws -> (module: TaskViewList, work: ViewID) {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Home", parent: unnamed, color: .orange, icon: "house"))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+    return (module, work)
+}
+
+/// In edit mode each area's row draws its labelled rule's line across the row to the grip, "WORK" and the unnamed
+/// "AREA" alike: two thin lines cross the middle of the screen, where a list's row draws only words.
+@MainActor
+@Test func theAreaRowsRuleCrossesTheRowToTheGrip() throws {
+    let (module, _) = try editModeModule()
+    let picture = try Picture(of: ListsScreen(model: module.model, send: { _ in }), width: 392, height: 700)
+    let lines = picture.thinLines(across: 140..<320)
+    #expect(lines.count == 2, "the two area rows drew \(lines.count) lines across their middle: \(lines)")
+}
+
+/// The lifted area's card draws its rule across the card to the grip, though the tree it is carried over pins its rows'
+/// trailing ends; the lifted list's card draws its grip in the decorative icon's ink, softer than its title.
+@MainActor
+@Test func theLiftedCardsRuleCrossesTheCardAndItsGripIsSoft() throws {
+    let (module, work) = try editModeModule()
+    let items = module.model.browsing.items
+    let area = try #require(items.first { $0.id == work })
+    let areaCard = try Picture(
+        of: ListsDragCard(kind: area.kind).listRowPinsTrailing().padding(.vertical, 20), width: 392, height: 100
+    )
+    let lines = areaCard.thinLines(across: 140..<320)
+    #expect(lines.count == 1, "the lifted area's card drew \(lines.count) lines across its middle: \(lines)")
+
+    let home = try #require(items.first { item in
+        if case .list(let list) = item.kind { return list.title == "Home" }
+        return false
+    })
+    let listCard = try Picture(
+        of: ListsDragCard(kind: home.kind).listRowPinsTrailing().padding(16), width: 392, height: 76
+    )
+    // Inside the card, left of the tile, and the card's middle rows, clear of its rounded corners and its shadow.
+    let ground = (x: 20, y: 38)
+    let title = listCard.strongestInk(x: 56..<200, y: 30..<46, against: ground)
+    let grip = listCard.strongestInk(x: 300..<370, y: 30..<46, against: ground)
+    #expect(grip > 0, "the card drew its grip")
+    #expect(grip * 10 < title * 8, "the card's grip is drawn as strongly as its title: \(grip) against \(title)")
+}
+
+/// In edit mode every row's grip is drawn in `icon.tertiary`, the decorative icon's ink, softer than the titles' ink.
+@MainActor
+@Test func theEditModesGripsAreDrawnInTheDecorativeIconsInk() throws {
+    let (module, _) = try editModeModule()
+    let picture = try Picture(of: ListsScreen(model: module.model, send: { _ in }), width: 392, height: 700)
+    let ground = (x: 2, y: 2)
+    let title = picture.strongestInk(x: 56..<200, y: 0..<700, against: ground)
+    let grip = picture.strongestInk(x: 300..<360, y: 0..<700, against: ground)
+    #expect(grip > 0, "the rows drew their grips")
+    #expect(grip * 10 < title * 8, "the grips are drawn as strongly as the titles: \(grip) against \(title)")
+}
+
+/// The frame the drag reads for an area's row is the row itself and not the gap above it: a press in the gap lifts
+/// nothing, and a press on the row holds the card as far below its top as the finger is below the row's top.
+@MainActor
+@Test func anAreaRowLiftsByItsRowAndNotByTheGapAboveIt() throws {
+    let (module, work) = try editModeModule()
+    let geometry = ListsBrowsingDrag.Geometry()
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(
+        rootView: ListsBrowsingView(browsing: module.model.browsing, send: { _ in }, geometry: geometry)
+            .frame(width: 392, height: 700)
+    )
+    window.orderFront(nil)
+    defer { window.close() }
+    for _ in 0..<10 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    let above = try #require(geometry.frames[BuiltInTaskViews.trash], "Trash, the row above Work, reported its frame")
+    #expect(geometry.frames[work] != nil, "Work's row reported its frame")
+    let entries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    func lift(at y: CGFloat) -> ListsBrowsingDrag? {
+        ListsBrowsingDrag.after(
+            .began(CGPoint(x: 100, y: y)), from: nil, among: entries, frames: geometry.frames, indent: .space300
+        ).drag
+    }
+
+    let gap = lift(at: above.maxY + CGFloat.space.betweenGroups / 2)
+    #expect(gap == nil, "a press in the gap above Work lifted \(String(describing: gap?.id))")
+
+    let rowTop = above.maxY + CGFloat.space.betweenGroups
+    let lifted = try #require(lift(at: rowTop + 10), "a press on Work's row lifts it")
+    #expect(lifted.id == work)
+    #expect(abs(lifted.grabOffset - 10) < 1, "the card stands \(lifted.grabOffset - 10) pt off the finger")
+}
+
+/// A long area name scrolls inside its field: the field stays inside its row and leaves the row's line on the screen.
+@MainActor
+@Test func aLongAreaNameStaysInsideItsRow() throws {
+    let (module, work) = try editModeModule()
+    _ = module.send(.action(.rowSelected(work)))
+    _ = module.send(.action(.titleFieldChanged(String(repeating: "Quarterly planning ", count: 6))))
+    let field = try #require(module.model.browsing.items.lazy.compactMap { item in
+        if case .areaField(let field) = item.kind { return field }
+        return nil
+    }.first, "Work's field is open")
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 80), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: ListsAreaNameLine(field, send: { _ in }).frame(width: 392))
+    window.orderFront(nil)
+    defer { window.close() }
+    for _ in 0..<10 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    var views: [NSView] = window.contentView.map { [$0] } ?? []
+    var drawn: NSTextField?
+    while let view = views.popLast() {
+        if let found = view as? NSTextField, found.isEditable, found.placeholderString == "AREA" { drawn = found }
+        views.append(contentsOf: view.subviews)
+    }
+    let textField = try #require(drawn, "the area's field is drawn")
+    let frame = textField.convert(textField.bounds, to: nil)
+    #expect(
+        frame.maxX <= 392 - CGFloat.size.target.minimum,
+        "the long name's field reaches \(frame.maxX) pt of the 392 pt row and leaves no line beside it"
+    )
+}
+
+/// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
+@MainActor private struct Picture {
+    private let width: Int
+    private let height: Int
+    private let scale: Int
+    private let bytes: [UInt8]
+
+    init(of view: some View, width: CGFloat, height: CGFloat) throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height), styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        let hosting = NSHostingView(rootView: view.frame(width: width, height: height))
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let image = try #require(rep.cgImage)
+        self.width = image.width
+        self.height = image.height
+        scale = max(1, image.width / Int(width))
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        self.bytes = bytes
+    }
+
+    /// How far two pixels stand apart, the largest difference of a channel; a pixel's row counts from the top.
+    private func distance(_ a: (x: Int, y: Int), _ b: (x: Int, y: Int)) -> Int {
+        let first = (a.y * width + a.x) * 4
+        let second = (b.y * width + b.x) * 4
+        return (0..<3).map { abs(Int(bytes[first + $0]) - Int(bytes[second + $0])) }.max() ?? 0
+    }
+
+    /// The strongest ink in the region, in points, against the ground at the point.
+    func strongestInk(x: Range<Int>, y: Range<Int>, against ground: (x: Int, y: Int)) -> Int {
+        let ground = (x: ground.x * scale, y: ground.y * scale)
+        var strongest = 0
+        for row in (y.lowerBound * scale)..<min(height, y.upperBound * scale) {
+            for column in (x.lowerBound * scale)..<min(width, x.upperBound * scale) {
+                strongest = max(strongest, distance((column, row), ground))
+            }
+        }
+        return strongest
+    }
+
+    /// Where a thin line crosses the whole span, in points: the pixel rows that differ across the span from the pixels
+    /// four points above them, which match those four points below, gathered into one line per run of rows.
+    func thinLines(across span: Range<Int>) -> [Int] {
+        let reach = 4 * scale
+        var lines: [Int] = []
+        var previous: Int?
+        for row in reach..<(height - reach) {
+            let columns = (span.lowerBound * scale)..<(span.upperBound * scale)
+            let crossed = columns.filter { column in
+                distance((column, row), (column, row - reach)) > 6
+                    && distance((column, row - reach), (column, row + reach)) < 4
+            }.count
+            if crossed * 10 >= columns.count * 9 {
+                if previous.map({ $0 + 1 }) != row { lines.append(row / scale) }
+                previous = row
+            }
+        }
+        return lines
+    }
+}

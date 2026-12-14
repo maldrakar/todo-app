@@ -162,6 +162,9 @@ private enum WasmSizeProbe {
         }
         perform(.action(.taskViewList(.rowSelected(BuiltInTaskViews.today))))
         perform(.action(.taskViewList(.renameMenuItemChosen(BuiltInTaskViews.today))))
+        perform(.action(.taskViewList(.titleFieldChanged(""))))
+        perform(.action(.taskViewList(.titleFieldSubmitted)))
+        let refusedField = browsingLine(of: app.model)
         perform(.action(.taskViewList(.titleFieldChanged("Today, open"))))
         perform(.action(.taskViewList(.titleFieldSubmitted)))
         let renamed = rowTitle(of: BuiltInTaskViews.today, in: app.model) ?? "none"
@@ -180,6 +183,7 @@ private enum WasmSizeProbe {
         }
         perform(.action(.taskViewList(.newAreaMenuItemChosen)))
         let newArea = app.model.taskViewList.renaming
+        let areaField = browsingLine(of: app.model)
         perform(.action(.taskViewList(.titleFieldSubmitted)))
         // The outer list let go under the new area's line, which moves it into the area, and then after Today at the
         // root's depth, each of which the sidebar reads into a parent and a place.
@@ -195,6 +199,7 @@ private enum WasmSizeProbe {
         let bar = barLine(of: app.model)
         perform(.action(.taskViewList(.editMenuItemChosen)))
         let editBar = barLine(of: app.model)
+        let editBrowsing = browsingLine(of: app.model)
         perform(.action(.taskViewList(.doneButtonTapped)))
         perform(.action(.taskViewList(.deleteMenuItemChosen(BuiltInTaskViews.trash))))
         let asked = app.model.taskViewList.confirmation.map { "\($0.title) \($0.confirm.title) or \($0.cancel.title)" }
@@ -366,6 +371,7 @@ private enum WasmSizeProbe {
         print("root \(root.taskViewList.rows.count) rows, renamed \(renamed), new list \(newListDraft), quick entry from the sidebar \(askedForQuickEntry), problem \(root.taskViewList.problem != nil)")
         print("sidebar wide \(wideSidebar); narrow \(narrowSidebar)")
         print("browsing \(browsingLine(of: root)); without edit mode \(browsingLine(of: withoutEditMode.model))")
+        print("browsing in edit mode \(editBrowsing); refused \(refusedField); new area \(areaField)")
         print("moved \(moved), then dropped \(dropped)")
         print("bar \(bar); in edit mode \(editBar); without edit mode \(barLine(of: withoutEditMode.model))")
         print("asked \(asked ?? "nothing"); drag \(drag), narrow \(narrowDrag)")
@@ -485,44 +491,81 @@ private enum WasmSizeProbe {
     }
 
     /// The westron browsing model as a line: visible items (areas and lists with icon, category, count, level, fold,
-    /// selection, actions, and context menus) and the bottom toolbar (More, Search, Add), so nothing in
-    /// `TaskViewList+Browsing`, `WestronTokens`, or `WestronContract` is dead-stripped behind the probe's back (#258).
+    /// selection, grip, actions, and context menus; edit mode's area rows; the name fields of a list and an area) and the
+    /// bottom toolbar (More, Search, Add while browsing; Done and Add in edit mode), so nothing in
+    /// `TaskViewList+Browsing`, `WestronTokens`, or `WestronContract` is dead-stripped behind the probe's back (#258,
+    /// #270).
     private static func browsingLine(of model: AppModule.Model) -> String {
         let browsing = model.taskViewList.browsing
         var areas: [String] = []
         var lists = 0
         var folded = 0
         var selected = 0
+        var grips = 0
+        var fields: [String] = []
         var first = "no list"
         for item in browsing.items {
             switch item.kind {
             case .area(let rule):
                 let menuCount = rule.menu.sections.flatMap(\.items).count
                 areas.append("\(rule.label ?? "unnamed")(\(menuCount))")
+            case .areaRow(let row):
+                areas.append("\(row.label)[\(row.selectAction)]")
             case .list(let list):
                 if !list.isExpanded { folded += 1 }
                 if list.isSelected { selected += 1 }
+                if list.showsGrip { grips += 1 }
                 if lists == 0 {
-                    let menu = list.menu.sections.flatMap(\.items).map {
-                        "\($0.title):\($0.icon.rawValue)\($0.isDestructive ? "!" : "")"
-                    }.joined(separator: "/")
+                    let menu = list.menu.map { menu in
+                        menu.sections.flatMap(\.items).map {
+                            "\($0.title):\($0.icon.rawValue)\($0.isDestructive ? "!" : "")"
+                        }.joined(separator: "/")
+                    } ?? "none"
                     first = "\(list.title) [\(list.icon.rawValue)/\(list.category?.rawValue ?? "neutral")]"
                         + " lvl \(list.level) count \(list.count ?? "none")"
                         + " toggle \(list.toggleAction != nil) select \(list.selectAction) menu \(menu)"
                 }
                 lists += 1
+            case .listField(let list):
+                let field = list.field
+                fields.append(
+                    "list \"\(field.text)\" (\(field.placeholder), \(field.accessibilityLabel), "
+                        + "selects \(field.selectsAllOnFocus), \(field.submitted)/\(field.cancelled)/\(field.lostFocus))"
+                        + " [\(list.icon.rawValue)/\(list.category?.rawValue ?? "neutral")]"
+                        + " lvl \(list.level) error \(list.error ?? "none")"
+                )
+            case .areaField(let field):
+                fields.append(
+                    "area \"\(field.text)\" (\(field.placeholder), \(field.accessibilityLabel), "
+                        + "selects \(field.selectsAllOnFocus), \(field.submitted)/\(field.cancelled)/\(field.lostFocus))"
+                )
             }
         }
-        let bar = browsing.bar
-        let more = bar.more.map {
-            "\($0.label)(\($0.variant.rawValue)/\($0.icon.rawValue)/\($0.menu.sections.flatMap(\.items).count))"
-        } ?? "no more"
-        let search = "\(bar.search.placeholder)(\(bar.search.icon.rawValue))"
-        let add = "\(bar.add.label)(\(bar.add.variant.rawValue)/\(bar.add.icon.rawValue)/\(bar.add.menu.sections.flatMap(\.items).count))"
+        func menuLine(_ label: String, _ variant: String, _ icon: String, _ count: Int) -> String {
+            "\(label)(\(variant)/\(icon)/\(count))"
+        }
+        let bar: String
+        switch browsing.bar {
+        case .browsing(let browsingBar):
+            let more = browsingBar.more.map {
+                menuLine($0.label, $0.variant.rawValue, $0.icon.rawValue, $0.menu.sections.flatMap(\.items).count)
+            } ?? "no more"
+            let search = "\(browsingBar.search.placeholder)(\(browsingBar.search.icon.rawValue))"
+            let add = browsingBar.add
+            bar = "\(more) | \(search) | "
+                + menuLine(add.label, add.variant.rawValue, add.icon.rawValue, add.menu.sections.flatMap(\.items).count)
+        case .editing(let editingBar):
+            let done = "\(editingBar.done.label)(\(editingBar.done.icon.rawValue)/\(editingBar.done.action))"
+            let add = editingBar.add
+            bar = "\(done) | "
+                + menuLine(add.label, add.variant.rawValue, add.icon.rawValue, add.menu.sections.flatMap(\.items).count)
+        }
         let empty = browsing.empty.map {
             "empty \($0.icon.rawValue) \($0.title): \($0.message) [\($0.actionTitle) \($0.action)]"
         } ?? "not empty"
-        return "\(lists) lists (\(folded) folded, \(selected) selected), areas \(areas.joined(separator: ", ")), first \(first), \(empty), bar \(more) | \(search) | \(add)"
+        let state = "renaming \(browsing.renaming?.rawValue ?? "none"), drags \(browsing.dragsRows), "
+            + "problem \(browsing.problem ?? "none")"
+        return "\(lists) lists (\(folded) folded, \(selected) selected, \(grips) grips), areas \(areas.joined(separator: ", ")), first \(first), fields \(fields.joined(separator: "; ")), \(empty), \(state), bar \(bar)"
     }
 
     /// The sidebar's bar as a line: its controls, a group's buttons among them, with what a press does and how many of

@@ -35,7 +35,7 @@ extension TaskViewList {
             case .area:
                 let line = areaLine(
                     row, metrics, isEditing: isEditing, draft: draft,
-                    end: isEditing ? metrics.line.editingEnd : metrics.line.end, tap: .rowSelected(row.id),
+                    end: isEditing ? metrics.line.editingEnd : metrics.line.end,
                     menu: isEditing ? nil : lineMenu(row.id)
                 )
                 return Model.Row(id: row.id, depth: row.depth, kind: .area(line))
@@ -49,7 +49,7 @@ extension TaskViewList {
                 let list = listRow(
                     row, metrics, guides: Array(centres.prefix(row.depth)),
                     end: rowEnd(count: count, chevron: fold, hasGrip: isEditing, metrics), draft: draft,
-                    isHighlighted: row.id == highlighted, tap: .rowSelected(row.id),
+                    isHighlighted: row.id == highlighted,
                     menu: isEditing ? nil : listMenu(row.id, opensWindowsBeside: opensWindowsBeside)
                 )
                 centres = list.style.childGuides
@@ -162,7 +162,7 @@ extension TaskViewList {
     /// under the centre of its tile; and what stands at its right.
     private static func listRow(
         _ row: ReadRow, _ metrics: Metrics, guides: [Double], end: RowEnd, draft: String?, isHighlighted: Bool,
-        tap: UserAction, menu: MenuModel<UserAction>?
+        menu: MenuModel<UserAction>?
     ) -> ListRowModel<UserAction> {
         let level = metrics.level(atDepth: row.depth)
         let leading = metrics.indent.leading(atDepth: row.depth)
@@ -185,7 +185,7 @@ extension TaskViewList {
             field: draft.map {
                 titleField($0, placeholder: "Title", font: font, minimumWidth: metrics.titleWidth, metrics.rowField)
             },
-            accessories: end.accessories, tap: tap, menu: menu
+            accessories: end.accessories, tap: .rowSelected(row.id), menu: menu
         )
     }
 
@@ -249,7 +249,7 @@ extension TaskViewList {
     /// area has none, the line alone being the whole of how it looks, but in edit mode, where it reads "Area", the
     /// label a tap renames it by (Lists screen spec, sections 1 and 3).
     private static func areaLine(
-        _ row: ReadRow, _ metrics: Metrics, isEditing: Bool, draft: String?, end: LineEnd, tap: UserAction,
+        _ row: ReadRow, _ metrics: Metrics, isEditing: Bool, draft: String?, end: LineEnd,
         menu: MenuModel<UserAction>?
     ) -> AreaLineModel<UserAction> {
         let line = metrics.line
@@ -272,7 +272,7 @@ extension TaskViewList {
                 cellMinimumWidth: end.cellMinimumWidth, endGap: end.endGap
             ),
             label: label.map { TextModel(text: $0, style: TextStyle(font: line.labelFont, color: line.labelColor)) },
-            field: field, accessories: end.accessories, tap: tap, menu: menu
+            field: field, accessories: end.accessories, tap: .rowSelected(row.id), menu: menu
         )
     }
 
