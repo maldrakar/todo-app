@@ -197,9 +197,9 @@ extension ListsBrowsingDrag {
         var sidewaysOffset: CGFloat = 0
         var contentTop: CGFloat = 0
 
-        /// Whether a frame of the tree stands wholly in a viewport of the height.
+        /// Whether a frame of the tree stands wholly in a viewport of the height, with its leading edge in sight.
         func shows(_ frame: CGRect, in height: CGFloat) -> Bool {
-            frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height
+            frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && frame.minX >= sidewaysOffset
         }
     }
 }

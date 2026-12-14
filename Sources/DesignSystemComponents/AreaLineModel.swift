@@ -9,8 +9,8 @@
 /// draw it, so a view decides nothing but what is the platform's (ADR-0007, amendment of 2026-10-30). Its numbers and
 /// its `line` are the fields of its `AreaLineStyle`.
 ///
-/// A class, for the reason a list's row is one (`ListRowModel`): a line is a row's kind and an option of a picker, and
-/// some 600 bytes on wasm32. Its `==` compares every stored property, and a test changes them one at a time.
+/// A class, for the reason a list's row is one (`ListRowModel`): a line is a row's kind, and some 600 bytes on wasm32.
+/// Its `==` compares every stored property, and a test changes them one at a time.
 public final class AreaLineModel<Action: Equatable & Sendable>: Equatable, Sendable {
     public let style: AreaLineStyle
 

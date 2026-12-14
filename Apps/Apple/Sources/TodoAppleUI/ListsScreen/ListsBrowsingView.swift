@@ -31,19 +31,17 @@ struct ListsBrowsingView: View {
     @State private var cardLeading: CGFloat = 0
 
     /// The geometry the rows last reported, which the drag reads.
-    @State private var geometry = ListsBrowsingDrag.Geometry()
+    @State private var geometry: ListsBrowsingDrag.Geometry
 
-    /// `ListRow`'s indent per level, `container.indent`, which the finger's sideways travel is counted in.
-    #if os(iOS)
-    @ScaledMetric(relativeTo: .body) private var indent: CGFloat = .space300
-    #endif
-
+    /// - Parameter geometry: Where the rows report their frames, which a test hands in to read what the drag reads.
     init(
         browsing: TaskViewList.Model.Browsing,
-        send: @escaping (TaskViewList.UserAction) -> Void
+        send: @escaping (TaskViewList.UserAction) -> Void,
+        geometry: ListsBrowsingDrag.Geometry = ListsBrowsingDrag.Geometry()
     ) {
         self.browsing = browsing
         self.send = send
+        _geometry = State(initialValue: geometry)
     }
 
     var body: some View {
@@ -79,25 +77,36 @@ struct ListsBrowsingView: View {
         } else {
             ScrollViewReader { scroller in
                 ScrollView([.horizontal, .vertical]) {
-                    tree
+                    // `ListRow`'s indent per level, which the finger's sideways travel is counted in.
+                    ListsRowSpacingReader { spacing in
+                        tree(indent: spacing.indent)
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onAppear { reveal(browsing.renaming, with: scroller) }
                 .onChange(of: browsing.renaming) { _, id in reveal(id, with: scroller) }
                 .onChange(of: viewport) { reveal(browsing.renaming, with: scroller) }
+                .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
+                    reveal(browsing.renaming, with: scroller)
+                }
             }
         }
     }
 
     /// Scrolls the name field that has just opened into sight, a new list's at the end of a long tree among them, by its
-    /// row, to the middle of the screen and the tree's leading edge, which a row of the lazy stack not yet made is
-    /// scrolled to as well, the field made as it comes into sight; a field on a row already wholly on screen, one a
-    /// row's menu opened, stays where it is. A scroll to the row with no anchor slid a tree wider than the screen
-    /// sideways to its end, since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
+    /// row, to the middle of the screen, which a row of the lazy stack not yet made is scrolled to as well, the field
+    /// made as it comes into sight. A field's row is as wide as the screen, and its field near its leading edge, so the
+    /// scroll brings that edge to the tree's leading edge, and a field on a row already on screen with that edge in
+    /// sight, one a row's menu opened, stays where it is. Where a deep level pushes the field past the screen's edge,
+    /// its row is as wide as its indent and its field need, wider than the screen, and the scroll brings the row's
+    /// trailing edge, the field's end, into sight, again as the row is laid out and as it grows with what is typed. A
+    /// scroll to the row with no anchor slid a tree wider than the screen sideways to its end, since such a row is never
+    /// wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
     private func reveal(_ id: ViewID?, with scroller: ScrollViewProxy) {
         guard let id, viewport.height > 0 else { return }
-        if let frame = geometry.frames[id], geometry.shows(frame, in: viewport.height) { return }
-        scroller.scrollTo(id, anchor: .leading)
+        let isWide = naturalRowWidths[id] ?? 0 > viewport.width
+        if !isWide, let frame = geometry.frames[id], geometry.shows(frame, in: viewport.height) { return }
+        scroller.scrollTo(id, anchor: isWide ? .trailing : .leading)
     }
 
     /// The tree's own coordinate space, in which the rows report their frames and the drag's finger is read.
@@ -136,24 +145,25 @@ struct ListsBrowsingView: View {
         }
     }
 
-    private var tree: some View {
+    /// The tree, every row reporting its frame to the drag, with the indent the finger's sideways travel is counted in.
+    private func tree(indent: CGFloat) -> some View {
         let widens = !dynamicTypeSize.isAccessibilitySize
         let widestRow = naturalRowWidths.values.max() ?? 0
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
+        // A row's width where the tree is as wide as the screen, inside the tree's own padding.
+        let screenRowWidth = viewport.width > 0 ? viewport.width - .space100 - .space100 : nil
         let entries = drag == nil ? [] : ListsBrowsingDrag.entries(of: browsing.items)
         let lifted = drag?.lifted(among: entries) ?? []
         let insertion = drag?.insertion(among: entries)
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(browsing.items) { item in
                 let mark = insertion?.id == item.id ? insertion?.edge : nil
-                self.item(item, widens: widens, mark: mark, isLifted: lifted.contains(item.id))
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named(Self.treeSpace))
-                    } action: { [geometry] frame in
-                        geometry.frames[item.id] = frame
-                    }
-                    // A row the lazy stack let go reports nothing more, so its frame goes with it.
-                    .onDisappear { [geometry] in geometry.frames[item.id] = nil }
+                self.item(
+                    item, widens: widens, screenRowWidth: screenRowWidth, mark: mark,
+                    isLifted: lifted.contains(item.id)
+                )
+                // A row the lazy stack let go reports nothing more, so its frame goes with it.
+                .onDisappear { [geometry] in geometry.frames[item.id] = nil }
             }
         }
         .padding(.top, .space300)
@@ -181,7 +191,7 @@ struct ListsBrowsingView: View {
         // The drag is UIKit's long press, enabled in edit mode while no name field is open, where no row has a menu.
         .background {
             ListsDragGesture(isEnabled: browsing.dragsRows, isRowLifted: drag != nil) { phase in
-                pressChanged(phase)
+                pressChanged(phase, indent: indent)
             }
         }
         #endif
@@ -190,43 +200,61 @@ struct ListsBrowsingView: View {
 
     /// One row of the tree, through the one switch over its kinds, every case drawn and none by `default`
     /// (`docs/style.md`, "Views"), with the drag's insertion mark where the lifted row would land and the lifted block
-    /// dimmed where it stands.
+    /// dimmed where it stands. Each row reports its frame as it is drawn, inside the gap above an area, so that the
+    /// drag lifts a row only from the row itself and holds its card where the finger took it. A name field's row is as
+    /// wide as the screen, a list's wider only where its indent and its field need it.
     @ViewBuilder private func item(
-        _ item: TaskViewList.Model.Browsing.Item, widens: Bool, mark: ListRowInsertionEdge?, isLifted: Bool
+        _ item: TaskViewList.Model.Browsing.Item, widens: Bool, screenRowWidth: CGFloat?,
+        mark: ListRowInsertionEdge?, isLifted: Bool
     ) -> some View {
         let level = drag?.depth ?? 0
         switch item.kind {
         case .area(let rule):
             areaRule(rule)
+                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
         case .areaRow(let row):
             areaRow(row, isLifted: isLifted)
                 .insertionMark(mark, level: level)
+                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
                 .padding(.top, .space.betweenGroups)
         case .list(let list):
             NaturalMinWidth(enabled: widens) {
                 listRow(list)
                     .dimmed(isLifted)
-                Color.clear
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { naturalWidth in
-                        if naturalWidth > 0 {
-                            let needed = naturalWidth + .space100 + .space100
-                            if naturalRowWidths[item.id] != needed {
-                                naturalRowWidths[item.id] = needed
-                            }
-                        } else {
-                            naturalRowWidths.removeValue(forKey: item.id)
-                        }
-                    }
+                naturalWidthProbe(of: item.id)
             }
             .insertionMark(mark, level: level)
+            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
         case .listField(let list):
-            ListsListNameRow(list, send: send)
+            NaturalMinWidth(enabled: widens, minimum: screenRowWidth) {
+                ListsListNameRow(list, send: send)
+                naturalWidthProbe(of: item.id)
+            }
+            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
         case .areaField(let field):
             ListsAreaNameLine(field, send: send)
+                .frame(width: screenRowWidth, alignment: .leading)
+                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
                 .padding(.top, .space.betweenGroups)
         }
+    }
+
+    /// A row's second subview in `NaturalMinWidth`, which reports the row's natural width, with the tree's padding, for
+    /// the tree's width.
+    private func naturalWidthProbe(of id: ViewID) -> some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { naturalWidth in
+                if naturalWidth > 0 {
+                    let needed = naturalWidth + .space100 + .space100
+                    if naturalRowWidths[id] != needed {
+                        naturalRowWidths[id] = needed
+                    }
+                } else {
+                    naturalRowWidths.removeValue(forKey: id)
+                }
+            }
     }
 
     private func areaRule(_ rule: TaskViewList.Model.Browsing.AreaRule) -> some View {
@@ -244,13 +272,18 @@ struct ListsBrowsingView: View {
         .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
     }
 
-    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the grip at its end.
+    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the decorative grip
+    /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
+    /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
+    /// stub.
     private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, isLifted: Bool) -> some View {
         WestronUI.ListRow(level: 0, action: { send(row.selectAction) }) {
             WestronUI.Rule(row.label)
         } trailing: {
             WestronUI.Icon(.grip)
+                .foregroundStyle(.icon.tertiary)
         }
+        .listRowPinsTrailing(false)
         .dimmed(isLifted)
     }
 
@@ -307,6 +340,7 @@ struct ListsBrowsingView: View {
                     .category(list.category)
             } trailing: {
                 WestronUI.Icon(.grip)
+                    .foregroundStyle(.icon.tertiary)
             }
         } else {
             WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
@@ -320,45 +354,22 @@ struct ListsBrowsingView: View {
 
     // MARK: The drag
 
-    /// The lifted row's card, carried under the finger across the part of the tree on screen: a static `ListRow` on a
-    /// dragged `Surface`, as `ListRow`'s contract says a drag carries a row, the list's tile, its title and the grip, or
-    /// the area's labelled rule and the grip. It takes no touch and says nothing to assistive technology.
+    /// The lifted row's card, carried under the finger across the part of the tree on screen. It takes no touch and
+    /// says nothing to assistive technology.
     @ViewBuilder private var card: some View {
         if let drag, let item = browsing.items.first(where: { $0.id == drag.id }) {
-            Group {
-                switch item.kind {
-                case .list(let list):
-                    WestronUI.ListRow(level: 0) {
-                        Text(list.title)
-                            .lineLimit(1)
-                    } leading: {
-                        IconTile(list.icon)
-                            .category(list.category)
-                    } trailing: {
-                        WestronUI.Icon(.grip)
-                    }
-                case .areaRow(let row):
-                    WestronUI.ListRow(level: 0) {
-                        WestronUI.Rule(row.label)
-                    } trailing: {
-                        WestronUI.Icon(.grip)
-                    }
-                case .area, .listField, .areaField:
-                    EmptyView()
-                }
-            }
-            .surface(.dragged)
-            .padding(.horizontal, .space100)
-            .frame(width: viewport.width)
-            .offset(x: cardLeading, y: drag.location.y - drag.grabOffset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            ListsDragCard(kind: item.kind)
+                .padding(.horizontal, .space100)
+                .frame(width: viewport.width)
+                .offset(x: cardLeading, y: drag.location.y - drag.grabOffset)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
     #if os(iOS)
     /// One stage of the long press, handed to the drag, whose release sends its one drop.
-    private func pressChanged(_ phase: ListsDrag.Phase) {
+    private func pressChanged(_ phase: ListsDrag.Phase, indent: CGFloat) {
         let (next, drop) = ListsBrowsingDrag.after(
             phase, from: drag, among: ListsBrowsingDrag.entries(of: browsing.items), frames: geometry.frames,
             indent: indent
@@ -513,6 +524,52 @@ private extension View {
             self
         }
     }
+
+    /// Reports the row's frame in the tree's coordinate space to the geometry the drag and the scroll to a field read.
+    func reportsFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
+        onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(space))
+        } action: { frame in
+            geometry.frames[id] = frame
+        }
+    }
+}
+
+/// The card the edit mode's drag carries under the finger: a static `ListRow` on a dragged `Surface`, as `ListRow`'s
+/// contract says a drag carries a row, the list's tile, its title and the decorative grip, or the area's labelled rule
+/// and the grip. The card is as wide as the screen and floats over the tree, so its row pins nothing to the tree's
+/// sideways scroll and lays its title out across its width.
+struct ListsDragCard: View {
+    let kind: TaskViewList.Model.Browsing.Kind
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .list(let list):
+                WestronUI.ListRow(level: 0) {
+                    Text(list.title)
+                        .lineLimit(1)
+                } leading: {
+                    IconTile(list.icon)
+                        .category(list.category)
+                } trailing: {
+                    WestronUI.Icon(.grip)
+                        .foregroundStyle(.icon.tertiary)
+                }
+            case .areaRow(let row):
+                WestronUI.ListRow(level: 0) {
+                    WestronUI.Rule(row.label)
+                } trailing: {
+                    WestronUI.Icon(.grip)
+                        .foregroundStyle(.icon.tertiary)
+                }
+            case .area, .listField, .areaField:
+                EmptyView()
+            }
+        }
+        .listRowPinsTrailing(false)
+        .surface(.dragged)
+    }
 }
 
 /// A row's or a rule's native context menu where the model gives one, and none in edit mode, where the long press is
@@ -556,12 +613,14 @@ private struct HiddenBottomBarBackground: ViewModifier {
 #endif
 
 /// Ensures a row in a `LazyVStack` never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
-/// while still expanding to fill any wider width the stack proposes. Places an optional zero-height second subview
-/// at the unexpanded ideal width so the caller can observe natural width changes without re-rendering the row.
+/// while still expanding to fill any wider width the stack proposes, or the `minimum` width where one is given in
+/// place of what the stack proposes. Places an optional zero-height second subview at the unexpanded ideal width so
+/// the caller can observe natural width changes without re-rendering the row.
 /// At accessibility text sizes (`enabled == false`), passes the stack's proposal through unchanged so titles wrap
 /// to the viewport width and sizes the probe to zero.
 private struct NaturalMinWidth: Layout {
     let enabled: Bool
+    var minimum: CGFloat?
 
     func makeCache(subviews: Subviews) -> CGFloat? { nil }
 
@@ -573,7 +632,7 @@ private struct NaturalMinWidth: Layout {
         }
         let ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
         cache = ideal.width
-        let width = max(proposal.width ?? 0, ideal.width)
+        let width = max(minimum ?? proposal.width ?? 0, ideal.width)
         return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
     }
 

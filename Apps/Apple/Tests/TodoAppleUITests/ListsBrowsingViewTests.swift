@@ -500,6 +500,55 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(harness.textField(placeholder: "AREA") != nil, "the new area's westron field is drawn")
 }
 
+/// In a tree a deep branch widens past the screen, a shallow list's name field stays inside the screen instead of
+/// stretching to the tree's width, and a deep list's field, which its indent pushes past the screen's edge, is scrolled
+/// sideways into sight as it opens.
+@MainActor
+@Test func listsNameFieldsStayInSightInATreeWiderThanTheScreen() throws {
+    let store = try makeBrowsingStore()
+    var parent: ViewID?
+    for depth in 0..<16 {
+        let title = depth == 15 ? "Deeply nested project list with a very long title" : "Branch \(depth)"
+        parent = try store.createView(NewTaskView(title: title, parent: parent))
+    }
+    let deepest = try #require(parent)
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 400)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    harness.send(.renameMenuItemChosen(deepest))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.width > 392 + 100, "the deepest list's field widened the tree to \(document.frame.width)")
+    let deep = try #require(harness.textField(placeholder: "List name"), "the deepest list's field is drawn")
+    let deepFrame = deep.convert(deep.bounds, to: nil)
+    #expect(
+        deepFrame.minX >= -1 && deepFrame.maxX <= 392 + 1,
+        "the deepest list's field stands at \(deepFrame.minX)...\(deepFrame.maxX) pt, out of the 392 pt screen"
+    )
+
+    harness.send(.titleFieldCancelled)
+    harness.send(.renameMenuItemChosen(BuiltInTaskViews.inbox))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(document.frame.width > 392 + 100, "the tree is still wider than the screen; this is the setup")
+    let shallow = try #require(harness.textField(placeholder: "List name"), "Inbox's field is drawn")
+    let shallowFrame = shallow.convert(shallow.bounds, to: nil)
+    #expect(
+        shallowFrame.minX >= -1 && shallowFrame.maxX <= 392 + 1,
+        "Inbox's field stands at \(shallowFrame.minX)...\(shallowFrame.maxX) pt, out of the 392 pt screen"
+    )
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private let height: CGFloat

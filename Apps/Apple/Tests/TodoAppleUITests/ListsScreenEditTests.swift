@@ -212,3 +212,227 @@ extension TypingInAWindow {
         }
     }
 }
+
+// The edit mode's rows as they are drawn (#270, the review of PR #272): the area's rule across its row, the grips in the
+// decorative icon's ink, and the frames the drag reads, measured on the rows and not on the gaps above them.
+
+/// The edit mode's model of a store with a named area and an unnamed one, each with a list.
+@MainActor private func editModeModule() throws -> (module: TaskViewList, work: ViewID) {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Home", parent: unnamed, color: .orange, icon: "house"))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+    return (module, work)
+}
+
+/// In edit mode each area's row draws its labelled rule's line across the row to the grip, "WORK" and the unnamed
+/// "AREA" alike: two thin lines cross the middle of the screen, where a list's row draws only words.
+@MainActor
+@Test func theAreaRowsRuleCrossesTheRowToTheGrip() throws {
+    let (module, _) = try editModeModule()
+    let picture = try Picture(of: ListsScreen(model: module.model, send: { _ in }), width: 392, height: 700)
+    let lines = picture.thinLines(across: 140..<320)
+    #expect(lines.count == 2, "the two area rows drew \(lines.count) lines across their middle: \(lines)")
+}
+
+/// The lifted area's card draws its rule across the card to the grip, though the tree it is carried over pins its rows'
+/// trailing ends; the lifted list's card draws its grip in the decorative icon's ink, softer than its title.
+@MainActor
+@Test func theLiftedCardsRuleCrossesTheCardAndItsGripIsSoft() throws {
+    let (module, work) = try editModeModule()
+    let items = module.model.browsing.items
+    let area = try #require(items.first { $0.id == work })
+    let areaCard = try Picture(
+        of: ListsDragCard(kind: area.kind).listRowPinsTrailing().padding(.vertical, 20), width: 392, height: 100
+    )
+    let lines = areaCard.thinLines(across: 140..<320)
+    #expect(lines.count == 1, "the lifted area's card drew \(lines.count) lines across its middle: \(lines)")
+
+    let home = try #require(items.first { item in
+        if case .list(let list) = item.kind { return list.title == "Home" }
+        return false
+    })
+    let listCard = try Picture(
+        of: ListsDragCard(kind: home.kind).listRowPinsTrailing().padding(16), width: 392, height: 76
+    )
+    // Inside the card, left of the tile, and the card's middle rows, clear of its rounded corners and its shadow.
+    let ground = (x: 20, y: 38)
+    let title = listCard.strongestInk(x: 56..<200, y: 30..<46, against: ground)
+    let grip = listCard.strongestInk(x: 300..<370, y: 30..<46, against: ground)
+    #expect(grip > 0, "the card drew its grip")
+    #expect(grip * 10 < title * 8, "the card's grip is drawn as strongly as its title: \(grip) against \(title)")
+}
+
+/// In edit mode every row's grip is drawn in `icon.tertiary`, the decorative icon's ink, softer than the titles' ink.
+@MainActor
+@Test func theEditModesGripsAreDrawnInTheDecorativeIconsInk() throws {
+    let (module, _) = try editModeModule()
+    let picture = try Picture(of: ListsScreen(model: module.model, send: { _ in }), width: 392, height: 700)
+    let ground = (x: 2, y: 2)
+    let title = picture.strongestInk(x: 56..<200, y: 0..<700, against: ground)
+    let grip = picture.strongestInk(x: 300..<360, y: 0..<700, against: ground)
+    #expect(grip > 0, "the rows drew their grips")
+    #expect(grip * 10 < title * 8, "the grips are drawn as strongly as the titles: \(grip) against \(title)")
+}
+
+/// The frame the drag reads for an area's row is the row itself and not the gap above it: a press in the gap lifts
+/// nothing, and a press on the row holds the card as far below its top as the finger is below the row's top.
+@MainActor
+@Test func anAreaRowLiftsByItsRowAndNotByTheGapAboveIt() throws {
+    let (module, work) = try editModeModule()
+    let geometry = ListsBrowsingDrag.Geometry()
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(
+        rootView: ListsBrowsingView(browsing: module.model.browsing, send: { _ in }, geometry: geometry)
+            .frame(width: 392, height: 700)
+    )
+    window.orderFront(nil)
+    defer { window.close() }
+    for _ in 0..<10 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    let above = try #require(geometry.frames[BuiltInTaskViews.trash], "Trash, the row above Work, reported its frame")
+    #expect(geometry.frames[work] != nil, "Work's row reported its frame")
+    let entries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    func lift(at y: CGFloat) -> ListsBrowsingDrag? {
+        ListsBrowsingDrag.after(
+            .began(CGPoint(x: 100, y: y)), from: nil, among: entries, frames: geometry.frames, indent: .space300
+        ).drag
+    }
+
+    let gap = lift(at: above.maxY + CGFloat.space.betweenGroups / 2)
+    #expect(gap == nil, "a press in the gap above Work lifted \(String(describing: gap?.id))")
+
+    let rowTop = above.maxY + CGFloat.space.betweenGroups
+    let lifted = try #require(lift(at: rowTop + 10), "a press on Work's row lifts it")
+    #expect(lifted.id == work)
+    #expect(abs(lifted.grabOffset - 10) < 1, "the card stands \(lifted.grabOffset - 10) pt off the finger")
+}
+
+/// A long area name scrolls inside its field: the field stays inside its row and leaves the row's line on the screen.
+@MainActor
+@Test func aLongAreaNameStaysInsideItsRow() throws {
+    let (module, work) = try editModeModule()
+    _ = module.send(.action(.rowSelected(work)))
+    _ = module.send(.action(.titleFieldChanged(String(repeating: "Quarterly planning ", count: 6))))
+    let field = try #require(module.model.browsing.items.lazy.compactMap { item in
+        if case .areaField(let field) = item.kind { return field }
+        return nil
+    }.first, "Work's field is open")
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 80), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: ListsAreaNameLine(field, send: { _ in }).frame(width: 392))
+    window.orderFront(nil)
+    defer { window.close() }
+    for _ in 0..<10 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    var views: [NSView] = window.contentView.map { [$0] } ?? []
+    var drawn: NSTextField?
+    while let view = views.popLast() {
+        if let found = view as? NSTextField, found.isEditable, found.placeholderString == "AREA" { drawn = found }
+        views.append(contentsOf: view.subviews)
+    }
+    let textField = try #require(drawn, "the area's field is drawn")
+    let frame = textField.convert(textField.bounds, to: nil)
+    #expect(
+        frame.maxX <= 392 - CGFloat.size.target.minimum,
+        "the long name's field reaches \(frame.maxX) pt of the 392 pt row and leaves no line beside it"
+    )
+}
+
+/// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
+@MainActor private struct Picture {
+    private let width: Int
+    private let height: Int
+    private let scale: Int
+    private let bytes: [UInt8]
+
+    init(of view: some View, width: CGFloat, height: CGFloat) throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height), styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        let hosting = NSHostingView(rootView: view.frame(width: width, height: height))
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let image = try #require(rep.cgImage)
+        self.width = image.width
+        self.height = image.height
+        scale = max(1, image.width / Int(width))
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        self.bytes = bytes
+    }
+
+    /// How far two pixels stand apart, the largest difference of a channel; a pixel's row counts from the top.
+    private func distance(_ a: (x: Int, y: Int), _ b: (x: Int, y: Int)) -> Int {
+        let first = (a.y * width + a.x) * 4
+        let second = (b.y * width + b.x) * 4
+        return (0..<3).map { abs(Int(bytes[first + $0]) - Int(bytes[second + $0])) }.max() ?? 0
+    }
+
+    /// The strongest ink in the region, in points, against the ground at the point.
+    func strongestInk(x: Range<Int>, y: Range<Int>, against ground: (x: Int, y: Int)) -> Int {
+        let ground = (x: ground.x * scale, y: ground.y * scale)
+        var strongest = 0
+        for row in (y.lowerBound * scale)..<min(height, y.upperBound * scale) {
+            for column in (x.lowerBound * scale)..<min(width, x.upperBound * scale) {
+                strongest = max(strongest, distance((column, row), ground))
+            }
+        }
+        return strongest
+    }
+
+    /// Where a thin line crosses the whole span, in points: the pixel rows that differ across the span from the pixels
+    /// four points above them, which match those four points below, gathered into one line per run of rows.
+    func thinLines(across span: Range<Int>) -> [Int] {
+        let reach = 4 * scale
+        var lines: [Int] = []
+        var previous: Int?
+        for row in reach..<(height - reach) {
+            let columns = (span.lowerBound * scale)..<(span.upperBound * scale)
+            let crossed = columns.filter { column in
+                distance((column, row), (column, row - reach)) > 6
+                    && distance((column, row - reach), (column, row + reach)) < 4
+            }.count
+            if crossed * 10 >= columns.count * 9 {
+                if previous.map({ $0 + 1 }) != row { lines.append(row / scale) }
+                previous = row
+            }
+        }
+        return lines
+    }
+}

@@ -6,17 +6,14 @@ import WestronUI
 /// The composition `renaming-list-row` of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"; #270): the list's
 /// `IconTile` beside a framed `TextField`, "List name", at the row's own indent, which a list's row is replaced by while
 /// it is renamed, since a control in a `ListRow`'s title would fold into the row's one element. The indent, the padding
-/// and the gap are `ListRow`'s own metrics (`container.paddingHorizontal`, `container.indent` per level,
-/// `container.gap`, `container.paddingVertical`), scaled as the row's text is. The sentence that refused an empty name
+/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`), and the vertical padding `container.paddingVertical`,
+/// scaled at every text size. The field is at least a finger's target wide. The sentence that refused an empty name
 /// stands under the field, in `footnote.regular` and `status.danger.text`, since a `TextField` has no error state of its
 /// own.
 struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
     private let send: (TaskViewList.UserAction) -> Void
 
-    @ScaledMetric(relativeTo: .body) private var padding: CGFloat = .space150
-    @ScaledMetric(relativeTo: .body) private var indent: CGFloat = .space300
-    @ScaledMetric(relativeTo: .body) private var gap: CGFloat = .space150
     @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
 
     init(_ list: TaskViewList.Model.Browsing.ListField, send: @escaping (TaskViewList.UserAction) -> Void) {
@@ -25,24 +22,27 @@ struct ListsListNameRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: gap) {
-            IconTile(list.icon)
-                .category(list.category)
-            VStack(alignment: .leading, spacing: .space50) {
-                ListsNameField(list.field, variant: .framed, send: send)
-                if let error = list.error {
-                    Text(error)
-                        .textRole(.footnote.regular)
-                        .foregroundStyle(.status.danger.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onAppear { AccessibilityNotification.Announcement(error).post() }
+        ListsRowSpacingReader { spacing in
+            HStack(alignment: .firstTextBaseline, spacing: spacing.gap) {
+                IconTile(list.icon)
+                    .category(list.category)
+                VStack(alignment: .leading, spacing: .space50) {
+                    ListsNameField(list.field, variant: .framed, send: send)
+                        .frame(minWidth: .size.target.minimum)
+                    if let error = list.error {
+                        Text(error)
+                            .textRole(.footnote.regular)
+                            .foregroundStyle(.status.danger.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onAppear { AccessibilityNotification.Announcement(error).post() }
+                    }
                 }
             }
+            .padding(.leading, spacing.padding + CGFloat(list.level) * spacing.indent)
+            .padding(.trailing, spacing.padding)
+            .padding(.vertical, paddingVertical)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
         }
-        .padding(.leading, padding + CGFloat(list.level) * indent)
-        .padding(.trailing, padding)
-        .padding(.vertical, paddingVertical)
-        .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
     }
 }
 
@@ -50,12 +50,13 @@ struct ListsListNameRow: View {
 /// inline TextField in the label's place while it is named"; #270): an inline `TextField`, "Area name", holding the
 /// area's name as it is stored, with "AREA" as its placeholder, in the label's place, in `heading.overline` and
 /// `text.secondary`, then the rule's unlabelled line across the rest of the row. The field hugs its text, at least a
-/// finger's target wide, and stands far enough from the line for westron's focus ring around it.
+/// finger's target wide and no wider than the row leaves it beside a finger's target of the line, so that a long name
+/// scrolls inside the field and the line stays on the screen; it stands far enough from the line for westron's focus
+/// ring around it.
 struct ListsAreaNameLine: View {
     private let field: TaskViewList.Model.Browsing.Field
     private let send: (TaskViewList.UserAction) -> Void
 
-    @ScaledMetric(relativeTo: .body) private var padding: CGFloat = .space150
     @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
 
     init(_ field: TaskViewList.Model.Browsing.Field, send: @escaping (TaskViewList.UserAction) -> Void) {
@@ -64,17 +65,73 @@ struct ListsAreaNameLine: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: .space150) {
-            ListsNameField(field, variant: .inline, send: send)
-                .textRole(.heading.overline)
-                .foregroundStyle(.text.secondary)
-                .fixedSize(horizontal: true, vertical: false)
+        ListsRowSpacingReader { spacing in
+            HStack(alignment: .center, spacing: .space150) {
+                ListsHuggingWidth {
+                    ListsNameField(field, variant: .inline, send: send)
+                        .textRole(.heading.overline)
+                        .foregroundStyle(.text.secondary)
+                }
                 .frame(minWidth: .size.target.minimum, alignment: .leading)
-            WestronUI.Rule()
+                .layoutPriority(1)
+                WestronUI.Rule()
+                    .frame(minWidth: .size.target.minimum)
+            }
+            .padding(.horizontal, spacing.padding)
+            .padding(.vertical, paddingVertical)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
         }
-        .padding(.horizontal, padding)
-        .padding(.vertical, paddingVertical)
-        .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+    }
+}
+
+/// `ListRow`'s horizontal metrics, `container.paddingHorizontal`, `container.indent` per level and `container.gap`, as
+/// the row scales them with the body text: no further than `xxxLarge`, so that at the accessibility text sizes a row the
+/// Lists screen draws of its own, a name field's, stands in the column of the `ListRow`s around it, and the drag counts
+/// the finger's sideways travel in the rows' own indent.
+struct ListsRowSpacing {
+    let padding: CGFloat
+    let indent: CGFloat
+    let gap: CGFloat
+}
+
+/// Hands its content `ListsRowSpacing`, read under the text size capped at `xxxLarge`, as westron's `ListRow` reads its
+/// own, the content laid out under the person's own text size.
+struct ListsRowSpacingReader<Content: View>: View {
+    @ViewBuilder let content: (ListsRowSpacing) -> Content
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        ListsCappedRowSpacing(size: size, content: content)
+            .environment(\.dynamicTypeSize, min(size, .xxxLarge))
+    }
+}
+
+private struct ListsCappedRowSpacing<Content: View>: View {
+    let size: DynamicTypeSize
+    let content: (ListsRowSpacing) -> Content
+
+    @ScaledMetric(relativeTo: .body) private var padding: CGFloat = .space150
+    @ScaledMetric(relativeTo: .body) private var indent: CGFloat = .space300
+    @ScaledMetric(relativeTo: .body) private var gap: CGFloat = .space150
+
+    var body: some View {
+        content(ListsRowSpacing(padding: padding, indent: indent, gap: gap))
+            .environment(\.dynamicTypeSize, size)
+    }
+}
+
+/// Gives its one subview its ideal width, the width of its text, as `fixedSize` would, but no wider than the width
+/// offered.
+private struct ListsHuggingWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let ideal = subview.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+        let width = min(ideal.width, proposal.width ?? ideal.width)
+        return subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
     }
 }
 
