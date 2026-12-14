@@ -155,8 +155,8 @@ extension TaskViewList.Model {
             public let add: ToolbarMenu
         }
 
-        /// The bottom toolbar in edit mode (Variant 1 of the prototype): Done at the leading edge, no search, and the
-        /// neutral `Add` menu with New list and New area at the trailing edge.
+        /// The bottom toolbar in edit mode (Variant 1 of the prototype, Done moved by the owner, #275): no More and no
+        /// search, the neutral `Add` menu with New list and New area, and Done right of it at the trailing edge.
         public struct EditingBar: Equatable, Sendable {
             public let done: ToolbarButton
             public let add: ToolbarMenu
@@ -365,8 +365,8 @@ extension TaskViewList {
         ])
     )
 
-    /// Edit mode's bar, Variant 1 of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"): Done, the check that
-    /// ends edit mode, and the neutral "+" menu, without New task while editing.
+    /// Edit mode's bar, Variant 1 of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename") with Done at the trailing
+    /// edge (#275): the neutral "+" menu, without New task while editing, and Done, the check that ends edit mode.
     private static let browsingEditingBar = Model.Browsing.EditingBar(
         done: Model.Browsing.ToolbarButton(label: "Done", icon: .check, action: .doneButtonTapped),
         add: Model.Browsing.ToolbarMenu(

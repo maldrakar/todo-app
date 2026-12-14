@@ -11,7 +11,7 @@ import UIKit
 /// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s
 /// with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the
 /// native iOS system `.bottomBar` toolbar (#258). In edit mode every row ends with the grip and no row has a menu, a tap
-/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is Done and "+" (#270). A
+/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is "+" and Done (#270, #275). A
 /// row being renamed is drawn as its name field (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it
 /// opens. Once no view is left, the empty state stands where the tree would (westron's `patterns/empty-state.md`; #269),
 /// with the same bar and status line.
@@ -20,6 +20,9 @@ struct ListsBrowsingView: View {
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
 
@@ -68,6 +71,20 @@ struct ListsBrowsingView: View {
             .toolbar { bottomToolbar }
             .modifier(HiddenBottomBarBackground())
             #endif
+            .animation(reduceMotion ? .fade : .move, value: isEditing)
+    }
+
+    private var isEditing: Bool {
+        if case .editing = browsing.bar { true } else { false }
+    }
+
+    /// Structural state of the tree that drives westron motion — changes on mode switch, reorder, insert/delete,
+    /// collapse/expand, field open/close, and refusal display, never on keystrokes inside an open field.
+    private struct TreeMotion: Equatable {
+        let entries: [ListsBrowsingDrag.Entry]
+        let renaming: ViewID?
+        let isEditing: Bool
+        let hasFieldError: Bool
     }
 
     /// The tree, or the empty state where no row is.
@@ -106,7 +123,13 @@ struct ListsBrowsingView: View {
         guard let id, viewport.height > 0 else { return }
         let isWide = naturalRowWidths[id] ?? 0 > viewport.width
         if !isWide, let frame = geometry.frames[id], geometry.shows(frame, in: viewport.height) { return }
+        #if os(iOS)
+        withAnimation(reduceMotion ? nil : .move) {
+            scroller.scrollTo(id, anchor: isWide ? .trailing : .leading)
+        }
+        #else
         scroller.scrollTo(id, anchor: isWide ? .trailing : .leading)
+        #endif
     }
 
     /// The tree's own coordinate space, in which the rows report their frames and the drag's finger is read.
@@ -145,16 +168,22 @@ struct ListsBrowsingView: View {
         }
     }
 
-    /// The tree, every row reporting its frame to the drag, with the indent the finger's sideways travel is counted in.
+    /// The tree, every row reporting its frame to the drag, with `ListRow`'s horizontal metrics.
     private func tree(indent: CGFloat) -> some View {
         let widens = !dynamicTypeSize.isAccessibilitySize
         let widestRow = naturalRowWidths.values.max() ?? 0
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
         // A row's width where the tree is as wide as the screen, inside the tree's own padding.
         let screenRowWidth = viewport.width > 0 ? viewport.width - .space100 - .space100 : nil
-        let entries = drag == nil ? [] : ListsBrowsingDrag.entries(of: browsing.items)
+        let entries = ListsBrowsingDrag.entries(of: browsing.items)
         let lifted = drag?.lifted(among: entries) ?? []
         let insertion = drag?.insertion(among: entries)
+        let treeMotion = TreeMotion(
+            entries: entries,
+            renaming: browsing.renaming,
+            isEditing: isEditing,
+            hasFieldError: ListsBrowsingDrag.hasFieldError(in: browsing.items)
+        )
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(browsing.items) { item in
                 let mark = insertion?.id == item.id ? insertion?.edge : nil
@@ -163,9 +192,13 @@ struct ListsBrowsingView: View {
                     isLifted: lifted.contains(item.id)
                 )
                 // A row the lazy stack let go reports nothing more, so its frame goes with it.
-                .onDisappear { [geometry] in geometry.frames[item.id] = nil }
+                .onDisappear { [geometry] in
+                    geometry.frames[item.id] = nil
+                    geometry.gripCopies[item.id] = nil
+                }
             }
         }
+        .animation(reduceMotion ? .fade : .move, value: treeMotion)
         .padding(.top, .space300)
         .padding(.horizontal, .space100)
         .padding(.bottom, .space200)
@@ -174,7 +207,10 @@ struct ListsBrowsingView: View {
             alignment: .topLeading
         )
         .frame(minHeight: viewport.height, alignment: .topLeading)
-        .overlay(alignment: .topLeading) { card }
+        .overlay(alignment: .topLeading) {
+            card
+                .animation(reduceMotion ? .fade : .press, value: drag?.id)
+        }
         .listRowPinsTrailing()
         #if !os(watchOS)
         .disclosureAlignsLeaves()
@@ -187,10 +223,24 @@ struct ListsBrowsingView: View {
             geometry.contentTop = origin.y
         }
         #if os(iOS)
-        .background { BrowsingHorizontalSwipeGuard() }
-        // The drag is UIKit's long press, enabled in edit mode while no name field is open, where no row has a menu.
+        .background { BrowsingHorizontalSwipeGuard(isEnabled: drag == nil) }
+        // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
+        // edit mode while no name field is open, where no row has a menu.
         .background {
-            ListsDragGesture(isEnabled: browsing.dragsRows, isRowLifted: drag != nil) { phase in
+            ListsDragGesture(
+                isEnabled: browsing.dragsRows,
+                isRowLifted: drag != nil,
+                canStartImmediateDrag: { point in
+                    ListsBrowsingDrag.isInGripTarget(
+                        point,
+                        among: ListsBrowsingDrag.entries(of: browsing.items),
+                        frames: geometry.frames,
+                        gripFrames: geometry.gripFrames(in: layoutDirection),
+                        layoutDirection: layoutDirection,
+                        minimumTarget: .size.target.minimum
+                    )
+                }
+            ) { phase in
                 pressChanged(phase, indent: indent)
             }
         }
@@ -212,30 +262,36 @@ struct ListsBrowsingView: View {
         case .area(let rule):
             areaRule(rule)
                 .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
+                .padding(.top, .space.betweenGroups)
+                .transition(.opacity)
         case .areaRow(let row):
-            areaRow(row, isLifted: isLifted)
+            areaRow(row, id: item.id, isLifted: isLifted)
                 .insertionMark(mark, level: level)
                 .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
                 .padding(.top, .space.betweenGroups)
+                .transition(.opacity)
         case .list(let list):
             NaturalMinWidth(enabled: widens) {
-                listRow(list)
+                listRow(list, id: item.id)
                     .dimmed(isLifted)
                 naturalWidthProbe(of: item.id)
             }
             .insertionMark(mark, level: level)
             .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
+            .transition(.opacity)
         case .listField(let list):
             NaturalMinWidth(enabled: widens, minimum: screenRowWidth) {
                 ListsListNameRow(list, send: send)
                 naturalWidthProbe(of: item.id)
             }
             .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
+            .transition(.asymmetric(insertion: .opacity, removal: .identity))
         case .areaField(let field):
             ListsAreaNameLine(field, send: send)
                 .frame(width: screenRowWidth, alignment: .leading)
                 .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
                 .padding(.top, .space.betweenGroups)
+                .transition(.asymmetric(insertion: .opacity, removal: .identity))
         }
     }
 
@@ -258,36 +314,42 @@ struct ListsBrowsingView: View {
     }
 
     private func areaRule(_ rule: TaskViewList.Model.Browsing.AreaRule) -> some View {
-        Group {
-            if let label = rule.label {
-                WestronUI.Rule(label)
-            } else {
-                WestronUI.Rule()
+        ListsRowSpacingReader { spacing in
+            Group {
+                if let label = rule.label {
+                    WestronUI.Rule(label)
+                } else {
+                    WestronUI.Rule()
+                }
             }
+            .padding(.horizontal, spacing.padding)
+            .padding(.vertical, areaPaddingVertical)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+            .contentShape(Rectangle())
+            .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
         }
-        .padding(.top, .space.betweenGroups)
-        .padding(.horizontal, .space150)
-        .padding(.bottom, .space100)
-        .contentShape(Rectangle())
-        .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
     }
 
     /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the decorative grip
     /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
     /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
     /// stub.
-    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, isLifted: Bool) -> some View {
-        WestronUI.ListRow(level: 0, action: { send(row.selectAction) }) {
+    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, id: ViewID, isLifted: Bool) -> some View {
+        WestronUI.ListRow(level: 0, action: {
+            guard drag == nil else { return }
+            send(row.selectAction)
+        }) {
             WestronUI.Rule(row.label)
         } trailing: {
             WestronUI.Icon(.grip)
                 .foregroundStyle(.icon.tertiary)
+                .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
         }
         .listRowPinsTrailing(false)
         .dimmed(isLifted)
     }
 
-    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
         #if !os(watchOS)
         if let toggleAction = list.toggleAction {
             DisclosureGroup(
@@ -302,53 +364,48 @@ struct ListsBrowsingView: View {
             ) {
                 EmptyView()
             } label: {
-                row(list)
+                row(list, id: id)
             }
         } else {
-            row(list)
+            row(list, id: id)
         }
         #else
-        row(list)
+        row(list, id: id)
         #endif
     }
 
-    private func row(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
-        rowContent(list)
+    private func row(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
+        rowContent(list, id: id)
             .selected(list.isSelected)
             .modifier(BrowsingContextMenu(menu: list.menu, send: send))
     }
 
-    @ViewBuilder private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
-        let title = Text(list.title)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-        if let count = list.count {
-            WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
-                title
-            } leading: {
-                IconTile(list.icon)
-                    .category(list.category)
-            } trailing: {
-                Text(count)
-                    .textRole(.subheadline.regular)
-                    .foregroundStyle(.text.secondary)
+    private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
+        WestronUI.ListRow(level: list.level, action: {
+            guard drag == nil else { return }
+            send(list.selectAction)
+        }) {
+            Text(list.title)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        } leading: {
+            IconTile(list.icon)
+                .category(list.category)
+        } trailing: {
+            ZStack {
+                if let count = list.count {
+                    Text(count)
+                        .textRole(.subheadline.regular)
+                        .foregroundStyle(.text.secondary)
+                        .transition(.opacity)
+                } else if list.showsGrip {
+                    WestronUI.Icon(.grip)
+                        .foregroundStyle(.icon.tertiary)
+                        .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
+                        .transition(.opacity)
+                }
             }
-        } else if list.showsGrip {
-            WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
-                title
-            } leading: {
-                IconTile(list.icon)
-                    .category(list.category)
-            } trailing: {
-                WestronUI.Icon(.grip)
-                    .foregroundStyle(.icon.tertiary)
-            }
-        } else {
-            WestronUI.ListRow(level: list.level, action: { send(list.selectAction) }) {
-                title
-            } leading: {
-                IconTile(list.icon)
-                    .category(list.category)
-            }
+            .animation(.fade, value: list.showsGrip)
+            .animation(.fade, value: list.count)
         }
     }
 
@@ -364,12 +421,14 @@ struct ListsBrowsingView: View {
                 .offset(x: cardLeading, y: drag.location.y - drag.grabOffset)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+                .transition(.opacity)
         }
     }
 
     #if os(iOS)
-    /// One stage of the long press, handed to the drag, whose release sends its one drop.
+    /// One stage of the long press or immediate grip pan, handed to the drag, whose release sends its one drop.
     private func pressChanged(_ phase: ListsDrag.Phase, indent: CGFloat) {
+        let wasLifted = drag != nil
         let (next, drop) = ListsBrowsingDrag.after(
             phase, from: drag, among: ListsBrowsingDrag.entries(of: browsing.items), frames: geometry.frames,
             indent: indent
@@ -377,87 +436,113 @@ struct ListsBrowsingView: View {
         if case .began = phase {
             cardLeading = geometry.sidewaysOffset
         }
-        drag = next
-        if let drop { send(drop) }
+        switch phase {
+        case .began:
+            if !wasLifted, next != nil {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            withAnimation(reduceMotion ? .fade : .press) { drag = next }
+        case .changed:
+            drag = next
+        case .ended, .cancelled:
+            withAnimation(reduceMotion ? .fade : .move) {
+                drag = next
+                if let drop { send(drop) }
+            }
+        }
     }
 
     // MARK: The bar
 
+    /// The bar of both modes as one sequence, so "+" stays the same item across the switch: while browsing More, Search
+    /// and the accented "+"; in edit mode a flexible spacer, the neutral "+", and the accented Done right of it at the
+    /// trailing edge, Variant 1 of the prototype as the owner moved Done (#275). With "+" one item, the switch slides it
+    /// sideways as Done comes in or goes, where two separate bars rebuilt it.
     @ToolbarContentBuilder private var bottomToolbar: some ToolbarContent {
-        switch browsing.bar {
-        case .browsing(let bar):
-            browsingToolbar(bar)
-        case .editing(let bar):
-            editingToolbar(bar)
-        }
-    }
-
-    @ToolbarContentBuilder private func browsingToolbar(
-        _ bar: TaskViewList.Model.Browsing.BrowsingBar
-    ) -> some ToolbarContent {
         if #available(iOS 26, *) {
-            if let more = bar.more {
+            if case .browsing(let bar) = browsing.bar {
+                if let more = bar.more {
+                    ToolbarItem(placement: .bottomBar) {
+                        toolbarMenu(more, send: sendInMotion)
+                    }
+                    ToolbarSpacer(.fixed, placement: .bottomBar)
+                }
                 ToolbarItem(placement: .bottomBar) {
-                    toolbarMenu(more)
+                    searchItem(bar.search, hasMore: bar.more != nil)
                 }
                 ToolbarSpacer(.fixed, placement: .bottomBar)
+            } else {
+                ToolbarSpacer(.flexible, placement: .bottomBar)
             }
             ToolbarItem(placement: .bottomBar) {
-                searchItem(bar.search, hasMore: bar.more != nil)
+                toolbarMenu(barAdd, send: send)
             }
-            ToolbarSpacer(.fixed, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                toolbarMenu(bar.add)
+            .sharedBackgroundVisibility(barAdd.variant == .primary ? .hidden : .automatic)
+            if case .editing(let bar) = browsing.bar {
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    doneButton(bar.done)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
-            .sharedBackgroundVisibility(bar.add.variant == .primary ? .hidden : .automatic)
         } else {
             ToolbarItemGroup(placement: .bottomBar) {
-                if let more = bar.more {
-                    toolbarMenu(more)
+                switch browsing.bar {
+                case .browsing(let bar):
+                    if let more = bar.more {
+                        toolbarMenu(more, send: sendInMotion)
+                    }
+                    searchItem(bar.search, hasMore: bar.more != nil)
+                    toolbarMenu(bar.add, send: send)
+                case .editing(let bar):
+                    Spacer()
+                    toolbarMenu(bar.add, send: send)
+                    doneButton(bar.done)
                 }
-                searchItem(bar.search, hasMore: bar.more != nil)
-                toolbarMenu(bar.add)
             }
         }
     }
 
-    /// Edit mode's bar, Variant 1 of the prototype: Done at the leading edge in the circle the browsing bar's "+" has at
-    /// the trailing one, no search slot, and the neutral "+" menu at the trailing edge.
-    @ToolbarContentBuilder private func editingToolbar(
-        _ bar: TaskViewList.Model.Browsing.EditingBar
-    ) -> some ToolbarContent {
+    /// The "+" menu of the bar in either mode.
+    private var barAdd: TaskViewList.Model.Browsing.ToolbarMenu {
+        switch browsing.bar {
+        case .browsing(let bar): bar.add
+        case .editing(let bar): bar.add
+        }
+    }
+
+    /// Sends an action of a bar control that switches the mode, More's menu or Done, inside westron's motion, so the
+    /// bar's items and the rows move together as edit mode comes or goes.
+    private func sendInMotion(_ action: TaskViewList.UserAction) {
+        withAnimation(reduceMotion ? .fade : .move) { send(action) }
+    }
+
+    /// Edit mode's Done: on iOS 26+ the accented circle the browsing bar's "+" has, else the system's bar button.
+    @ViewBuilder private func doneButton(_ done: TaskViewList.Model.Browsing.ToolbarButton) -> some View {
         if #available(iOS 26, *) {
-            ToolbarItem(placement: .bottomBar) {
-                Button { send(bar.done.action) } label: {
-                    WestronUI.Icon(bar.done.icon)
-                        .textRole(.body.strong)
-                        .foregroundStyle(.text.onAccent)
-                        .frame(width: .size.target.minimum, height: .size.target.minimum)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.tint(Color(.background.accent)).interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(bar.done.label)
+            Button { sendInMotion(done.action) } label: {
+                WestronUI.Icon(done.icon)
+                    .textRole(.body.strong)
+                    .foregroundStyle(.text.onAccent)
+                    .frame(width: .size.target.minimum, height: .size.target.minimum)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.tint(Color(.background.accent)).interactive(), in: Circle())
             }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                toolbarMenu(bar.add)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(done.label)
         } else {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { send(bar.done.action) } label: {
-                    Label(bar.done.label, icon: bar.done.icon)
-                }
-                .tint(.background.accent)
-                .accessibilityLabel(bar.done.label)
-                Spacer()
-                toolbarMenu(bar.add)
+            Button { sendInMotion(done.action) } label: {
+                Label(done.label, icon: done.icon)
             }
+            .tint(.background.accent)
+            .accessibilityLabel(done.label)
         }
     }
 
-    @ViewBuilder private func toolbarMenu(_ menu: TaskViewList.Model.Browsing.ToolbarMenu) -> some View {
+    /// A menu of the bar, its items sending through `send`.
+    @ViewBuilder private func toolbarMenu(
+        _ menu: TaskViewList.Model.Browsing.ToolbarMenu, send: @escaping (TaskViewList.UserAction) -> Void
+    ) -> some View {
         if menu.variant == .primary, #available(iOS 26, *) {
             Menu {
                 BrowsingMenuItems(menu: menu.menu, send: send)
@@ -530,12 +615,16 @@ struct ListsBrowsingView: View {
 
 private extension View {
     /// The lifted block's look where it stands while the drag carries its card: drawn whole at `opacity.disabled`.
-    @ViewBuilder func dimmed(_ isDimmed: Bool) -> some View {
-        if isDimmed {
-            opacity(.opacity.disabled)
-        } else {
-            self
-        }
+    func dimmed(_ isDimmed: Bool) -> some View {
+        opacity(isDimmed ? .opacity.disabled : 1)
+            .animation(.fade, value: isDimmed)
+    }
+
+    /// Reports the grip's frame in the tree's coordinate space to the geometry the grip's immediate drag reads, where
+    /// `ListRow` placed it: at the row's end or pinned in sight, mirrored right to left, or under the title at the
+    /// accessibility text sizes. Each copy of the row reports its own, and a copy no longer laid out forgets it.
+    func reportsGripFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
+        modifier(ReportsGripFrame(id: id, space: space, geometry: geometry))
     }
 
     /// Reports the row's frame in the tree's coordinate space to the geometry the drag and the scroll to a field read.
@@ -545,6 +634,24 @@ private extension View {
         } action: { frame in
             geometry.frames[id] = frame
         }
+    }
+}
+
+/// One copy of a row's grip reporting its frame under its own key, which it forgets as it goes.
+private struct ReportsGripFrame: ViewModifier {
+    let id: ViewID
+    let space: String
+    let geometry: ListsBrowsingDrag.Geometry
+    @State private var copy = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(space))
+            } action: { frame in
+                geometry.gripCopies[id, default: [:]][copy] = frame
+            }
+            .onDisappear { geometry.gripCopies[id]?[copy] = nil }
     }
 }
 
@@ -666,6 +773,8 @@ private struct NaturalMinWidth: Layout {
 /// `ListRow` `Button`s instead of activating the row under the release point, while wide/deep trees keep smooth
 /// horizontal scrolling untouched.
 private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
+    let isEnabled: Bool
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> AnchorView {
@@ -674,7 +783,9 @@ private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: AnchorView, context: Context) {}
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        context.coordinator.setEnabled(isEnabled)
+    }
 
     static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
         coordinator.detach()
@@ -697,6 +808,12 @@ private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         private weak var scrollView: UIScrollView?
         private var recognizer: UIPanGestureRecognizer?
+        private var isEnabled = true
+
+        func setEnabled(_ enabled: Bool) {
+            isEnabled = enabled
+            recognizer?.isEnabled = enabled
+        }
 
         func attach(to scrollView: UIScrollView?) {
             guard self.scrollView !== scrollView else { return }
@@ -706,6 +823,7 @@ private struct BrowsingHorizontalSwipeGuard: UIViewRepresentable {
             pan.cancelsTouchesInView = true
             pan.delaysTouchesBegan = false
             pan.delaysTouchesEnded = false
+            pan.isEnabled = isEnabled
             pan.delegate = self
             scrollView.addGestureRecognizer(pan)
             self.scrollView = scrollView
