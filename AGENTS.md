@@ -96,10 +96,11 @@ All issues closed, CI green, `CHANGELOG.md` moves Unreleased into `[0.N.0]`, tag
 This product's UI is built from westron (https://github.com/maldrakar/westron), a design system: components,
 tokens and patterns; on Apple, the Swift modules `WestronUI`, `WestronTokens` and `WestronContract`.
 
-- **Read westron's context before writing UI.** In Claude Code it is the skill `westron` of the plugin
-  `westron@westron`. Other agents read `llms.txt` of the westron checkout the package resolved
-  (`.build/checkouts/westron/llms.txt`), else https://github.com/maldrakar/westron/blob/main/llms.txt. Where the
-  context and the pinned package differ, the package's declarations win.
+- **Read westron's context before writing UI.** It is the skill `westron` of westron's plugin: in Claude Code
+  `westron@westron`, in Antigravity CLI (`agy`) the plugin the project lists in .agents/plugins.json. Other agents
+  read `llms.txt` of the westron checkout the package resolved (`.build/checkouts/westron/llms.txt`), else
+  https://github.com/maldrakar/westron/blob/main/llms.txt. Where the context and the pinned package differ, the
+  package's declarations win.
 - **Only westron's components, tokens and patterns.** A westron component where its card fits the job; else the
   system's control as it is; else a view of the product's own, composed of westron's components and laid out in
   its tokens. Never a control of the product's own that redraws or imitates one of westron's.
