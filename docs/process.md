@@ -1,6 +1,6 @@
 # Project Process
 
-Status: v2, 2026-12-07, revised 2026-12-08 and 2026-12-10 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
+Status: v2, 2026-12-07, revised 2026-12-08, 2026-12-10 and 2026-12-14 (v1 approved 2026-09-07). Owner: Artur. Author: Claude.
 This document is the living description of how the project is run. It is
 the deliverable of milestone `M0 Process` and is revised whenever the
 process changes.
@@ -17,7 +17,7 @@ live in specs and ADRs (see sections 7 and 8).
 - **Owner (Artur):** sets product direction and takes the decisions
   that are critical for the architecture: the owner's gates below.
 - **Engineer (Claude):** leads the project: designs, plans, files and
-  orders the backlog, implements, has every diff reviewed by a second
+  orders the backlog, implements, has non-trivial diffs reviewed by a second
   agent, merges, and keeps the changelog and documentation current.
 
 **The owner's gates.** These hold work until the owner answers, and
@@ -41,8 +41,8 @@ nothing else does:
 **Everything else is the engineer's,** with no OK needed: the design of
 a bounded task, written into the issue or the pull request; a spike
 whose answer changes no architecture; implementation plans; filing
-issues and ordering the backlog; review, by a second agent over the
-finished diff; and the merge, once that review has passed and CI is
+issues and ordering the backlog; review, by a second agent where section 6
+requires it; and the merge, once any required review has passed and CI is
 green (section 6). A pull request that carries an owner's gate is never
 merged without the owner's explicit OK in chat, unless the owner merges
 it in GitHub. A bug discovered mid-task is filed at once with the `bug`
@@ -63,7 +63,7 @@ parallel part was twelve bounded issues, PRs #222 to #236, on
 on 2026-12-08 brought the changes now in sections 2, 6 and 10 (#238).
 On that day the owner also allowed the engineer to remove the git
 worktrees, the branches and the scratch directories of merged work
-without asking. `AGENTS.md` quotes his words. The permission holds
+without asking. On 2026-12-14, after moving to the orchestrator (#252), the owner aligned code review with the orchestrator's rules (#263): skip the second agent's review on trivial pieces and small post-review follow-ups whose check covers all of their behavior, drop the separate formal self-review pass over the full spec and plan, and let non-blocking notes on an accepted review batch into a fast follow-up pass on the cheaper model instead of holding the merge. `AGENTS.md` quotes his words. The permission holds
 until the owner changes it.
 
 **The owner's machine.** No agent, the engineer included, installs a
@@ -251,7 +251,7 @@ flowchart LR
   C -->|bounded| D[Short design<br/>in issue or PR]
   C -->|architectural| B[Brainstorm, spec,<br/>owner's review]
   B --> L[Plan,<br/>child issues]
-  D --> W[Branch, TDD, self-review,<br/>second agent's review]
+  D --> W[Branch, TDD, check,<br/>cross-model review]
   L --> W
   W --> P[PR with Closes #N,<br/>CI green]
   P --> G{Owner's gate?}
@@ -277,18 +277,29 @@ flowchart LR
 2. **Branch.** `<type>/<issue-number>-<slug>`, for example
    `feature/12-task-repository`. Development is test-first.
 3. **Verify.** Before opening a PR: build and tests in one command,
-   `scripts/check.sh` (section 10), a self-review of the diff against the
-   spec, the plan and `docs/style.md`, and a review pass by a second
-   agent over the finished diff, pointed at the same three documents and
-   asked to justify every finding with a line and a failure scenario. A
-   finding is confirmed by a failing test before the code changes. A
-   note that changes no behavior, such as a wording, a comment, a line
-   of the changelog or a name, and whose fix takes a few lines is fixed
-   in the same pull request before the merge, whether or not it holds
-   the merge, and is no longer left for later: the trial left seven such
-   notes to #237, three of them lines of the changelog. Only a note
-   whose fix needs a check of its own, such as a walk, a measurement or
-   a hand check, becomes an issue. A change to the list screen also
+   `scripts/check.sh` (section 10), which the orchestrator's test gate
+   also runs before an implementer finishes, and a cross-model review
+   pass by a second agent (`orch-reviewer`) in a fresh context, pointed
+   at the task's brief (with the relevant spec or plan section) and
+   `docs/style.md` and asked to justify every finding with a file, a
+   line and a failure scenario. There is no separate self-review pass
+   over the full spec and plan: the coordinator inspects the diff on
+   acceptance and gives the implementer and reviewer only the narrow
+   section the piece needs beside `docs/style.md`. Skip the second
+   agent's review for trivial pieces — documentation, mechanical
+   renames, and changes or post-review follow-ups of a few lines whose
+   done check covers all of their behavior — while requiring it for
+   non-trivial code, changes or deletions of tests, concurrency, data
+   migrations, public or module interfaces, and implementation plans
+   (section 7). Blockers hold the merge, and every code bug is confirmed
+   by a failing test before the code changes. Non-blocking notes on an
+   accepted review (such as wording, a comment, a line of the changelog
+   or a local rename) do not hold the merge and do not trigger a round
+   of their own: fold them into a blocker round that is happening
+   anyway, or collect them for a batch pass on the fast/cheaper model
+   (`--fast`); only a note whose fix needs a check of its own, such as
+   a walk, a measurement or a hand check, becomes an issue. A change to
+   the list screen also
    runs its walks, `scripts/ui-walks.sh` (`README.md`, "Walking the
    list screen"), and the PR says which ran and how they ended. The
    `Walks` workflow runs them every night on `main` and can be
@@ -306,9 +317,8 @@ flowchart LR
    the common rule and only the process lines wait for the owner: PR
    #236, which changed `docs/process.md` and `CLAUDE.md` beside its
    workflow, waited about five hours for its few process lines.
-5. **Merge.** The engineer merges with `gh pr merge --squash` once the
-   second agent's review of the finished diff has passed and CI is
-   green. A PR labeled `needs-owner` waits for the owner's explicit OK in
+5. **Merge.** The engineer merges with `gh pr merge --squash` once any
+   required second-agent review has passed and CI is green. A PR labeled `needs-owner` waits for the owner's explicit OK in
    chat, or the owner merges it in GitHub; when the owner asks for
    changes, the issue goes back to `In progress`, and to `In review`
    again once they are pushed. Squash merge, one commit per issue, the
@@ -330,7 +340,7 @@ in their order, may run at the same time when they are bounded tasks
 that share no files, and step 1 applies to each. A row that shares
 files with one already running waits, and the rows below it may still
 run. Each is built by an implementing agent in its own git worktree
-and reviewed by a second agent (step 3). At most one of them uses the
+and reviewed by a second agent where step 3 requires it. At most one of them uses the
 simulator at a time, so each agent runs the walks with the command
 `lockf /tmp/todo-ui-walks.lock scripts/ui-walks.sh`, which waits while
 another agent's walks hold the lock; `scripts/ui-walks.sh` takes no
