@@ -20,6 +20,7 @@ struct ListsBrowsingView: View {
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
@@ -191,7 +192,10 @@ struct ListsBrowsingView: View {
                     isLifted: lifted.contains(item.id)
                 )
                 // A row the lazy stack let go reports nothing more, so its frame goes with it.
-                .onDisappear { [geometry] in geometry.frames[item.id] = nil }
+                .onDisappear { [geometry] in
+                    geometry.frames[item.id] = nil
+                    geometry.gripCopies[item.id] = nil
+                }
             }
         }
         .animation(reduceMotion ? .fade : .move, value: treeMotion)
@@ -220,7 +224,7 @@ struct ListsBrowsingView: View {
         }
         #if os(iOS)
         .background { BrowsingHorizontalSwipeGuard(isEnabled: drag == nil) }
-        // The drag is UIKit's long press on a row body or an immediate pan from a row's trailing grip, enabled in
+        // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
         .background {
             ListsDragGesture(
@@ -231,11 +235,8 @@ struct ListsBrowsingView: View {
                         point,
                         among: ListsBrowsingDrag.entries(of: browsing.items),
                         frames: geometry.frames,
-                        viewportWidth: viewport.width,
-                        sidewaysOffset: geometry.sidewaysOffset,
-                        treeHorizontalPadding: .space100,
-                        rowTrailingPadding: spacing.padding,
-                        trailingGap: .space100,
+                        gripFrames: geometry.gripFrames(in: layoutDirection),
+                        layoutDirection: layoutDirection,
                         minimumTarget: .size.target.minimum
                     )
                 }
@@ -264,14 +265,14 @@ struct ListsBrowsingView: View {
                 .padding(.top, .space.betweenGroups)
                 .transition(.opacity)
         case .areaRow(let row):
-            areaRow(row, isLifted: isLifted)
+            areaRow(row, id: item.id, isLifted: isLifted)
                 .insertionMark(mark, level: level)
                 .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
                 .padding(.top, .space.betweenGroups)
                 .transition(.opacity)
         case .list(let list):
             NaturalMinWidth(enabled: widens) {
-                listRow(list)
+                listRow(list, id: item.id)
                     .dimmed(isLifted)
                 naturalWidthProbe(of: item.id)
             }
@@ -333,7 +334,7 @@ struct ListsBrowsingView: View {
     /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
     /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
     /// stub.
-    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, isLifted: Bool) -> some View {
+    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, id: ViewID, isLifted: Bool) -> some View {
         WestronUI.ListRow(level: 0, action: {
             guard drag == nil else { return }
             send(row.selectAction)
@@ -342,12 +343,13 @@ struct ListsBrowsingView: View {
         } trailing: {
             WestronUI.Icon(.grip)
                 .foregroundStyle(.icon.tertiary)
+                .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
         }
         .listRowPinsTrailing(false)
         .dimmed(isLifted)
     }
 
-    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
         #if !os(watchOS)
         if let toggleAction = list.toggleAction {
             DisclosureGroup(
@@ -362,23 +364,23 @@ struct ListsBrowsingView: View {
             ) {
                 EmptyView()
             } label: {
-                row(list)
+                row(list, id: id)
             }
         } else {
-            row(list)
+            row(list, id: id)
         }
         #else
-        row(list)
+        row(list, id: id)
         #endif
     }
 
-    private func row(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
-        rowContent(list)
+    private func row(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
+        rowContent(list, id: id)
             .selected(list.isSelected)
             .modifier(BrowsingContextMenu(menu: list.menu, send: send))
     }
 
-    private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+    private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
         WestronUI.ListRow(level: list.level, action: {
             guard drag == nil else { return }
             send(list.selectAction)
@@ -398,6 +400,7 @@ struct ListsBrowsingView: View {
                 } else if list.showsGrip {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
+                        .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
                         .transition(.opacity)
                 }
             }
@@ -460,7 +463,7 @@ struct ListsBrowsingView: View {
             if case .browsing(let bar) = browsing.bar {
                 if let more = bar.more {
                     ToolbarItem(placement: .bottomBar) {
-                        toolbarMenu(more)
+                        toolbarMenu(more, send: sendInMotion)
                     }
                     ToolbarSpacer(.fixed, placement: .bottomBar)
                 }
@@ -472,7 +475,7 @@ struct ListsBrowsingView: View {
                 ToolbarSpacer(.flexible, placement: .bottomBar)
             }
             ToolbarItem(placement: .bottomBar) {
-                toolbarMenu(barAdd)
+                toolbarMenu(barAdd, send: send)
             }
             .sharedBackgroundVisibility(barAdd.variant == .primary ? .hidden : .automatic)
             if case .editing(let bar) = browsing.bar {
@@ -487,13 +490,13 @@ struct ListsBrowsingView: View {
                 switch browsing.bar {
                 case .browsing(let bar):
                     if let more = bar.more {
-                        toolbarMenu(more)
+                        toolbarMenu(more, send: sendInMotion)
                     }
                     searchItem(bar.search, hasMore: bar.more != nil)
-                    toolbarMenu(bar.add)
+                    toolbarMenu(bar.add, send: send)
                 case .editing(let bar):
                     Spacer()
-                    toolbarMenu(bar.add)
+                    toolbarMenu(bar.add, send: send)
                     doneButton(bar.done)
                 }
             }
@@ -508,21 +511,16 @@ struct ListsBrowsingView: View {
         }
     }
 
-    /// Sends an action from the bar, a mode switch inside westron's motion, so the bar's items and the rows move together
-    /// as edit mode comes or goes.
-    private func sendAnimated(_ action: TaskViewList.UserAction) {
-        switch action {
-        case .editMenuItemChosen, .doneButtonTapped:
-            withAnimation(reduceMotion ? .fade : .move) { send(action) }
-        default:
-            send(action)
-        }
+    /// Sends an action of a bar control that switches the mode, More's menu or Done, inside westron's motion, so the
+    /// bar's items and the rows move together as edit mode comes or goes.
+    private func sendInMotion(_ action: TaskViewList.UserAction) {
+        withAnimation(reduceMotion ? .fade : .move) { send(action) }
     }
 
     /// Edit mode's Done: on iOS 26+ the accented circle the browsing bar's "+" has, else the system's bar button.
     @ViewBuilder private func doneButton(_ done: TaskViewList.Model.Browsing.ToolbarButton) -> some View {
         if #available(iOS 26, *) {
-            Button { sendAnimated(done.action) } label: {
+            Button { sendInMotion(done.action) } label: {
                 WestronUI.Icon(done.icon)
                     .textRole(.body.strong)
                     .foregroundStyle(.text.onAccent)
@@ -533,7 +531,7 @@ struct ListsBrowsingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(done.label)
         } else {
-            Button { sendAnimated(done.action) } label: {
+            Button { sendInMotion(done.action) } label: {
                 Label(done.label, icon: done.icon)
             }
             .tint(.background.accent)
@@ -541,10 +539,13 @@ struct ListsBrowsingView: View {
         }
     }
 
-    @ViewBuilder private func toolbarMenu(_ menu: TaskViewList.Model.Browsing.ToolbarMenu) -> some View {
+    /// A menu of the bar, its items sending through `send`.
+    @ViewBuilder private func toolbarMenu(
+        _ menu: TaskViewList.Model.Browsing.ToolbarMenu, send: @escaping (TaskViewList.UserAction) -> Void
+    ) -> some View {
         if menu.variant == .primary, #available(iOS 26, *) {
             Menu {
-                BrowsingMenuItems(menu: menu.menu, send: sendAnimated)
+                BrowsingMenuItems(menu: menu.menu, send: send)
             } label: {
                 WestronUI.Icon(menu.icon)
                     .textRole(.body.strong)
@@ -559,7 +560,7 @@ struct ListsBrowsingView: View {
             .accessibilityLabel(menu.label)
         } else {
             let control = Menu {
-                BrowsingMenuItems(menu: menu.menu, send: sendAnimated)
+                BrowsingMenuItems(menu: menu.menu, send: send)
             } label: {
                 Label(menu.label, icon: menu.icon)
             }
@@ -619,6 +620,13 @@ private extension View {
             .animation(.fade, value: isDimmed)
     }
 
+    /// Reports the grip's frame in the tree's coordinate space to the geometry the grip's immediate drag reads, where
+    /// `ListRow` placed it: at the row's end or pinned in sight, mirrored right to left, or under the title at the
+    /// accessibility text sizes. Each copy of the row reports its own, and a copy no longer laid out forgets it.
+    func reportsGripFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
+        modifier(ReportsGripFrame(id: id, space: space, geometry: geometry))
+    }
+
     /// Reports the row's frame in the tree's coordinate space to the geometry the drag and the scroll to a field read.
     func reportsFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
         onGeometryChange(for: CGRect.self) { proxy in
@@ -626,6 +634,24 @@ private extension View {
         } action: { frame in
             geometry.frames[id] = frame
         }
+    }
+}
+
+/// One copy of a row's grip reporting its frame under its own key, which it forgets as it goes.
+private struct ReportsGripFrame: ViewModifier {
+    let id: ViewID
+    let space: String
+    let geometry: ListsBrowsingDrag.Geometry
+    @State private var copy = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(space))
+            } action: { frame in
+                geometry.gripCopies[id, default: [:]][copy] = frame
+            }
+            .onDisappear { geometry.gripCopies[id]?[copy] = nil }
     }
 }
 

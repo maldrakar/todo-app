@@ -20,7 +20,7 @@ import WestronUI
 /// another area or at the end of the tree, always at depth 0; elsewhere it stays where it was.
 struct ListsBrowsingDrag: Equatable {
     /// What the drag reads of a visible row: its id, its depth, whether it is an area, and whether it has a disclosure
-    /// chevron beside its trailing grip.
+    /// chevron beside its grip.
     struct Entry: Equatable {
         let id: ViewID
         let depth: Int
@@ -78,25 +78,26 @@ struct ListsBrowsingDrag: Equatable {
         }
     }
 
-    /// Whether `point` (in the tree's coordinates) falls within a draggable row's trailing grip hit target (at least
-    /// `minimumTarget` wide at the row's visible trailing grip column, clear of any branch's disclosure chevron).
+    /// Whether `point` (in the tree's coordinates) falls within a draggable row's grip target: the grip as `ListRow` drew
+    /// it and its row reported it, at the row's end or pinned in sight, mirrored right to left, or under the title at the
+    /// accessibility text sizes, widened about its middle to at least `minimumTarget` each way inside its row. On a
+    /// branch the target stops at the grip's edge toward the disclosure chevron, which follows the grip in the layout
+    /// direction, and widens away from it instead.
     static func isInGripTarget(
-        _ point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect],
-        viewportWidth: CGFloat, sidewaysOffset: CGFloat,
-        treeHorizontalPadding: CGFloat, rowTrailingPadding: CGFloat, trailingGap: CGFloat,
-        minimumTarget: CGFloat
+        _ point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect], gripFrames: [ViewID: CGRect],
+        layoutDirection: LayoutDirection, minimumTarget: CGFloat
     ) -> Bool {
         entries.contains { entry in
-            guard let rowFrame = frames[entry.id],
-                  point.y >= rowFrame.minY, point.y <= rowFrame.maxY
-            else { return false }
-            let visibleTrailing = viewportWidth > 0
-                ? min(rowFrame.maxX, sidewaysOffset + viewportWidth - treeHorizontalPadding)
-                : rowFrame.maxX
-            let gripTrailing = visibleTrailing - rowTrailingPadding - minimumTarget - trailingGap
-            let minX = max(rowFrame.minX, gripTrailing - minimumTarget)
-            let maxX = entry.hasDisclosure ? gripTrailing + trailingGap : visibleTrailing
-            return point.x >= minX && point.x <= maxX
+            guard let row = frames[entry.id], let grip = gripFrames[entry.id] else { return false }
+            let width = max(grip.width, minimumTarget)
+            let height = max(grip.height, minimumTarget)
+            let minX = if entry.hasDisclosure {
+                layoutDirection == .rightToLeft ? grip.minX : grip.maxX - width
+            } else {
+                grip.midX - width / 2
+            }
+            let target = CGRect(x: minX, y: grip.midY - height / 2, width: width, height: height).intersection(row)
+            return target.contains(point)
         }
     }
 
@@ -236,12 +237,28 @@ extension ListsBrowsingDrag {
     @MainActor
     final class Geometry {
         var frames: [ViewID: CGRect] = [:]
+        /// Each drawn grip's frames in the tree's own coordinates, where `ListRow` placed it, by the copy of the row
+        /// that reported it: `ListRow` lays its trailing slot out twice, in the drawn row and in its accessibility
+        /// representation, which assistive technology and UI tests build and tear down, and each copy reports and
+        /// forgets its own frame.
+        var gripCopies: [ViewID: [UUID: CGRect]] = [:]
         var sidewaysOffset: CGFloat = 0
         var contentTop: CGFloat = 0
 
         /// Whether a frame of the tree stands wholly in a viewport of the height, with its leading edge in sight.
         func shows(_ frame: CGRect, in height: CGFloat) -> Bool {
             frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && frame.minX >= sidewaysOffset
+        }
+
+        /// Each row's drawn grip: of the copies that reported it, the one furthest toward the row's end in the layout
+        /// direction, where the drawn row pins its trailing slot; the representation's copy stands in its words, at
+        /// or before it, and in the same place where the row stacks or pins nothing.
+        func gripFrames(in layoutDirection: LayoutDirection) -> [ViewID: CGRect] {
+            gripCopies.compactMapValues { copies in
+                copies.values.max { first, second in
+                    layoutDirection == .rightToLeft ? first.midX > second.midX : first.midX < second.midX
+                }
+            }
         }
     }
 }

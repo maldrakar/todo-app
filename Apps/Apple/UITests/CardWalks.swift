@@ -465,7 +465,7 @@ final class CardWalks: Walk {
         )
     }
 
-    /// On the Lists screen in edit mode, dragging immediately from a row's trailing grip handle reorders it without a
+    /// On the Lists screen in edit mode, dragging immediately from a row's grip, where it is drawn, reorders it without a
     /// 0.4 s hold and without opening its rename field, and long-pressing (~0.5 s) and dragging a row's body (including
     /// after scrolling) reorders it without opening its rename field (#275).
     func testListsEditModeDragByGripAndLongPress() throws {
@@ -483,10 +483,11 @@ final class CardWalks: Walk {
         XCTAssertTrue(upcoming.exists && logbook.exists, "Upcoming or Logbook row is missing in edit mode")
         XCTAssertLessThan(today.frame.minY, upcoming.frame.minY, "Today starts above Upcoming")
 
+        let grip = try gripCenter(of: today)
         let gripStart = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: today.frame.maxX - 14, dy: today.frame.midY))
+            .withOffset(CGVector(dx: grip.x, dy: grip.y))
         let dropBelowUpcoming = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: today.frame.maxX - 14, dy: upcoming.frame.maxY - 4))
+            .withOffset(CGVector(dx: grip.x, dy: upcoming.frame.maxY - 4))
         gripStart.press(forDuration: 0.02, thenDragTo: dropBelowUpcoming, withVelocity: .slow, thenHoldForDuration: 0.2)
         settle(0.8)
 
@@ -803,6 +804,36 @@ final class CardWalks: Walk {
         }
         XCTFail("no leading IconTile ink found in band \(band)", file: file, line: line)
         return 0
+    }
+
+    /// The middle of a row's grip, a decorative glyph and no element of its own, found on the screen: the ink in the
+    /// row's middle band between the middle of the row's element, past its title, and the screen's edge, against the
+    /// canvas at that edge.
+    private func gripCenter(of row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws -> CGPoint {
+        let screenshot = XCUIScreen.main.screenshot().image
+        let cgImage = try XCTUnwrap(screenshot.cgImage, "screen screenshot has no CGImage", file: file, line: line)
+        let screenWidth = app.windows.firstMatch.frame.width
+        let scale = CGFloat(cgImage.width) / screenWidth
+        let canvas = try pixelRGB(in: cgImage, at: CGPoint(x: screenWidth - 2, y: row.frame.midY), scale: scale)
+        var inked: [CGFloat] = []
+        for x in stride(from: row.frame.midX, to: screenWidth - 2, by: 1) {
+            for y in stride(from: row.frame.midY - 4, through: row.frame.midY + 4, by: 1) {
+                let sample = try pixelRGB(in: cgImage, at: CGPoint(x: x, y: y), scale: scale)
+                let diff = max(
+                    abs(Int(sample.r) - Int(canvas.r)),
+                    abs(Int(sample.g) - Int(canvas.g)),
+                    abs(Int(sample.b) - Int(canvas.b))
+                )
+                if diff > 12 {
+                    inked.append(x)
+                    break
+                }
+            }
+        }
+        let first = try XCTUnwrap(inked.first, "no grip drawn in the end of \(row.frame)", file: file, line: line)
+        let last = try XCTUnwrap(inked.last, file: file, line: line)
+        XCTContext.runActivity(named: "Grip of \(row.frame): ink from \(first) to \(last)") { _ in }
+        return CGPoint(x: (first + last) / 2, y: row.frame.midY)
     }
 
     /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.

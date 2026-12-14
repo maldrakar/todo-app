@@ -426,7 +426,7 @@ struct ListsDragGesture: UIViewRepresentable {
 
     /// A recognizer enabled or not, scrolling near the edges while the tree says a row is lifted, which hands each
     /// stage of the press to the tree. When `canStartImmediateDrag` is provided, a pan starting where it returns true
-    /// (such as a row's trailing grip target) lifts the row immediately without waiting for the 0.4 s long press.
+    /// (such as a row's grip target) lifts the row immediately without waiting for the 0.4 s long press.
     init(
         isEnabled: Bool,
         isRowLifted: Bool,
@@ -582,6 +582,7 @@ struct ListsDragGesture: UIViewRepresentable {
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             if gestureRecognizer === gripPan,
+               !(otherGestureRecognizer is UIScreenEdgePanGestureRecognizer),
                let scrollView = gripPan.view as? UIScrollView,
                otherGestureRecognizer === scrollView.panGestureRecognizer || otherGestureRecognizer is UIPanGestureRecognizer
             {

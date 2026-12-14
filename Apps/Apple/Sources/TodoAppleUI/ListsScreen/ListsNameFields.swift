@@ -6,8 +6,10 @@ import WestronUI
 /// The composition `renaming-list-row` of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"; #270): the list's
 /// `IconTile` beside a framed `TextField`, "List name", at the row's own indent, which a list's row is replaced by while
 /// it is renamed, since a control in a `ListRow`'s title would fold into the row's one element. The indent, the padding
-/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`), and the vertical padding `container.paddingVertical`,
-/// scaled at every text size. The field is at least a finger's target wide. The sentence that refused an empty name
+/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`); the vertical padding is `.space50`, scaled with the body
+/// text, which with the framed field's `size.control.m` makes the row as high as the 44 pt `ListRow` it replaces on iOS,
+/// so that the rows under it do not move as it opens (on the Mac, whose `ListRow` is 28 pt, the field's row is taller).
+/// The field is at least a finger's target wide. The sentence that refused an empty name
 /// stands under the field, in `footnote.regular` and `status.danger.text`, since a `TextField` has no error state of its
 /// own.
 struct ListsListNameRow: View {

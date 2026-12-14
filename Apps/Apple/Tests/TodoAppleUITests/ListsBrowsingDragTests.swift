@@ -1,6 +1,8 @@
 // Apps/Apple/Tests/TodoAppleUITests/ListsBrowsingDragTests.swift
 import CoreGraphics
 import FeatureModule
+import Foundation
+import SwiftUI
 import TaskViewListFeature
 import Testing
 import TodoCore
@@ -186,42 +188,98 @@ private struct Tree {
     #expect(entries.suffix(3) == [entry(work, 0, area: true), entry(projects, 0, hasDisclosure: true), entry(design, 1)])
 }
 
-/// Immediate grip drag hit-testing matches a minimum 44 pt wide target at a row's visible trailing grip column (clear
-/// of a branch's disclosure chevron, pinned to the viewport when scrolled sideways) and rejects touches on the row body
-/// or gaps (#275).
-@Test func gripHitTargetCoversMinimumTargetAroundTrailingGripAndRejectsRowBody() {
+/// A row's drawn grip is the copy furthest toward the row's end in the layout direction: `ListRow` also lays its
+/// trailing slot out in its accessibility representation, among its words, which UI tests and assistive technology
+/// build and tear down, so a second copy reports a frame at or before the drawn one (#275).
+@MainActor
+@Test func theDrawnGripIsTheCopyFurthestTowardTheRowsEnd() {
+    let geometry = ListsBrowsingDrag.Geometry()
+    let today = ViewID("today")
+    let drawn = CGRect(x: 311, y: 18, width: 16, height: 8.5)
+    let represented = CGRect(x: 96, y: 18, width: 16, height: 8.5)
+    geometry.gripCopies[today] = [UUID(): represented, UUID(): drawn]
+    #expect(geometry.gripFrames(in: .leftToRight) == [today: drawn])
+
+    let mirroredDrawn = CGRect(x: 75, y: 18, width: 16, height: 8.5)
+    let mirroredRepresented = CGRect(x: 290, y: 18, width: 16, height: 8.5)
+    geometry.gripCopies[today] = [UUID(): mirroredDrawn, UUID(): mirroredRepresented]
+    #expect(geometry.gripFrames(in: .rightToLeft) == [today: mirroredDrawn])
+
+    geometry.gripCopies[today] = [:]
+    #expect(geometry.gripFrames(in: .leftToRight).isEmpty, "a row whose copies all went reports no grip")
+}
+
+/// The grip's immediate drag starts only on the grip as its row reported it, widened about its middle to at least the
+/// 44 pt target inside the row, clear of a branch's disclosure chevron on whichever side the layout direction puts it,
+/// under the title at the accessibility sizes, pinned in sight of a tree scrolled sideways or at the far end of a wide
+/// area row that pins nothing; never on the row's body, a row with no grip drawn, or a gap (#275).
+@Test func gripHitTargetFollowsTheReportedGripAndRejectsTheRowsBody() {
     let tree = Tree()
     var entries = tree.entries
-    // Mark Projects as a branch with a disclosure chevron beside its grip.
+    // Projects is a branch with a disclosure chevron beside its grip.
     entries[3] = ListsBrowsingDrag.Entry(id: tree.projects, depth: 0, isArea: false, hasDisclosure: true)
-    let rowFrames = frames(entries)
-    let todayFrame = rowFrames[tree.today]!
-    let projectsFrame = rowFrames[tree.projects]!
-    let workFrame = rowFrames[tree.work]!
-    // Viewport 402 pt wide, tree padding 8 pt -> visibleTrailing 394; rowPadding 12, target 44, gap 8 -> gripTrailing 330.
-    func inGrip(_ point: CGPoint, sidewaysOffset: CGFloat = 0) -> Bool {
+    var rowFrames = frames(entries)
+    let row = { (index: Int) in CGFloat(index) * rowHeight }
+    /// A 16 × 8.5 pt grip, as `ListRow` draws it, at x on a row's middle.
+    func grip(x: CGFloat, row index: Int) -> CGRect {
+        CGRect(x: x, y: row(index) + rowHeight / 2 - 4.25, width: 16, height: 8.5)
+    }
+    var gripFrames: [ViewID: CGRect] = [
+        tree.today: grip(x: 320, row: 1),
+        tree.projects: grip(x: 300, row: 3),
+        tree.work: grip(x: 320, row: 2),
+    ]
+    func inGrip(_ x: CGFloat, _ y: CGFloat, _ layoutDirection: LayoutDirection = .leftToRight) -> Bool {
         ListsBrowsingDrag.isInGripTarget(
-            point, among: entries, frames: rowFrames, viewportWidth: 402, sidewaysOffset: sidewaysOffset,
-            treeHorizontalPadding: 8, rowTrailingPadding: 12, trailingGap: 8, minimumTarget: 44
+            CGPoint(x: x, y: y), among: entries, frames: rowFrames, gripFrames: gripFrames,
+            layoutDirection: layoutDirection, minimumTarget: 44
         )
     }
 
-    // Leaf row grip target spans [286, 394]: center of grip (316) and edges match.
-    #expect(inGrip(CGPoint(x: 316, y: todayFrame.midY)))
-    #expect(inGrip(CGPoint(x: 288, y: todayFrame.minY + 1)))
-    #expect(inGrip(CGPoint(x: 370, y: todayFrame.maxY - 1)))
+    // A leaf's grip at 320...336: the target spans 306...350 across the row's height.
+    #expect(inGrip(328, row(1) + 22))
+    #expect(inGrip(307, row(1) + 1))
+    #expect(inGrip(349, row(1) + 43))
+    #expect(!inGrip(100, row(1) + 22), "the row's tile and title start no immediate drag")
+    #expect(!inGrip(290, row(1) + 22))
+    #expect(!inGrip(360, row(1) + 22))
 
-    // Row body / leading tile does not trigger immediate grip drag (so normal vertical scrolling works).
-    #expect(!inGrip(CGPoint(x: 100, y: todayFrame.midY)))
-    #expect(!inGrip(CGPoint(x: 250, y: todayFrame.midY)))
+    // A branch's grip at 300...316 left to right: the target widens away from the chevron to its right, 272...316.
+    #expect(inGrip(308, row(3) + 22))
+    #expect(inGrip(275, row(3) + 22))
+    #expect(!inGrip(320, row(3) + 22), "a press toward the chevron starts the drag")
+    #expect(!inGrip(360, row(3) + 22))
 
-    // Branch row grip target stops before the disclosure chevron cell (338...382).
-    #expect(inGrip(CGPoint(x: 316, y: projectsFrame.midY)))
-    #expect(!inGrip(CGPoint(x: 360, y: projectsFrame.midY)))
+    // Right to left the branch's grip stands at 56...72 with its chevron to its left: the target is 56...100.
+    gripFrames[tree.projects] = grip(x: 56, row: 3)
+    #expect(inGrip(64, row(3) + 22, .rightToLeft))
+    #expect(inGrip(98, row(3) + 22, .rightToLeft))
+    #expect(!inGrip(52, row(3) + 22, .rightToLeft), "a press toward the mirrored chevron starts the drag")
+    #expect(!inGrip(360, row(3) + 22, .rightToLeft), "the mirrored row's tile and title start the drag")
 
-    // Area row's grip also supports immediate drag.
-    #expect(inGrip(CGPoint(x: 316, y: workFrame.midY)))
+    // An area's row, which has no chevron, drags by its grip too; a row with no grip drawn and a gap do not.
+    #expect(inGrip(328, row(2) + 22))
+    #expect(!inGrip(328, row(0) + 22), "Inbox, whose grip reported no frame, starts the drag")
+    #expect(!inGrip(328, -10))
 
-    // Gap outside any row frame does not match.
-    #expect(!inGrip(CGPoint(x: 316, y: -10)))
+    // At the accessibility sizes Today's row is 80 pt high, its grip stacked under its title at 56...72: the target
+    // is 42...86 about the grip, inside the row, and neither the title above it nor the row's empty end beside it.
+    rowFrames[tree.today] = CGRect(x: 0, y: row(1), width: 392, height: 80)
+    gripFrames[tree.today] = CGRect(x: 56, y: row(1) + 60, width: 16, height: 8.5)
+    #expect(inGrip(64, row(1) + 64))
+    #expect(inGrip(43, row(1) + 79))
+    #expect(!inGrip(362, row(1) + 64), "the empty end of the stacked row starts the drag")
+    #expect(!inGrip(64, row(1) + 10), "the title above the stacked grip starts the drag")
+
+    // In a tree 800 pt wide scrolled 100 pt sideways, Today's grip is pinned in sight at 452...468; Work's row pins
+    // nothing and keeps its grip at its far end, 760...776, off the screen's 392 pt from 100.
+    rowFrames[tree.today] = CGRect(x: 0, y: row(1), width: 800, height: rowHeight)
+    gripFrames[tree.today] = grip(x: 452, row: 1)
+    rowFrames[tree.work] = CGRect(x: 0, y: row(2), width: 800, height: rowHeight)
+    gripFrames[tree.work] = grip(x: 760, row: 2)
+    #expect(inGrip(460, row(1) + 22))
+    #expect(!inGrip(412, row(1) + 22), "the title left of the pinned grip starts the drag")
+    #expect(!inGrip(780, row(1) + 22), "the wide row's far end, past the pinned grip, starts the drag")
+    #expect(inGrip(768, row(2) + 22))
+    #expect(!inGrip(462, row(2) + 22), "the bare line of the area's rule at the screen's end starts the drag")
 }

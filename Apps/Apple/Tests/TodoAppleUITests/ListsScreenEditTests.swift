@@ -461,6 +461,8 @@ private struct LiveBrowsingHost: View {
         ("Home (level 0 leaf)", home, 0, false),
     ] {
         let listFrame = try #require(editFrames[id])
+        let order = module.model.browsing.items.map(\.id)
+        let next = order.firstIndex(of: id).flatMap { order.indices.contains($0 + 1) ? order[$0 + 1] : nil }
         _ = module.send(.action(.rowSelected(id)))
         let fieldFrames = frames(for: module.model.browsing)
         let fieldFrame = try #require(fieldFrames[id])
@@ -468,6 +470,18 @@ private struct LiveBrowsingHost: View {
             abs(fieldFrame.minY - listFrame.minY) <= 1,
             "\(name) shifted vertically on .list → .listField: \(listFrame.minY) → \(fieldFrame.minY)"
         )
+        if let next {
+            let nextBefore = try #require(editFrames[next], "the row after \(name) reported its frame")
+            let nextAfter = try #require(fieldFrames[next], "the row after \(name) reported its frame in the field's turn")
+            // On the Mac a `ListRow` is 28 pt high and the framed field's row, `size.control.m` and `.space50` above and
+            // below, about 40 pt, so the rows under it move down; on iOS both are 44 pt (#275).
+            withKnownIssue("the Mac's framed field row is taller than its 28 pt ListRow") {
+                #expect(
+                    abs(nextAfter.minY - nextBefore.minY) <= 1,
+                    "the row after \(name) shifted vertically on .list → .listField: \(nextBefore.minY) → \(nextAfter.minY)"
+                )
+            }
+        }
 
         let fieldModel = try #require(module.model.browsing.items.lazy.compactMap { item -> TaskViewList.Model.Browsing.ListField? in
             if item.id == id, case .listField(let f) = item.kind { return f }
@@ -505,6 +519,177 @@ private struct LiveBrowsingHost: View {
         )
         _ = module.send(.action(.titleFieldCancelled))
     }
+}
+
+// The grip's immediate drag on the rows as `ListRow` lays them out (#275): its target follows where the grip is drawn,
+// right to left, under the title at the accessibility text sizes, and pinned or not in a tree wider than the screen.
+
+/// The edit mode's model of a store with an area, Work, holding a branch, Projects over Design, and a leaf, Home, and,
+/// when `longTitle` is given, a list at the root under that title, which widens the tree past the screen.
+@MainActor private func gripModule(
+    longTitle: String? = nil
+) throws -> (module: TaskViewList, work: ViewID, projects: ViewID, home: ViewID, long: ViewID?) {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let long = try longTitle.map { try store.createView(NewTaskView(title: $0)) }
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    _ = try store.createView(NewTaskView(title: "Design", parent: projects, color: .violet, icon: "wrench"))
+    let home = try store.createView(NewTaskView(title: "Home", parent: work, color: .orange, icon: "house"))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+    return (module, work, projects, home, long)
+}
+
+/// The geometry the Lists screen's rows report, drawn 392 pt wide in a window off the screen, in the layout direction
+/// and at the text size, scrolled sideways to `scrolledSideways` where it is given.
+@MainActor private func renderedGeometry(
+    of browsing: TaskViewList.Model.Browsing, height: CGFloat = 700,
+    layoutDirection: LayoutDirection = .leftToRight, dynamicTypeSize: DynamicTypeSize = .large,
+    scrolledSideways: CGFloat? = nil
+) -> ListsBrowsingDrag.Geometry {
+    let geometry = ListsBrowsingDrag.Geometry()
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: height), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    let hosting = NSHostingView(
+        rootView: ListsBrowsingView(browsing: browsing, send: { _ in }, geometry: geometry)
+            .frame(width: 392, height: height)
+            .environment(\.layoutDirection, layoutDirection)
+            .environment(\.dynamicTypeSize, dynamicTypeSize)
+    )
+    window.contentView = hosting
+    window.orderFront(nil)
+    defer { window.close() }
+    func settle() {
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+    settle()
+    if let scrolledSideways {
+        var views: [NSView] = [hosting]
+        while let view = views.popLast() {
+            if let scrollView = view as? NSScrollView {
+                let clip = scrollView.contentView
+                clip.scroll(to: NSPoint(x: scrolledSideways, y: clip.bounds.origin.y))
+                scrollView.reflectScrolledClipView(clip)
+                break
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        settle()
+    }
+    return geometry
+}
+
+/// Whether a press at the point starts the grip's immediate drag, by what the rows reported.
+@MainActor private func hitsGrip(
+    _ point: CGPoint, of browsing: TaskViewList.Model.Browsing, in geometry: ListsBrowsingDrag.Geometry,
+    layoutDirection: LayoutDirection = .leftToRight
+) -> Bool {
+    ListsBrowsingDrag.isInGripTarget(
+        point, among: ListsBrowsingDrag.entries(of: browsing.items), frames: geometry.frames,
+        gripFrames: geometry.gripFrames(in: layoutDirection), layoutDirection: layoutDirection,
+        minimumTarget: .size.target.minimum
+    )
+}
+
+/// Left to right and right to left, a press on a row's grip, where `ListRow` draws it, starts the drag, and a press on
+/// the row's tile and title, at its other end, does not; nor does one beside a branch's chevron, next to its grip.
+@MainActor
+@Test func theGripsTargetFollowsTheGripInEitherLayoutDirection() throws {
+    let (module, _, projects, home, _) = try gripModule()
+    let browsing = module.model.browsing
+    for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+        let geometry = renderedGeometry(of: browsing, layoutDirection: direction)
+        let mirrored = direction == .rightToLeft
+        func hits(_ point: CGPoint) -> Bool {
+            hitsGrip(point, of: browsing, in: geometry, layoutDirection: direction)
+        }
+        for (name, id) in [("Home", home), ("Projects", projects)] {
+            let row = try #require(geometry.frames[id], "\(name) reported its row (\(direction))")
+            let grip = try #require(geometry.gripFrames(in: direction)[id], "\(name) reported its grip (\(direction))")
+            #expect(
+                mirrored ? grip.maxX < row.midX : grip.minX > row.midX,
+                "\(name)'s grip is drawn at \(grip) in its row \(row) (\(direction))"
+            )
+            #expect(hits(CGPoint(x: grip.midX, y: grip.midY)), "\(name)'s grip \(grip) starts no drag (\(direction))")
+            let start = mirrored ? row.maxX - 30 : row.minX + 30
+            #expect(
+                !hits(CGPoint(x: start, y: row.midY)),
+                "\(name)'s tile at x \(start) of \(row) starts the grip's drag (\(direction))"
+            )
+        }
+        let grip = try #require(geometry.gripFrames(in: direction)[projects])
+        let besideChevron = mirrored ? grip.minX - 4 : grip.maxX + 4
+        #expect(
+            !hits(CGPoint(x: besideChevron, y: grip.midY)),
+            "a press at x \(besideChevron) toward Projects' chevron, beside its grip \(grip), starts the drag (\(direction))"
+        )
+    }
+}
+
+/// At the accessibility text sizes `ListRow` stacks the grip under the title, at the row's start: a press there starts
+/// the drag, and one on the empty end of the row beside it does not.
+@MainActor
+@Test func theGripsTargetFollowsTheGripUnderTheTitleAtTheAccessibilitySizes() throws {
+    let (module, _, _, home, _) = try gripModule()
+    let browsing = module.model.browsing
+    let geometry = renderedGeometry(of: browsing, height: 3000, dynamicTypeSize: .accessibility3)
+    let row = try #require(geometry.frames[home], "Home reported its row")
+    let grip = try #require(geometry.gripFrames(in: .leftToRight)[home], "Home reported its grip")
+    #expect(grip.midY > row.midY && grip.maxX < row.midX, "Home's grip \(grip) is not under its title in \(row)")
+    #expect(hitsGrip(CGPoint(x: grip.midX, y: grip.midY), of: browsing, in: geometry), "Home's grip starts no drag")
+    #expect(
+        !hitsGrip(CGPoint(x: row.maxX - 30, y: grip.midY), of: browsing, in: geometry),
+        "the empty end of Home's row \(row) beside its grip \(grip) starts the grip's drag"
+    )
+}
+
+/// In a tree wider than the screen a list's grip is pinned in sight and its target follows it as the tree scrolls
+/// sideways, while an area's row, which pins nothing, keeps its grip at its far end: a press on its rule's bare line at
+/// the screen's end starts no drag.
+@MainActor
+@Test func theGripsTargetFollowsPinnedAndUnpinnedGripsInATreeWiderThanTheScreen() throws {
+    let (module, work, _, _, long) = try gripModule(
+        longTitle: "A list whose title runs far past the width of a phone's screen and on"
+    )
+    let browsing = module.model.browsing
+    let longID = try #require(long)
+    let atStart = renderedGeometry(of: browsing, scrolledSideways: 0)
+    #expect(abs(atStart.sidewaysOffset) <= 1, "the tree did not scroll to its start: \(atStart.sidewaysOffset)")
+    let longRow = try #require(atStart.frames[longID], "the long list reported its row")
+    let longGrip = try #require(atStart.gripFrames(in: .leftToRight)[longID], "the long list reported its grip")
+    let workRow = try #require(atStart.frames[work], "Work reported its row")
+    let workGrip = try #require(atStart.gripFrames(in: .leftToRight)[work], "Work reported its grip")
+    #expect(longRow.width > 392, "the long title did not widen the tree: \(longRow)")
+    #expect(longGrip.maxX <= 392, "the long list's grip \(longGrip) is not pinned in sight of its row \(longRow)")
+    #expect(hitsGrip(CGPoint(x: longGrip.midX, y: longGrip.midY), of: browsing, in: atStart))
+    #expect(workGrip.minX > 392, "Work's grip \(workGrip) is not at the far end of its row \(workRow)")
+    #expect(
+        !hitsGrip(CGPoint(x: 392 - 30, y: workRow.midY), of: browsing, in: atStart),
+        "the bare line of Work's rule at the screen's end starts the grip's drag"
+    )
+    #expect(hitsGrip(CGPoint(x: workGrip.midX, y: workGrip.midY), of: browsing, in: atStart))
+
+    let scrolled = renderedGeometry(of: browsing, scrolledSideways: 100)
+    #expect(abs(scrolled.sidewaysOffset - 100) <= 1, "the tree did not scroll sideways: \(scrolled.sidewaysOffset)")
+    let pinned = try #require(scrolled.gripFrames(in: .leftToRight)[longID], "the long list reported its grip scrolled")
+    #expect(
+        abs(pinned.midX - (longGrip.midX + scrolled.sidewaysOffset)) <= 1,
+        "the long list's grip \(pinned) did not follow the scroll of \(scrolled.sidewaysOffset) from \(longGrip)"
+    )
+    #expect(hitsGrip(CGPoint(x: pinned.midX, y: pinned.midY), of: browsing, in: scrolled))
+    #expect(
+        !hitsGrip(CGPoint(x: pinned.minX - 40, y: pinned.midY), of: browsing, in: scrolled),
+        "the long list's title, left of its pinned grip \(pinned), starts the grip's drag"
+    )
 }
 
 /// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
