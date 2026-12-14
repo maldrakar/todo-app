@@ -23,7 +23,7 @@ import WASILibc
 /// browser will ever load, so its size says as much about `TodoCLI` as about the core. This executable does what a web
 /// entry point will: it builds the root module over a store in memory from a window's path, which is the web's address
 /// bar, and drives every module of the window — a selection, a rename, a new list, a list made inside it, a fold, a new
-/// area, Move to… into it, a drop back to the root, edit mode and Done, a delete asked and cancelled, and New task in
+/// area, a drop into it, a drop back to the root, edit mode and Done, a delete asked and cancelled, and New task in
 /// the sidebar, a link applied as `.route` through the window's stack, quick entry creating a task, a tap in the list
 /// sent to its element of the stack, which opens the task's card, Open full screen, which pushes the task, the way back
 /// as the shorter path, the window narrowing, the day turning, Cancel, a list over a list and a group over its list by
@@ -32,7 +32,7 @@ import WASILibc
 /// writes down — with the change each write produced, and a
 /// path the routes refuse, and it reads the layout the root cuts for the window's width and the sidebar's component
 /// models, its rows with the numbers of that width, its bar in and out of edit mode and the bar of a root made with no
-/// edit mode, as the Mac's window is, the confirmation, the picker and the look of the drag in both widths, each
+/// edit mode, as the Mac's window is, the confirmation and the look of the drag in both widths, each
 /// through the switches their views have. Beside that it calls the core's public API directly, and each group of calls
 /// has a client that ships it. The writes, the reads, a page and search are what the modules M3 adds will call. The
 /// filter codec and the journal exchange are the web host's own, which is where the spec leaves the gaps #23 found in
@@ -181,15 +181,13 @@ private enum WasmSizeProbe {
         perform(.action(.taskViewList(.newAreaMenuItemChosen)))
         let newArea = app.model.taskViewList.renaming
         perform(.action(.taskViewList(.titleFieldSubmitted)))
-        // Move to… on the outer list, its picker read through one switch over its rows' kinds, as the picker's view
-        // has, and a tap on the new area's line, which moves the list into the area; then the list let go after Today
-        // at the root's depth, which the sidebar reads into a parent and a place.
-        var picker = "no picker"
+        // The outer list let go under the new area's line, which moves it into the area, and then after Today at the
+        // root's depth, each of which the sidebar reads into a parent and a place.
+        var moved = "nowhere"
         var dropped = "nowhere"
         if let newList, let newArea {
-            perform(.action(.taskViewList(.moveToMenuItemChosen(newList))))
-            picker = pickerLine(of: app.model)
-            perform(.action(.taskViewList(.movePickerRowTapped(newArea))))
+            perform(.action(.taskViewList(.rowDropped(newList, after: newArea, depth: 0))))
+            moved = app.model.taskViewList.rows.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
             perform(.action(.taskViewList(.rowDropped(newList, after: BuiltInTaskViews.today, depth: 0))))
             dropped = app.model.taskViewList.rows.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
         }
@@ -368,7 +366,7 @@ private enum WasmSizeProbe {
         print("root \(root.taskViewList.rows.count) rows, renamed \(renamed), new list \(newListDraft), quick entry from the sidebar \(askedForQuickEntry), problem \(root.taskViewList.problem != nil)")
         print("sidebar wide \(wideSidebar); narrow \(narrowSidebar)")
         print("browsing \(browsingLine(of: root)); without edit mode \(browsingLine(of: withoutEditMode.model))")
-        print("picker \(picker), then dropped \(dropped)")
+        print("moved \(moved), then dropped \(dropped)")
         print("bar \(bar); in edit mode \(editBar); without edit mode \(barLine(of: withoutEditMode.model))")
         print("asked \(asked ?? "nothing"); drag \(drag), narrow \(narrowDrag)")
         print("route \(app.route.path), filed \(filed?.title ?? "none") and pushed \(opened) at \(taskRoute), \(label(root.layout, screens: root.screens)), quick entry \(drafted.isEmpty ? "empty" : drafted) then \(root.quickEntry == nil ? "closed" : "open")")
@@ -468,7 +466,7 @@ private enum WasmSizeProbe {
                     switch accessory {
                     case .text(let text): count = text.text
                     case .chevron(let chevron): isFolded = chevron.style.rotation != 0
-                    case .grip, .check, .space, .hidden: continue
+                    case .grip, .space: continue
                     }
                 }
                 if lists == 0 {
@@ -521,23 +519,10 @@ private enum WasmSizeProbe {
         } ?? "no more"
         let search = "\(bar.search.placeholder)(\(bar.search.icon.rawValue))"
         let add = "\(bar.add.label)(\(bar.add.variant.rawValue)/\(bar.add.icon.rawValue)/\(bar.add.menu.sections.flatMap(\.items).count))"
-        return "\(lists) lists (\(folded) folded, \(selected) selected), areas \(areas.joined(separator: ", ")), first \(first), bar \(more) | \(search) | \(add)"
-    }
-
-    /// The move picker as a line: its title, how many rows it offers and how many of them are greyed out, the present
-    /// parent, by its label or title, or the top level's, and its Cancel: one switch over a row's kinds, as the picker's
-    /// view has.
-    private static func pickerLine(of model: AppModule.Model) -> String {
-        guard let picker = model.taskViewList.movePicker else { return "no picker" }
-        var current = picker.topLevel.isChecked ? picker.topLevel.title.text : "nothing"
-        for option in picker.options where option.isChecked {
-            switch option.row {
-            case .area(let line): current = line.label?.text ?? "an unnamed area"
-            case .list(let list): current = list.title.text
-            }
-        }
-        let greyed = picker.options.filter(\.isDisabled).count
-        return "\(picker.title) of \(picker.options.count) rows, \(greyed) greyed out, in \(current), or \(picker.cancel.title)"
+        let empty = browsing.empty.map {
+            "empty \($0.icon.rawValue) \($0.title): \($0.message) [\($0.actionTitle) \($0.action)]"
+        } ?? "not empty"
+        return "\(lists) lists (\(folded) folded, \(selected) selected), areas \(areas.joined(separator: ", ")), first \(first), \(empty), bar \(more) | \(search) | \(add)"
     }
 
     /// The sidebar's bar as a line: its controls, a group's buttons among them, with what a press does and how many of

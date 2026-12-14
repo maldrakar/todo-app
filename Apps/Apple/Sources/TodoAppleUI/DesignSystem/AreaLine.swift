@@ -6,7 +6,7 @@ import SwiftUI
 /// leading edge the label, or the field in its model's look while the area is being renamed, then the line across the
 /// rest, the model's spacing apart, then its gap and its accessories (`Accessories`), and its end gap short of the
 /// right edge of what it is laid out on, as high as the model says. Whether there is a label, and what it says, is the
-/// model's. A tree and a picker draw it, and a drag's card a picture of it (`init(lifted:)`).
+/// model's. The tree draws it, and a drag's card a picture of it (`init(lifted:)`).
 struct AreaLine<Action: Equatable & Sendable>: View {
     private let model: AreaLineModel<Action>
 

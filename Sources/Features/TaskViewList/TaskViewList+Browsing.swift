@@ -97,8 +97,22 @@ extension TaskViewList.Model {
             public let add: ToolbarMenu
         }
 
+        /// The screen's empty state (westron's `empty-state` pattern): the neutral tile's glyph, the title that names
+        /// the state, the message that names the control, and the one action, with its title, that fills the screen.
+        public struct EmptyState: Equatable, Sendable {
+            public let icon: Westron.Icon
+            public let title: String
+            public let message: String
+            public let actionTitle: String
+            public let action: TaskViewList.UserAction
+        }
+
         /// Visible rows of the browsing tree in tree order, with descendants of collapsed folders omitted.
         public let items: [Item]
+
+        /// The empty state while no view is left, the built-ins deleted too, and nil while any row is (#269): it stands
+        /// where the tree would, and goes with the first row.
+        public let empty: EmptyState?
 
         /// The bottom toolbar.
         public let bar: BottomBar
@@ -142,7 +156,7 @@ extension TaskViewList {
             add: browsingAddMenu
         )
 
-        return Model.Browsing(items: items, bar: bar)
+        return Model.Browsing(items: items, empty: items.isEmpty ? browsingEmptyState : nil, bar: bar)
     }
 
     /// Maps a stored color name to `Westron.Category?` (owner decision, 2026-12-12):
@@ -173,9 +187,6 @@ extension TaskViewList {
                 action: .openInNewWindowMenuItemChosen(id)
             ))
         }
-        primary.append(.init(
-            title: "Move to…", icon: .folder, isDestructive: false, action: .moveToMenuItemChosen(id)
-        ))
         return Model.Browsing.ContextMenu(sections: [
             .init(items: primary),
             .init(items: [
@@ -195,6 +206,17 @@ extension TaskViewList {
             ]),
         ])
     }
+
+    /// The empty state of `iphone-browsing.brief.md`, `Screen "Lists", empty`: the neutral `bullets` tile, and New
+    /// list, which runs "+" → New list's action, since every other way to make a list is behind a menu (westron's
+    /// `patterns/empty-state.md`, rule 4).
+    private static let browsingEmptyState = Model.Browsing.EmptyState(
+        icon: .bullets,
+        title: "No lists yet",
+        message: "Lists you make with New list will show up here.",
+        actionTitle: "New list",
+        action: .newListMenuItemChosen(in: nil)
+    )
 
     private static let browsingMoreMenu = Model.Browsing.ToolbarMenu(
         label: "More",

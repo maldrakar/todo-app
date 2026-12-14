@@ -153,42 +153,6 @@ private let indicatorCard = DragStyle.IndicatorCard(
     ))), "the card is compared")
 }
 
-private let topLevelStyle = PickerTopLevelStyle(
-    tileSide: 30, tileCornerRadius: 8, tileColor: .fill, tileToTitle: 12, leading: 20, height: 46,
-    cellMinimumWidth: 18, endGap: 20
-)
-
-private let topLevel = PickerModel<Int, Action>.TopLevel(
-    icon: icon, title: text, accessories: [.space(width: 18)], isChecked: false, action: .first, style: topLevelStyle
-)
-
-private let cancel = ChoiceModel<Action>(title: "Cancel", isDestructive: false, action: .second)
-
-private let optionPickerStyle = OptionPickerStyle(hintGap: 8, minimumOptionHeight: 36, disabledOpacity: 0.35)
-
-private func picker(
-    title: String = "Move “Home” to…", hint: TextModel = text, cancel: ChoiceModel<Action> = cancel,
-    topLevel: PickerModel<Int, Action>.TopLevel = topLevel,
-    options: [PickerModel<Int, Action>.Option] = [.init(row: 1, isDisabled: false, isChecked: true)],
-    style: OptionPickerStyle = optionPickerStyle
-) -> PickerModel<Int, Action> {
-    PickerModel(title: title, hint: hint, cancel: cancel, topLevel: topLevel, options: options, style: style)
-}
-
-@Test func aPickerComparesEveryStoredProperty() {
-    expectEveryPropertyCompared({ picker() }, [
-        "title": picker(title: "Move “Work” to…"),
-        "hint": picker(hint: TextModel(text: "Choose where it goes.", style: TextStyle(font: .hint, color: .ink2))),
-        "cancel": picker(cancel: ChoiceModel(title: "Cancel", isDestructive: false, action: .first)),
-        "topLevel": picker(topLevel: .init(
-            icon: icon, title: text, accessories: [.check(icon)], isChecked: true, action: .first,
-            style: topLevelStyle
-        )),
-        "options": picker(options: [.init(row: 1, isDisabled: true, isChecked: true)]),
-        "style": picker(style: OptionPickerStyle(hintGap: 10, minimumOptionHeight: 36, disabledOpacity: 0.35)),
-    ])
-}
-
 private func check(isChecked: Bool = false) -> CheckModel<Action> {
     CheckModel(
         style: .init(

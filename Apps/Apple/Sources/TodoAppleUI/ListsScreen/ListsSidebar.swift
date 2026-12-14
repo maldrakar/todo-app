@@ -5,7 +5,7 @@ import TaskViewListFeature
 /// The list of views in the sidebar of a wide window, the Mac's and the iPad's alike, as the canvas's Mac board draws
 /// it (`Mac.dc.html`; Lists screen spec, section 8): the tree (`ListsTree`) on the sidebar colour, which the phone's
 /// Lists screen draws too, with the bar at the bottom of the column (`Bar`), the sentence above the bar, and the
-/// confirmation of a delete as an alert and Move to… as a sheet (`ListsDialogs`, `MovePickerSheet`). The module builds
+/// confirmation of a delete as the system's alert (`ListsDialogs`). The module builds
 /// every model it draws for the wide window, with the sidebar's numbers, so it decides nothing the phone's screen does
 /// not: where the platform has edit mode, the iPad's, its rows carry the phone's gestures and its bar is the phone's,
 /// "…", the search capsule and "+", and edit mode's; where it has none, the Mac's, the bar is the board's, the search
@@ -62,7 +62,7 @@ struct ListsSidebar: View {
                     .allowsHitTesting(false)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
-            .modifier(ListsDialogs(model: model, send: send) { MovePickerSheet(model: $0, send: send) })
+            .modifier(ListsDialogs(model: model, send: send))
     }
 
     /// The bar at the bottom of the column, on the sidebar colour so that the rows scroll under it unseen, and the

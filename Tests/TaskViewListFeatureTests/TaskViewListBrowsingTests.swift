@@ -220,7 +220,6 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
         .init(items: [
             .init(title: "Rename", icon: .pen, isDestructive: false, action: .renameMenuItemChosen(projects)),
             .init(title: "New list", icon: .plus, isDestructive: false, action: .newListMenuItemChosen(in: projects)),
-            .init(title: "Move to…", icon: .folder, isDestructive: false, action: .moveToMenuItemChosen(projects)),
         ]),
         .init(items: [
             .init(title: "Delete", icon: .trash, isDestructive: true, action: .deleteMenuItemChosen(projects)),
@@ -262,7 +261,7 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
     // iPad: opensWindowsBeside = true adds "Open in new window".
     let padBrowsing = try makeList(store, capabilities: iPad).model.browsing
     let padProjects = try #require(listItem(projects, in: padBrowsing))
-    #expect(padProjects.menu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window", "Move to…"])
+    #expect(padProjects.menu.sections[0].items.map(\.title) == ["Rename", "New list", "Open in new window"])
     #expect(padProjects.menu.sections[0].items[2] == .init(
         title: "Open in new window", icon: .newWindow, isDestructive: false,
         action: .openInNewWindowMenuItemChosen(projects)
@@ -271,6 +270,40 @@ private func areaRule(_ id: ViewID, in browsing: Browsing) -> Browsing.AreaRule?
     // Mac: hasEditMode = false omits More button.
     let macBrowsing = try makeList(store, capabilities: mac).model.browsing
     #expect(macBrowsing.bar.more == nil)
+}
+
+// MARK: - Empty state
+
+/// A tree with any row draws no empty state; once every view is deleted, the built-ins too, the screen's empty state
+/// is the neutral `bullets` tile, the words of the prototype and the one action, New list, which runs "+" → New list's
+/// action (`iphone-browsing.brief.md`, `Screen "Lists", empty`; westron's `patterns/empty-state.md`), with the bottom
+/// bar kept. The first row takes it away again (rule 7).
+@Test func browsingShowsTheEmptyStateOnlyWhenEveryViewIsDeleted() throws {
+    let store = try makeStore()
+    let list = try makeList(store)
+    #expect(list.model.browsing.empty == nil, "the built-ins are rows")
+
+    for id in [BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook] {
+        _ = list.send(.action(.deleteMenuItemChosen(id)))
+        _ = list.send(.action(.deleteConfirmed))
+    }
+    #expect(list.model.browsing.empty == nil, "the Trash is left")
+    _ = list.send(.action(.deleteMenuItemChosen(BuiltInTaskViews.trash)))
+    _ = list.send(.action(.deleteConfirmed))
+
+    let browsing = list.model.browsing
+    #expect(browsing.items.isEmpty)
+    #expect(browsing.empty == Browsing.EmptyState(
+        icon: .bullets, title: "No lists yet", message: "Lists you make with New list will show up here.",
+        actionTitle: "New list", action: .newListMenuItemChosen(in: nil)
+    ))
+    #expect(browsing.bar.more != nil && browsing.bar.add.label == "Add", "the bottom bar stays")
+
+    let action = try #require(browsing.empty?.action)
+    #expect(list.send(.action(action)) == nil)
+    #expect(list.model.browsing.empty == nil)
+    #expect(list.model.browsing.items.count == 1)
+    #expect(list.model.renaming == list.model.browsing.items.first?.id, "its name field opens")
 }
 
 // MARK: - Deep chain without recursion (wasm32 64 KiB stack)

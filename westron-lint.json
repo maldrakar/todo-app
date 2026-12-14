@@ -2,7 +2,8 @@
   "rawValues": {
     "paths": [
       "Sources/Features/TaskViewList/TaskViewList+Browsing.swift",
-      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsBrowsingView.swift"
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsBrowsingView.swift",
+      "Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsDialogs.swift"
     ]
   }
 }

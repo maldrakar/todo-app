@@ -33,7 +33,6 @@ import Testing
     #expect(Font(.meta) == .system(.caption, design: .default, weight: .medium))
     #expect(Font(.areaLabel) == .system(.footnote, design: .default, weight: .medium))
     #expect(Font(.barLabel) == .system(.subheadline, design: .default, weight: .semibold))
-    #expect(Font(.hint) == .system(.footnote, design: .default, weight: .regular))
     #expect(Font(.search) == .system(.body, design: .default, weight: .regular))
     #expect(Font(.addRow) == .system(.subheadline, design: .default, weight: .medium))
     #expect(Font(.notes) == .system(.subheadline, design: .default, weight: .regular))
@@ -42,7 +41,7 @@ import Testing
 }
 
 /// Each weight of the look renders as SwiftUI's weight of its name, bold among them, which only a glyph's model takes,
-/// Done's check and the picker's.
+/// Done's check among them.
 @Test func aWeightRendersAsSwiftUIsOfItsName() {
     #expect(Font.Weight(.regular) == .regular)
     #expect(Font.Weight(.medium) == .medium)
@@ -96,7 +95,7 @@ import Testing
 }
 
 /// The chrome's glyphs draw the symbols the Lists screen drew before its component models named them (Task 7), so
-/// that the screen looks as it did: the bar's, the menus', a row's, a line's and the picker's.
+/// that the screen looks as it did: the bar's, the menus', a row's and a line's.
 @Test func everyChromeGlyphDrawsTheSymbolTheScreenDrew() {
     let symbols: [DesignSystem.Icon: String] = [
         .ellipsis: "ellipsis", .plus: "plus", .check: "checkmark", .chevron: "chevron.down",

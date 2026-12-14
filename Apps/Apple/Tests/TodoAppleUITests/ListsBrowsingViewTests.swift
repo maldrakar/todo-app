@@ -79,6 +79,106 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     try render(module.model)
 }
 
+/// Once every view is deleted, the built-ins too, `ListsScreen` draws `ListsBrowsingView`'s westron empty state in
+/// light and dark (westron's `patterns/empty-state.md`): the tile, the words and the button stand in the middle of the
+/// screen, on the canvas, where no tree row is. Its button sends the model's action, which makes a list and opens its
+/// name field, and the screen moves to the tree with the field, `ListsTree`'s scroll view.
+@MainActor
+@Test func listsScreenDrawsTheEmptyStateAndItsNewListButtonMakesAList() throws {
+    let store = try makeBrowsingStore()
+    for id in [
+        BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook,
+        BuiltInTaskViews.trash,
+    ] {
+        try store.delete(view: id)
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let empty = try #require(module.model.browsing.empty, "no view is left")
+
+    for scheme in [ColorScheme.light, ColorScheme.dark] {
+        let view = ListsScreen(model: module.model, send: { _ in })
+            .frame(width: 392, height: 844)
+            .environment(\.colorScheme, scheme)
+        let image = try #require(ImageRenderer(content: view).cgImage, "the empty state produced no image in \(scheme)")
+        let middle = inkedPixels(in: image, rows: 300..<550)
+        let top = inkedPixels(in: image, rows: 0..<150)
+        #expect(middle > 500, "the empty state stands in the middle of the screen in \(scheme): \(middle) pixels")
+        #expect(top == 0, "no tree row stands at the top in \(scheme): \(top) pixels")
+    }
+
+    let harness = ListsScreenScrollHarness(module: module, height: 844)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    harness.send(empty.action)
+    #expect(harness.model.browsing.empty == nil)
+    #expect(harness.model.rows.count == 1)
+    #expect(harness.model.renaming == harness.model.rows.first?.id, "the new list's name field opens")
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(harness.enclosingScrollView() != nil, "ListsTree mounted its scroll view")
+}
+
+/// The empty state stands without a scroll view where the screen has room for it, and scrolls where it is taller than
+/// the room, as at the accessibility text sizes on iOS (exercised on macOS by a short window, since macOS does not scale
+/// fonts with `dynamicTypeSize`), so that no word is clipped.
+@MainActor
+@Test func listsEmptyStateScrollsOnlyWhereItIsTallerThanTheScreen() throws {
+    let store = try makeBrowsingStore()
+    for id in [
+        BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook,
+        BuiltInTaskViews.trash,
+    ] {
+        try store.delete(view: id)
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    #expect(module.model.browsing.empty != nil, "no view is left")
+
+    func scrollView(height: CGFloat) -> NSScrollView? {
+        let harness = ListsScreenScrollHarness(module: module, height: height)
+        defer { harness.close() }
+        for _ in 0..<10 {
+            harness.pump()
+        }
+        return harness.enclosingScrollView()
+    }
+
+    #expect(scrollView(height: 844) == nil, "the empty state fits the screen and does not scroll")
+    let short = try #require(scrollView(height: 120), "the empty state taller than the screen scrolls")
+    let document = try #require(short.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.height > 120, "the scroll document holds the whole empty state: \(document.frame.height)")
+}
+
+/// How many pixels of the rows of an image differ from its top-left pixel, the screen's ground, by more than a sixth of
+/// a channel's range: what is drawn on the ground there.
+private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
+    let width = image.width
+    let height = image.height
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    bytes.withUnsafeMutableBytes { buffer in
+        let context = CGContext(
+            data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    let ground = Array(bytes[0..<3])
+    var inked = 0
+    for y in rows.clamped(to: 0..<height) {
+        for x in 0..<width {
+            let pixel = (y * width + x) * 4
+            if (0..<3).contains(where: { abs(Int(bytes[pixel + $0]) - Int(ground[$0])) > 42 }) { inked += 1 }
+        }
+    }
+    return inked
+}
+
 /// Mounting `ListsBrowsingView` over a 1,000-level deep unfolded chain lays out without stack recursion or crash
 /// (`docs/style.md`, "No recursion over data-shaped depth").
 @MainActor

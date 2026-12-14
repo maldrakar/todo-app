@@ -112,13 +112,12 @@ It opens a window: the list of views in a sidebar, and beside it the tasks of th
 the canvas's: each list a row with its tile, its title and the number of its open tasks, a chevron on a list with
 lists inside it that folds the branch, guides down the levels, and each area a line across the column with its name
 on it in capitals; a tree too deep for the column scrolls sideways, and the counts and chevrons stay at its right
-edge. A click chooses a list. A right click opens Rename, New List, Open in New Window, Move to… and Delete on a list,
-and Rename, New List and Delete Area on an area's line. Rename opens a field on the row: Return or a click away keeps
-the new title, a blank one is refused with a sentence under the rows, and Esc keeps the old title. Move to… opens a
-sheet of the whole tree to choose the new parent from, and Delete always asks. A row can be dragged at any time, a list
-with the lists inside it or an area with its lists, to a new place, and sideways for a new level, a line with a circle
-marking where it lands; the Mac has no edit mode. At the bottom of the sidebar the search field does nothing yet, and
-the + holds New Task, which opens quick entry, New List, which adds a list at the end of the last area, or of the tree
+edge. A click chooses a list. A right click opens Rename, New List, Open in New Window and Delete on a list, and
+Rename, New List and Delete Area on an area's line. Rename opens a field on the row: Return or a click away keeps the
+new title, a blank one is refused with a sentence under the rows, and Esc keeps the old title. Delete always asks, in
+the system's alert. A row can be dragged at any time, a list with the lists inside it or an area with its lists, to a
+new place, and sideways for a new level, a line with a circle marking where it lands; the Mac has no edit mode. At the
+bottom of the sidebar the search field does nothing yet, and the + holds New Task, which opens quick entry, New List, which adds a list at the end of the last area, or of the tree
 when there is no area, with its field open and the highlight where it was, and New Area, which adds an unnamed area at
 the end, a line with its name field open. The File menu holds the same three for the window in front, New Task on ⌘N
 and New List on ⇧⌘N, the keys the + shows beside them, and New Window on ⌥⌘N, which opens another window on the Inbox.
@@ -191,14 +190,15 @@ or a link that reads takes the sentence away.
 The Lists screen on iPhone is the canvas's: each list a row with its tile, its title and the number of its open tasks,
 a chevron on a list with lists inside it that folds the branch, guides down the levels, and each area a line across
 the tree, with its name on it when it has one; a tree too deep for the screen's width scrolls sideways, and the counts
-and chevrons stay at its right edge. A tap opens a list, and a long press opens Rename, New List, Move to… and Delete
-on a list, and Rename, New List and Delete Area on an area's line. At the bottom, "…" holds Edit, the search capsule
-does nothing yet, and "+" holds New Task, which opens quick entry, New List, which adds a list at the end of the last
+and chevrons stay at its right edge. A tap opens a list, and a long press opens Rename, New List and Delete on a list,
+and Rename, New List and Delete Area on an area's line. At the bottom, "…" holds Edit, the search capsule does nothing
+yet, and "+" holds New Task, which opens quick entry, New List, which adds a list at the end of the last
 area, or of the tree when there is no area, and New Area, which adds a line at the end; each opens its name field on
 the new row, scrolled into view. Edit mode takes the counts away and gives every row a grip: a tap on a row or a line
 opens its name field, a long press lifts a row, a list with the lists inside it or an area with its lists, and carries
-it to a new place, sideways for a new level, and the bar holds + List, + Area and Done. Move to… opens a sheet of the
-whole tree to choose the new parent from, and Delete always asks. A wide window, the iPad's and that of an iPhone Plus
+it to a new place, sideways for a new level, and the bar holds + List, + Area and Done. Delete always asks, in the
+system's alert. Once every list is deleted, the built-ins too, the screen shows westron's empty state, "No lists yet",
+with a New list button that adds a list and opens its name field. A wide window, the iPad's and that of an iPhone Plus
 or Pro Max turned sideways, draws the same tree as the Mac's sidebar with the phone's gestures: a long press opens a
 row's menu, the bar at the bottom of the column holds "…", the search capsule and "+", and in edit mode a long press
 lifts a row, a line with a circle marking where it lands.

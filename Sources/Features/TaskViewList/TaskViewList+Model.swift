@@ -27,7 +27,7 @@ extension TaskViewList {
 
         /// A row's kind, an enum so that a row is one of the two explicitly and never both or neither (the owner,
         /// 2026-10-25, on the spec's first revision), each the model of the component that draws it, which is a class,
-        /// so that a row and an option of the picker hold a reference to it and not the model itself (`ListRowModel`).
+        /// so that a row holds a reference to it and not the model itself (`ListRowModel`).
         public enum Kind: Equatable, Sendable {
             /// An area's line, labelled with its name, and with none for an unnamed area, the line alone being the
             /// whole of how it looks (spec section 3), but in edit mode, where its label is "Area", the label a tap
@@ -94,14 +94,6 @@ extension TaskViewList {
         /// is the module's state and not a screen, and no relaunch restores it (ADR-0009, amendment of 2026-10-25).
         public let confirmation: ConfirmationModel<UserAction>?
 
-        /// The picker of Move to… while it is open, and nil when it is closed: a view draws it as a sheet, "Top level"
-        /// first and then its options, which send `movePickerRowTapped`, with its Cancel, which sends
-        /// `movePickerCancelled` (spec section 6). Each option is a row of the tree of the kind the screen draws it
-        /// as, so that a view draws it with the screen's own row, with the check at its right where it is the present
-        /// choice and the room for one where it is not. It is the module's state and not a screen, and no relaunch
-        /// restores it (ADR-0009, amendment of 2026-10-25).
-        public let movePicker: PickerModel<Kind, UserAction>?
-
         /// What went wrong, as the finished sentence the view shows, and nil when there is nothing to say:
         /// `send` cannot throw, so a failure inside it has nowhere else to go, and a view that had to spell one
         /// would be a view holding logic (spec section 2). A list that could not be opened is said here, where
@@ -109,7 +101,7 @@ extension TaskViewList {
         public let problem: String?
 
         /// The browsing tree and floating bottom bar in westron's vocabulary (#258), drawn on the narrow Lists screen
-        /// while browsing a non-empty tree.
+        /// while browsing, with the screen's empty state when no view is left (#269).
         public let browsing: Browsing
     }
 }

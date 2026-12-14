@@ -1,9 +1,8 @@
 // Sources/DesignSystemComponents/AccessoryModel.swift
 
 /// What may stand at the right of a list's row or of an area's line, each as high as what it stands on: a text, such
-/// as a count; the chevron, which folds and unfolds the rows inside; the grip, which says the row drags; the check,
-/// which marks a choice; a space, a cell of its width kept empty, so that a column holds on a row with nothing to put
-/// in it; and an accessory hidden, whose room is kept and drawn empty, as the room for a check on a choice not marked.
+/// as a count; the chevron, which folds and unfolds the rows inside; the grip, which says the row drags; and a space, a
+/// cell of its width kept empty, so that a column holds on a row with nothing to put in it.
 /// A component lists the accessories its row needs in the order they stand, and lays them out by its own sizes
 /// (`ListRowModel`, `AreaLineModel`), so that one row serves every screen with the accessories that screen gives it
 /// (the owner, on #163's threads r4431052930 and r4431875752). A glyph's own width is its platform's, so a component
@@ -35,14 +34,6 @@ public enum AccessoryModel<Action: Equatable & Sendable>: Equatable, Sendable {
     /// The grip, which says the row drags.
     case grip(IconModel)
 
-    /// The check, which marks the row chosen. What VoiceOver reads of the choice is said apart, where a view needs it,
-    /// as an option of a picker says whether it is checked.
-    case check(IconModel)
-
     /// A cell kept empty, as wide as it says, in points.
     case space(width: Double)
-
-    /// An accessory's room, kept as its platform draws it and left empty, so that a column holds by the accessory's
-    /// own width, which only the platform knows: the check's room on a choice not marked. It takes no touch.
-    indirect case hidden(AccessoryModel)
 }

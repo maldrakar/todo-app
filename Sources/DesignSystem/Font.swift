@@ -47,9 +47,6 @@ extension DesignSystem {
         /// A word beside a glyph on a bar, the canvas's 15 pt semibold at the iPhone's default text size.
         public static let barLabel = Font(style: .subheadline, weight: .semibold, rounded: false)
 
-        /// A line under a title that says what to do, 13 pt at the iPhone's default text size.
-        public static let hint = Font(style: .footnote, weight: .regular, rounded: false)
-
         /// A search field's placeholder, 17 pt at the iPhone's default text size.
         public static let search = Font(style: .body, weight: .regular, rounded: false)
 
