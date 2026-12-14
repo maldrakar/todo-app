@@ -1,0 +1,37 @@
+#!/bin/sh
+# `orch spawn` runs this script in each git worktree it creates, with the worktree's root as the current directory and
+# ORCH_MAIN_ROOT naming the main checkout when it is set. It copies westron's Antigravity CLI (agy) plugin into the
+# worktree's .agents/plugins/westron, which .gitignore leaves out and the tracked .agents/plugins.json lists, so that
+# agy loads the plugin and its westron-lint PostToolUse hook when it starts in the worktree. scripts/check.sh refreshes
+# the same copy after each build.
+set -eu
+
+worktree=$(pwd -P)
+main_root=${ORCH_MAIN_ROOT:-$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)}
+
+# The installer of the westron checkout the worktree resolved, else the main checkout's, else the main checkout's own
+# copy of the plugin, else the worktree's packages are resolved for it.
+installer=
+if [ -x "$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh" ]; then
+  installer="$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh"
+elif [ "$worktree" != "$main_root" ]; then
+  for candidate in \
+    "$main_root/.build/checkouts/westron/plugins/westron/install-agy.sh" \
+    "$main_root/.agents/plugins/westron/install-agy.sh"; do
+    if [ -x "$candidate" ]; then
+      installer=$candidate
+      break
+    fi
+  done
+fi
+
+if [ -z "$installer" ]; then
+  swift="${HOME}/.swiftly/bin/swift"
+  [ -x "$swift" ] || swift=swift
+  echo "worktree-setup: $swift package resolve in $worktree"
+  "$swift" package resolve
+  installer="$worktree/.build/checkouts/westron/plugins/westron/install-agy.sh"
+fi
+
+echo "worktree-setup: $installer $worktree"
+"$installer" "$worktree"

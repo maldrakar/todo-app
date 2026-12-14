@@ -7,3 +7,4 @@
 xcuserdata/
 Apps/Apple/Signing.xcconfig
 tools/spec-review/snap
+.agents/plugins/

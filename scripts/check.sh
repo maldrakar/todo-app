@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs the fast local checks of the whole repository, one step after another, and stops at the first that fails: the
-# root package's build, westron's raw-values lint and its suite on the host, and on macOS the suite of the package in
+# root package's build, a fresh copy of westron's Antigravity CLI (agy) plugin in .agents/plugins/westron from the
+# westron checkout the build resolved (git-ignored, listed by .agents/plugins.json), westron's raw-values lint and the
+# root package's suite on the host, and on macOS the suite of the package in
 # Apps/Apple and the build of its Mac app with the SDK's version stamped in it (scripts/mac-sdk-stamp.sh), all with the
 # toolchain .swift-version pins. It is the command the orchestrator's test gate runs in an implementer's worktree
 # (.agy/test-command) and the one to run before a pull request (#216). The wasm32 suite, the size budget and the
@@ -38,6 +40,15 @@ step() {
 }
 
 step . build
+# The build has resolved westron, so its checkout holds the installer; the copy follows the revision Package.swift pins.
+if [ -x .build/checkouts/westron/plugins/westron/install-agy.sh ]; then
+  echo "check: .build/checkouts/westron/plugins/westron/install-agy.sh"
+  .build/checkouts/westron/plugins/westron/install-agy.sh . || {
+    status=$?
+    echo "check: failed at .build/checkouts/westron/plugins/westron/install-agy.sh"
+    exit "$status"
+  }
+fi
 step . package westron-lint
 step . test
 # Apps/Apple imports SwiftUI and AppKit, which only a Mac's SDK has.
