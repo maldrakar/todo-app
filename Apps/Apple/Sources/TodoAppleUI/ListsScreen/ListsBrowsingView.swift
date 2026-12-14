@@ -11,7 +11,7 @@ import UIKit
 /// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s
 /// with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the
 /// native iOS system `.bottomBar` toolbar (#258). In edit mode every row ends with the grip and no row has a menu, a tap
-/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is Done and "+" (#270). A
+/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is "+" and Done (#270, #275). A
 /// row being renamed is drawn as its name field (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it
 /// opens. Once no view is left, the empty state stands where the tree would (westron's `patterns/empty-state.md`; #269),
 /// with the same bar and status line.
@@ -451,84 +451,100 @@ struct ListsBrowsingView: View {
 
     // MARK: The bar
 
+    /// The bar of both modes as one sequence, so "+" stays the same item across the switch: while browsing More, Search
+    /// and the accented "+"; in edit mode a flexible spacer, the neutral "+", and the accented Done right of it at the
+    /// trailing edge, Variant 1 of the prototype as the owner moved Done (#275). With "+" one item, the switch slides it
+    /// sideways as Done comes in or goes, where two separate bars rebuilt it.
     @ToolbarContentBuilder private var bottomToolbar: some ToolbarContent {
-        switch browsing.bar {
-        case .browsing(let bar):
-            browsingToolbar(bar)
-        case .editing(let bar):
-            editingToolbar(bar)
-        }
-    }
-
-    @ToolbarContentBuilder private func browsingToolbar(
-        _ bar: TaskViewList.Model.Browsing.BrowsingBar
-    ) -> some ToolbarContent {
         if #available(iOS 26, *) {
-            if let more = bar.more {
+            if case .browsing(let bar) = browsing.bar {
+                if let more = bar.more {
+                    ToolbarItem(placement: .bottomBar) {
+                        toolbarMenu(more)
+                    }
+                    ToolbarSpacer(.fixed, placement: .bottomBar)
+                }
                 ToolbarItem(placement: .bottomBar) {
-                    toolbarMenu(more)
+                    searchItem(bar.search, hasMore: bar.more != nil)
                 }
                 ToolbarSpacer(.fixed, placement: .bottomBar)
+            } else {
+                ToolbarSpacer(.flexible, placement: .bottomBar)
             }
             ToolbarItem(placement: .bottomBar) {
-                searchItem(bar.search, hasMore: bar.more != nil)
+                toolbarMenu(barAdd)
             }
-            ToolbarSpacer(.fixed, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                toolbarMenu(bar.add)
+            .sharedBackgroundVisibility(barAdd.variant == .primary ? .hidden : .automatic)
+            if case .editing(let bar) = browsing.bar {
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    doneButton(bar.done)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
-            .sharedBackgroundVisibility(bar.add.variant == .primary ? .hidden : .automatic)
         } else {
             ToolbarItemGroup(placement: .bottomBar) {
-                if let more = bar.more {
-                    toolbarMenu(more)
+                switch browsing.bar {
+                case .browsing(let bar):
+                    if let more = bar.more {
+                        toolbarMenu(more)
+                    }
+                    searchItem(bar.search, hasMore: bar.more != nil)
+                    toolbarMenu(bar.add)
+                case .editing(let bar):
+                    Spacer()
+                    toolbarMenu(bar.add)
+                    doneButton(bar.done)
                 }
-                searchItem(bar.search, hasMore: bar.more != nil)
-                toolbarMenu(bar.add)
             }
         }
     }
 
-    /// Edit mode's bar, Variant 1 of the prototype: Done at the leading edge in the circle the browsing bar's "+" has at
-    /// the trailing one, no search slot, and the neutral "+" menu at the trailing edge.
-    @ToolbarContentBuilder private func editingToolbar(
-        _ bar: TaskViewList.Model.Browsing.EditingBar
-    ) -> some ToolbarContent {
+    /// The "+" menu of the bar in either mode.
+    private var barAdd: TaskViewList.Model.Browsing.ToolbarMenu {
+        switch browsing.bar {
+        case .browsing(let bar): bar.add
+        case .editing(let bar): bar.add
+        }
+    }
+
+    /// Sends an action from the bar, a mode switch inside westron's motion, so the bar's items and the rows move together
+    /// as edit mode comes or goes.
+    private func sendAnimated(_ action: TaskViewList.UserAction) {
+        switch action {
+        case .editMenuItemChosen, .doneButtonTapped:
+            withAnimation(reduceMotion ? .fade : .move) { send(action) }
+        default:
+            send(action)
+        }
+    }
+
+    /// Edit mode's Done: on iOS 26+ the accented circle the browsing bar's "+" has, else the system's bar button.
+    @ViewBuilder private func doneButton(_ done: TaskViewList.Model.Browsing.ToolbarButton) -> some View {
         if #available(iOS 26, *) {
-            ToolbarItem(placement: .bottomBar) {
-                Button { send(bar.done.action) } label: {
-                    WestronUI.Icon(bar.done.icon)
-                        .textRole(.body.strong)
-                        .foregroundStyle(.text.onAccent)
-                        .frame(width: .size.target.minimum, height: .size.target.minimum)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.tint(Color(.background.accent)).interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(bar.done.label)
+            Button { sendAnimated(done.action) } label: {
+                WestronUI.Icon(done.icon)
+                    .textRole(.body.strong)
+                    .foregroundStyle(.text.onAccent)
+                    .frame(width: .size.target.minimum, height: .size.target.minimum)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.tint(Color(.background.accent)).interactive(), in: Circle())
             }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                toolbarMenu(bar.add)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(done.label)
         } else {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { send(bar.done.action) } label: {
-                    Label(bar.done.label, icon: bar.done.icon)
-                }
-                .tint(.background.accent)
-                .accessibilityLabel(bar.done.label)
-                Spacer()
-                toolbarMenu(bar.add)
+            Button { sendAnimated(done.action) } label: {
+                Label(done.label, icon: done.icon)
             }
+            .tint(.background.accent)
+            .accessibilityLabel(done.label)
         }
     }
 
     @ViewBuilder private func toolbarMenu(_ menu: TaskViewList.Model.Browsing.ToolbarMenu) -> some View {
         if menu.variant == .primary, #available(iOS 26, *) {
             Menu {
-                BrowsingMenuItems(menu: menu.menu, send: send)
+                BrowsingMenuItems(menu: menu.menu, send: sendAnimated)
             } label: {
                 WestronUI.Icon(menu.icon)
                     .textRole(.body.strong)
@@ -543,7 +559,7 @@ struct ListsBrowsingView: View {
             .accessibilityLabel(menu.label)
         } else {
             let control = Menu {
-                BrowsingMenuItems(menu: menu.menu, send: send)
+                BrowsingMenuItems(menu: menu.menu, send: sendAnimated)
             } label: {
                 Label(menu.label, icon: menu.icon)
             }

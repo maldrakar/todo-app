@@ -204,16 +204,18 @@ final class CardWalks: Walk {
     /// sits near the trailing edge, the inert Search pill stretches across the available horizontal width between them
     /// without opening a keyboard on tap, scrolling to the bottom end keeps the bottom-most row above the floating
     /// controls, and on iOS 26+ no rectangular toolbar backing or top hairline appears behind the bottom bar either with
-    /// rows beneath it or scrolled to the bottom end (#261).
+    /// rows beneath it or scrolled to the bottom end (#261). Edit mode's bar holds "+" and, right of it at the trailing
+    /// edge, the accented Done, with no More or Search; Done brings the browsing bar back as it was, Search stretched
+    /// between More and "+" with its label unclipped (#275).
     func testListsScreenBottomBarLayout() throws {
         let more = app.buttons["More"].firstMatch
+        let search = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Search"))
+            .firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
-        more.tap()
-        let edit = app.buttons["Edit"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 2), "More menu offers no Edit item")
-        edit.tap()
-        settle(0.6)
-        // Edit mode's bar is Done and "+", whose menu holds New list and New area (#270).
+        try enterEditMode(more: more)
+        try assertEditingBarLayout(more: more, search: search, phase: "first entry into edit mode")
+        // Edit mode's bar is "+" and Done, whose "+" menu holds New list and New area (#270).
         let editAdd = app.buttons["Add"].firstMatch
         XCTAssertTrue(editAdd.waitForExistence(timeout: 2), "Edit bar shows no Add menu")
         for index in 0..<10 {
@@ -236,37 +238,9 @@ final class CardWalks: Walk {
         settle(0.6)
 
         let add = app.buttons["Add"].firstMatch
-        let search = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", "Search"))
-            .firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
-        XCTAssertTrue(search.waitForExistence(timeout: 2), "Lists screen shows no Search item")
-        XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
-
         let windowFrame = app.windows.firstMatch.frame
         let screenWidth = windowFrame.width
-        let frames = "screenWidth=\(screenWidth), More=\(more.frame), Search=\(search.frame), Add=\(add.frame)"
-        XCTContext.runActivity(named: "Bottom bar frames: \(frames)") { _ in }
-        XCTAssertLessThanOrEqual(more.frame.minX, 36, "More is not near the leading edge: \(frames)")
-        XCTAssertLessThanOrEqual(
-            screenWidth - add.frame.maxX, 36,
-            "Add is not near the trailing edge: \(frames)"
-        )
-        XCTAssertLessThanOrEqual(add.frame.maxX, screenWidth, "Add overflows the trailing edge: \(frames)")
-        XCTAssertGreaterThanOrEqual(search.frame.minX, more.frame.maxX, "Search overlaps More: \(frames)")
-        XCTAssertLessThanOrEqual(search.frame.maxX, add.frame.minX, "Search overlaps Add: \(frames)")
-        XCTAssertEqual(search.frame.midY, more.frame.midY, accuracy: 6, "Search is not aligned with More: \(frames)")
-        XCTAssertEqual(search.frame.midY, add.frame.midY, accuracy: 6, "Search is not aligned with Add: \(frames)")
-
-        let availableGap = add.frame.minX - more.frame.maxX
-        XCTAssertGreaterThanOrEqual(
-            search.frame.width, availableGap - 48,
-            "Search does not stretch across the space between More and Add (gap=\(availableGap)): \(frames)"
-        )
-        XCTAssertGreaterThanOrEqual(
-            search.frame.width, screenWidth * 0.5,
-            "Search does not span the majority of the bar width: \(frames)"
-        )
+        let frames = assertBrowsingBarLayout(more: more, search: search, add: add, phase: "after relaunch")
 
         search.tap()
         settle(0.5)
@@ -313,6 +287,138 @@ final class CardWalks: Walk {
             )
             try assertSearchLabelInsideCapsule(search: search, more: more, add: add, frames: frames)
         }
+
+        // The round trip without a relaunch: edit mode's bar, then Done back to the browsing bar as it was (#275).
+        try enterEditMode(more: more)
+        try assertEditingBarLayout(more: more, search: search, phase: "edit mode entered from the scrolled tree")
+        app.buttons["Done"].firstMatch.tap()
+        settle(0.8)
+        let backFrames = assertBrowsingBarLayout(more: more, search: search, add: add, phase: "back from edit mode")
+        if #available(iOS 26, *) {
+            scrollToTheEnd()
+            settle(0.6)
+            try assertSearchLabelInsideCapsule(search: search, more: more, add: add, frames: backFrames)
+        }
+    }
+
+    /// More, then Edit, and the time edit mode's bar takes to come in.
+    private func enterEditMode(more: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        more.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 2), "More menu offers no Edit item", file: file, line: line)
+        edit.tap()
+        settle(0.8)
+    }
+
+    /// Edit mode's bar: "+" in the trailing half of the bar, right before the accented Done at the trailing edge, both on
+    /// one line, and neither More nor Search (#275).
+    private func assertEditingBarLayout(
+        more: XCUIElement,
+        search: XCUIElement,
+        phase: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let add = app.buttons["Add"].firstMatch
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Edit bar shows no Add menu (\(phase))", file: file, line: line)
+        XCTAssertTrue(done.waitForExistence(timeout: 2), "Edit bar shows no Done (\(phase))", file: file, line: line)
+        XCTAssertTrue(
+            more.waitForNonExistence(timeout: 2), "Edit bar still shows More (\(phase))", file: file, line: line
+        )
+        XCTAssertTrue(
+            search.waitForNonExistence(timeout: 2), "Edit bar still shows Search (\(phase))", file: file, line: line
+        )
+        let screenWidth = app.windows.firstMatch.frame.width
+        let frames = "screenWidth=\(screenWidth), Add=\(add.frame), Done=\(done.frame)"
+        XCTContext.runActivity(named: "Edit bar frames (\(phase)): \(frames)") { _ in }
+        XCTAssertGreaterThan(
+            add.frame.minX, screenWidth / 2,
+            "Add is not in the trailing half of the edit bar (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            add.frame.maxX, done.frame.minX,
+            "Add does not stand left of Done (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            done.frame.minX - add.frame.maxX, 36,
+            "Add does not stand right before Done (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            screenWidth - done.frame.maxX, 36,
+            "Done is not near the trailing edge (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            done.frame.maxX, screenWidth, "Done overflows the trailing edge (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertEqual(
+            add.frame.midY, done.frame.midY, accuracy: 6,
+            "Add is not aligned with Done (\(phase)): \(frames)", file: file, line: line
+        )
+        if #available(iOS 26, *) {
+            let doneRGB = try backgroundRGB(of: done, named: "Done")
+            XCTAssertGreaterThan(
+                Int(doneRGB.b) - Int(doneRGB.r), 40,
+                "Done's background is not the accent (\(phase)), sampled rgb=\(doneRGB): \(frames)", file: file, line: line
+            )
+        }
+    }
+
+    /// The browsing bar: More near the leading edge, "+" near the trailing one, and Search between them on their line,
+    /// stretched across most of the bar. Returns the frames it read, for the messages of later checks.
+    @discardableResult
+    private func assertBrowsingBarLayout(
+        more: XCUIElement,
+        search: XCUIElement,
+        add: XCUIElement,
+        phase: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> String {
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button (\(phase))", file: file, line: line)
+        XCTAssertTrue(search.waitForExistence(timeout: 2), "Lists screen shows no Search item (\(phase))", file: file, line: line)
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button (\(phase))", file: file, line: line)
+        XCTAssertFalse(app.buttons["Done"].exists, "browsing bar still shows Done (\(phase))", file: file, line: line)
+
+        let screenWidth = app.windows.firstMatch.frame.width
+        let frames = "screenWidth=\(screenWidth), More=\(more.frame), Search=\(search.frame), Add=\(add.frame)"
+        XCTContext.runActivity(named: "Bottom bar frames (\(phase)): \(frames)") { _ in }
+        XCTAssertLessThanOrEqual(
+            more.frame.minX, 36, "More is not near the leading edge (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            screenWidth - add.frame.maxX, 36,
+            "Add is not near the trailing edge (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            add.frame.maxX, screenWidth, "Add overflows the trailing edge (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertGreaterThanOrEqual(
+            search.frame.minX, more.frame.maxX, "Search overlaps More (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertLessThanOrEqual(
+            search.frame.maxX, add.frame.minX, "Search overlaps Add (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertEqual(
+            search.frame.midY, more.frame.midY, accuracy: 6,
+            "Search is not aligned with More (\(phase)): \(frames)", file: file, line: line
+        )
+        XCTAssertEqual(
+            search.frame.midY, add.frame.midY, accuracy: 6,
+            "Search is not aligned with Add (\(phase)): \(frames)", file: file, line: line
+        )
+
+        let availableGap = add.frame.minX - more.frame.maxX
+        XCTAssertGreaterThanOrEqual(
+            search.frame.width, availableGap - 48,
+            "Search does not stretch across the space between More and Add (gap=\(availableGap), \(phase)): \(frames)",
+            file: file, line: line
+        )
+        XCTAssertGreaterThanOrEqual(
+            search.frame.width, screenWidth * 0.5,
+            "Search does not span the majority of the bar width (\(phase)): \(frames)", file: file, line: line
+        )
+        return frames
     }
 
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
