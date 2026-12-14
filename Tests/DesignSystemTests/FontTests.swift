@@ -12,11 +12,10 @@ private typealias Font = DesignSystem.Font
     #expect(Font.nestedRowTitleEmphasized == Font(style: .callout, weight: .semibold, rounded: false))
 }
 
-/// The bar's words are the subheadline in semibold, the canvas's 15 pt; the picker's hint the footnote, 13 pt; and the
-/// search capsule's placeholder the body, 17 pt, each at the iPhone's default text size and none rounded.
-@Test func theBarsLabelTheHintAndTheSearchAreTheSubheadlineTheFootnoteAndTheBody() {
+/// The bar's words are the subheadline in semibold, the canvas's 15 pt, and the search capsule's placeholder the body,
+/// 17 pt, each at the iPhone's default text size and none rounded.
+@Test func theBarsLabelAndTheSearchAreTheSubheadlineAndTheBody() {
     #expect(Font.barLabel == Font(style: .subheadline, weight: .semibold, rounded: false))
-    #expect(Font.hint == Font(style: .footnote, weight: .regular, rounded: false))
     #expect(Font.search == Font(style: .body, weight: .regular, rounded: false))
 }
 

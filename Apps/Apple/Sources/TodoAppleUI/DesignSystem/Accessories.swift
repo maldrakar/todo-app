@@ -4,11 +4,10 @@ import SwiftUI
 
 /// What stands at the right of a row or of a line as its models describe it (`AccessoryModel`), in the order given,
 /// each as high as what it stands on, and the gap after the last: a text set against the right of a cell at least the
-/// text's minimum width, or as wide as it reads where what it stands on gives none; a chevron, a grip or a check
-/// centred in a cell at least the cell's minimum width and as wide as the glyph on this platform; a space as wide as it
-/// says; and an accessory hidden, its room kept and drawn empty. Every size is the model's of what the accessories
-/// stand on, a list's row (`ListRowView.End`), an area's line (`AreaLine`) or a picker's top level, so the view picks
-/// none but the glyph's own width, which is the platform's. The chevron sends the action its model holds; the rest
+/// text's minimum width, or as wide as it reads where what it stands on gives none; a chevron or a grip centred in a
+/// cell at least the cell's minimum width and as wide as the glyph on this platform; and a space as wide as it says.
+/// Every size is the model's of what the accessories stand on, a list's row (`ListRowView.End`) or an area's line
+/// (`AreaLine`), so the view picks none but the glyph's own width, which is the platform's. The chevron sends the action its model holds; the rest
 /// send nothing.
 ///
 /// `Accessories` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
@@ -73,33 +72,10 @@ struct Accessories<Action: Equatable & Sendable>: View {
             Icon(grip)
                 .accessibilityHidden(true)
                 .frame(minWidth: cellMinimumWidth, minHeight: height, maxHeight: height)
-        case .check(let check):
-            // VoiceOver reads the choice as the selected trait of what the check stands on, and passes the mark by.
-            Icon(check)
-                .accessibilityHidden(true)
-                .frame(minWidth: cellMinimumWidth, minHeight: height, maxHeight: height)
         case .space(let width):
             // Room and nothing drawn: a spacer, which lays out and draws no layer.
             Spacer(minLength: 0)
                 .frame(width: width, height: height)
-        case .hidden(let accessory):
-            Hidden(accessory: accessory, accessories: self, reduceMotion: reduceMotion)
-        }
-    }
-
-    /// An accessory hidden: its cell, as wide as its glyph on this platform, drawn at no opacity, as the move picker
-    /// drew the room for its check before its model (Task 7), and taking no touch or VoiceOver. A view of its own,
-    /// since a function cannot return a view made of itself.
-    private struct Hidden: View {
-        let accessory: AccessoryModel<Action>
-        let accessories: Accessories
-        let reduceMotion: Bool
-
-        var body: some View {
-            accessories.accessory(accessory, reduceMotion: reduceMotion)
-                .opacity(0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
     }
 }

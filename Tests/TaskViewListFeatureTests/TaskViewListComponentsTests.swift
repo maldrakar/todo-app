@@ -24,8 +24,8 @@ private func areaLine(_ id: ViewID, in model: TaskViewList.Model) -> AreaLineMod
     return line
 }
 
-/// The menu of a list's row (Lists screen spec, section 6): Rename, New List, Open in New Window where a window can
-/// open beside this one, and Move to…, then, after a divider, Delete.
+/// The menu of a list's row (Lists screen spec, section 6): Rename, New List and Open in New Window where a window can
+/// open beside this one, then, after a divider, Delete. Moving a list is the drag's alone (#269).
 private func listMenu(_ id: ViewID, openInNewWindow: Bool) -> MenuModel<Action> {
     let window: [MenuModel<Action>.Item] = openInNewWindow
         ? [
@@ -42,19 +42,15 @@ private func listMenu(_ id: ViewID, openInNewWindow: Bool) -> MenuModel<Action> 
                 title: "New List", icon: .plus, isDestructive: false, shortcut: nil,
                 action: .newListMenuItemChosen(in: id)
             ),
-        ] + window + [
-            .init(
-                title: "Move to…", icon: .folder, isDestructive: false, shortcut: nil, action: .moveToMenuItemChosen(id)
-            ),
-        ]),
+        ] + window),
         .init(items: [
             .init(title: "Delete", icon: .trash, isDestructive: true, shortcut: nil, action: .deleteMenuItemChosen(id)),
         ]),
     ])
 }
 
-/// The menu of an area's line: Rename and New List, then, after a divider, Delete Area; no Move to…, since an area
-/// moves along the root alone, by the drag, and no Open in New Window, since an area never opens.
+/// The menu of an area's line: Rename and New List, then, after a divider, Delete Area; no Open in New Window, since an
+/// area never opens.
 private func lineMenu(_ id: ViewID) -> MenuModel<Action> {
     MenuModel(sections: [
         .init(items: [
@@ -487,120 +483,6 @@ private func phoneDrag() -> DragStyle {
     #expect(listRow(home, in: list.model)?.title.text == "House")
 }
 
-/// The picker of Move to… whole (`Phone.dc.html`, the Move to… sheet): its title naming the list, the hint, Cancel,
-/// "Top level" on a tile of the fill colour with the divider glyph, and the whole tree, each row drawn as the screen's
-/// with no menu, no count, no chevron, no grip, no highlight and no guides, sending `movePickerRowTapped`; the list
-/// moved and the lists inside it disabled, and its parent checked, the check 15 pt bold in the accent in a cell of 18,
-/// 20 short of the edge, and the cell kept empty on every other row, "Top level" among them. An unnamed area's line
-/// stands alone in the picker, in edit mode too, where the screen labels it (the owner's answer on #160, thread
-/// r4415002540).
-@Test func thePickerWhole() throws {
-    let store = try makeStore()
-    for id in builtIns { try store.delete(view: id) }
-    let projects = try store.createView(NewTaskView(title: "Projects", color: .teal, icon: "folder"))
-    let home = try store.createView(NewTaskView(title: "Home", parent: projects))
-    let errands = try store.createView(NewTaskView(title: "Errands"))
-    let area = try store.createView(NewTaskView(title: "", kind: .area))
-    let clients = try store.createView(NewTaskView(title: "Clients", parent: area))
-    let list = try sidebar(store)
-    _ = list.send(.action(.moveToMenuItemChosen(home)))
-    let picker = homesPicker(projects: projects, home: home, errands: errands, area: area, clients: clients)
-    #expect(list.model.movePicker == picker)
-    _ = list.send(.action(.movePickerCancelled))
-    _ = list.send(.action(.editMenuItemChosen))
-    _ = list.send(.action(.moveToMenuItemChosen(home)))
-    #expect(list.model.movePicker == picker, "in edit mode too: no grip, and the unnamed area's line alone")
-    _ = list.send(.action(.movePickerCancelled))
-    _ = list.send(.action(.moveToMenuItemChosen(projects)))
-    #expect(list.model.movePicker?.topLevel.isChecked == true, "a list of the root has the top level for its parent")
-}
-
-/// The picker of Move to… on Home, in the tree of the test above: Projects checked, Home disabled, Errands, the
-/// unnamed area's line alone and Clients under it, each a row of the screen's with nothing of the session on it, and at
-/// its right the check, or the check hidden in its room, at the glyph's own width in a cell of no least width and 20
-/// short of the edge; a row's need counts the canvas's check, 18, for it.
-private func homesPicker(
-    projects: ViewID, home: ViewID, errands: ViewID, area: ViewID, clients: ViewID
-) -> PickerModel<TaskViewList.Model.Kind, Action> {
-    let check = IconModel(icon: .check, style: IconStyle(size: 15, weight: .bold, color: .accent))
-    let checked: [AccessoryModel<Action>] = [.check(check)]
-    let unchecked: [AccessoryModel<Action>] = [.hidden(.check(check))]
-    func option(
-        _ id: ViewID, _ title: String, font: DesignSystem.Font, tile: TileModel, depth: Int, isChecked: Bool = false
-    ) -> TaskViewList.Model.Kind {
-        let leading = 20 + 22 * Double(depth)
-        return .list(ListRowModel(
-            tile: tile,
-            style: ListRowStyle(
-                height: 46, leading: leading, tileToTitle: 12, need: leading + tile.style.side + 12 + 140 + 38,
-                background: .paper, backgroundInset: 0, cornerRadius: 0, guides: [], childGuides: [], guide: guide,
-                fadeWidth: 0, textMinimumWidth: 20, cellMinimumWidth: 0, endGap: 20, accessoriesWidth: 38
-            ),
-            title: TextModel(text: title, style: TextStyle(font: font, color: .ink)), field: nil,
-            accessories: isChecked ? checked : unchecked, tap: .movePickerRowTapped(id), menu: nil
-        ))
-    }
-    let rootTile = { (color: DesignSystem.Color.Components.Tile, icon: DesignSystem.Icon) in
-        TileModel(
-            icon: icon,
-            style: TileStyle(color: color, side: 30, cornerRadius: 8, glyphSize: 19, glyphWeight: .medium)
-        )
-    }
-    return PickerModel(
-        title: "Move “Home” to…",
-        hint: TextModel(text: "Choose where it goes.", style: TextStyle(font: .hint, color: .ink2)),
-        cancel: ChoiceModel(title: "Cancel", isDestructive: false, action: .movePickerCancelled),
-        topLevel: .init(
-            icon: IconModel(icon: .divider, style: IconStyle(size: 15, weight: .regular, color: .ink2)),
-            title: TextModel(text: "Top level", style: TextStyle(font: .rowTitle, color: .ink)),
-            accessories: unchecked, isChecked: false, action: .movePickerRowTapped(nil),
-            style: PickerTopLevelStyle(
-                tileSide: 30, tileCornerRadius: 8, tileColor: .fill, tileToTitle: 12, leading: 20, height: 46,
-                cellMinimumWidth: 0, endGap: 20
-            )
-        ),
-        options: [
-            .init(
-                row: option(
-                    projects, "Projects", font: .rowTitleEmphasized, tile: rootTile(.teal, .folder), depth: 0,
-                    isChecked: true
-                ),
-                isDisabled: false, isChecked: true
-            ),
-            .init(
-                row: option(
-                    home, "Home", font: .nestedRowTitle,
-                    tile: TileModel(
-                        icon: .bullets,
-                        style: TileStyle(color: .stone, side: 26, cornerRadius: 7, glyphSize: 16, glyphWeight: .medium)
-                    ),
-                    depth: 1
-                ),
-                isDisabled: true, isChecked: false
-            ),
-            .init(
-                row: option(errands, "Errands", font: .rowTitle, tile: rootTile(.stone, .bullets), depth: 0),
-                isDisabled: false, isChecked: false
-            ),
-            .init(
-                row: .area(AreaLineModel(
-                    style: AreaLineStyle(
-                        height: 17, leading: 20, spacing: 10, line: LineStyle(color: .line, width: 1, dash: []),
-                        lineToAccessories: 20, cellMinimumWidth: 0, endGap: 20
-                    ),
-                    label: nil, field: nil, accessories: unchecked, tap: .movePickerRowTapped(area), menu: nil
-                )),
-                isDisabled: false, isChecked: false
-            ),
-            .init(
-                row: option(clients, "Clients", font: .rowTitle, tile: rootTile(.stone, .bullets), depth: 0),
-                isDisabled: false, isChecked: false
-            ),
-        ],
-        style: OptionPickerStyle(hintGap: 8, minimumOptionHeight: 36, disabledOpacity: 0.35)
-    )
-}
-
 /// The confirmation of a delete whole: the question and what goes, as before, and its two choices, Delete, which
 /// destroys, and Cancel, each sending its action.
 @Test func theConfirmationWhole() throws {
@@ -932,77 +814,4 @@ private func sidebarDrag() -> DragStyle {
             )
         )
     )
-}
-
-/// The picker of Move to… in a wide window draws the sidebar's rows (Lists screen spec, section 6): each option the
-/// screen's row for the width with nothing of the session on it, but standing on the sheet's paper, the whole width
-/// and square, as on the phone, and "Top level" a row of the sidebar's too, 30 high, its tile the root's, 22 across
-/// and rounded 6, the divider glyph 11 on it, 18 in and the title 8 after it; an option is at least a row's 30 high.
-/// The check stands 20 short of the edge on every row, in one column.
-@Test func thePickerInAWideWindow() throws {
-    let store = try makeStore()
-    for id in builtIns { try store.delete(view: id) }
-    let projects = try store.createView(NewTaskView(title: "Projects", color: .teal, icon: "folder"))
-    let home = try store.createView(NewTaskView(title: "Home", parent: projects))
-    let area = try store.createView(NewTaskView(title: "Work", kind: .area))
-    let list = try sidebar(store, width: .wide, capabilities: mac)
-    _ = list.send(.action(.moveToMenuItemChosen(home)))
-    let check = IconModel(icon: .check, style: IconStyle(size: 15, weight: .bold, color: .accent))
-    let checked: [AccessoryModel<Action>] = [.check(check)]
-    let unchecked: [AccessoryModel<Action>] = [.hidden(.check(check))]
-    let picker = PickerModel<TaskViewList.Model.Kind, Action>(
-        title: "Move “Home” to…",
-        hint: TextModel(text: "Choose where it goes.", style: TextStyle(font: .hint, color: .ink2)),
-        cancel: ChoiceModel(title: "Cancel", isDestructive: false, action: .movePickerCancelled),
-        topLevel: .init(
-            icon: IconModel(icon: .divider, style: IconStyle(size: 11, weight: .regular, color: .ink2)),
-            title: TextModel(text: "Top level", style: TextStyle(font: .rowTitle, color: .ink)),
-            accessories: unchecked, isChecked: false, action: .movePickerRowTapped(nil),
-            style: PickerTopLevelStyle(
-                tileSide: 22, tileCornerRadius: 6, tileColor: .fill, tileToTitle: 8, leading: 18, height: 30,
-                cellMinimumWidth: 0, endGap: 20
-            )
-        ),
-        options: [
-            .init(
-                row: .list(ListRowModel(
-                    tile: rootTile(.teal, .folder),
-                    style: ListRowStyle(
-                        height: 30, leading: 18, tileToTitle: 8, need: 18 + 22 + 8 + 90 + 38, background: .paper,
-                        backgroundInset: 0, cornerRadius: 0, guides: [], childGuides: [], guide: sidebarGuide,
-                        fadeWidth: 0, textMinimumWidth: 18, cellMinimumWidth: 0, endGap: 20, accessoriesWidth: 38
-                    ),
-                    title: TextModel(text: "Projects", style: TextStyle(font: .rowTitleEmphasized, color: .ink)),
-                    field: nil, accessories: checked, tap: .movePickerRowTapped(projects), menu: nil
-                )),
-                isDisabled: false, isChecked: true
-            ),
-            .init(
-                row: .list(ListRowModel(
-                    tile: nestedTile(.stone, .bullets),
-                    style: ListRowStyle(
-                        height: 30, leading: 34, tileToTitle: 8, need: 34 + 18 + 8 + 90 + 38, background: .paper,
-                        backgroundInset: 0, cornerRadius: 0, guides: [], childGuides: [], guide: sidebarGuide,
-                        fadeWidth: 0, textMinimumWidth: 18, cellMinimumWidth: 0, endGap: 20, accessoriesWidth: 38
-                    ),
-                    title: TextModel(text: "Home", style: TextStyle(font: .rowTitle, color: .ink)),
-                    field: nil, accessories: unchecked, tap: .movePickerRowTapped(home), menu: nil
-                )),
-                isDisabled: true, isChecked: false
-            ),
-            .init(
-                row: .area(AreaLineModel(
-                    style: AreaLineStyle(
-                        height: 15, leading: 18, spacing: 6, line: LineStyle(color: .line, width: 1, dash: []),
-                        lineToAccessories: 20, cellMinimumWidth: 0, endGap: 20
-                    ),
-                    label: TextModel(text: "WORK", style: TextStyle(font: .areaCaption, color: .ink3)),
-                    field: nil, accessories: unchecked, tap: .movePickerRowTapped(area), menu: nil
-                )),
-                isDisabled: false, isChecked: false
-            ),
-        ],
-        style: OptionPickerStyle(hintGap: 8, minimumOptionHeight: 30, disabledOpacity: 0.35)
-    )
-    #expect(list.model.movePicker == picker)
 }

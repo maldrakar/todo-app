@@ -104,11 +104,11 @@ func isFolded(_ id: ViewID, in model: TaskViewList.Model) -> Bool? {
 }
 
 /// Whether two models agree in all the screen draws beside the tree, the field and the sentence: edit mode, the bar, the
-/// "+" menu, the drag, the delete's confirmation and Move to…'s picker, which a field closing leaves as they were. Not
-/// private, since the list's own tests compare a model after Esc with it too.
+/// "+" menu, the drag and the delete's confirmation, which a field closing leaves as they were. Not private, since the
+/// list's own tests compare a model after Esc with it too.
 func agreeBesideTheTree(_ a: TaskViewList.Model, _ b: TaskViewList.Model) -> Bool {
     a.isEditing == b.isEditing && a.bar == b.bar && a.addMenu == b.addMenu && a.drag == b.drag
-        && a.confirmation == b.confirmation && a.movePicker == b.movePicker
+        && a.confirmation == b.confirmation
 }
 
 /// Whether a row is an area's line with the label, nil for the line alone.

@@ -21,9 +21,9 @@ import TodoCore
 /// sections 1, 4 and 5; ADR-0007, amendments of 2026-10-26 and 2026-10-30). The module reads the counts beside the
 /// rows, and the width moves the tiles with no read at all.
 ///
-/// It edits the tree too (Lists screen spec, sections 6 and 7): edit mode, a delete it asks about first, Move to… and
-/// the drag's drop, which it reads into a parent and a place. The confirmation and the picker are its state and not
-/// screens, two optionals of its model, since neither has a subject a link could name (ADR-0009, amendment of
+/// It edits the tree too (Lists screen spec, sections 6 and 7): edit mode, a delete it asks about first, and the drag's
+/// drop, which it reads into a parent and a place, the one way a list moves (#269). The confirmation is its state and
+/// not a screen, an optional of its model, since it has no subject a link could name (ADR-0009, amendment of
 /// 2026-10-25).
 ///
 /// It is the base of its window's stack, and the task list's opener. A choice here declares the list of that view's
@@ -113,12 +113,6 @@ public final class TaskViewList: Routable {
         case deleteConfirmed
         /// The confirmation's Cancel.
         case deleteCancelled
-        /// Move to… on a list's menu.
-        case moveToMenuItemChosen(ViewID)
-        /// A row of the move picker, and nil for its "Top level".
-        case movePickerRowTapped(ViewID?)
-        /// The move picker's Cancel.
-        case movePickerCancelled
         /// The drag's one report, on release: the row let go after another row, nil for the top of the tree, at the
         /// depth the drag chose.
         case rowDropped(ViewID, after: ViewID?, depth: Int)
@@ -403,14 +397,14 @@ public final class TaskViewList: Routable {
             // Delete always asks (Lists screen spec, section 6), on a list and on an area alike, and a row that is not
             // there asks nothing. Asking writes nothing, so an open field and the sentence stay where they are.
             guard state.rows.contains(where: { $0.id == id }) else { return nil }
-            state.dialog = .deleteConfirmation(id)
+            state.deleting = id
             return nil
         case .action(.deleteConfirmed):
             // With no confirmation up there is nothing to confirm, and nothing moves. The confirmation goes down
             // whatever the store answers, as a field closes on a refused write (`commit`).
-            guard case .deleteConfirmation(let id)? = state.dialog, let row = state.rows.first(where: { $0.id == id })
+            guard let id = state.deleting, let row = state.rows.first(where: { $0.id == id })
             else { return nil }
-            state.dialog = nil
+            state.deleting = nil
             // A field open on a row the delete takes goes with it and says nothing: the person deleted the row, and
             // the sentence a reread gives a field whose row went, that the new name was not saved, would answer
             // something nobody asked. An area takes no field but its own, since its lists stay.
@@ -430,46 +424,14 @@ public final class TaskViewList: Routable {
         case .action(.deleteCancelled):
             // Cancel takes the confirmation down, and with none up, a second tap or a write that lands after the
             // module took it down, moves nothing.
-            guard case .deleteConfirmation? = state.dialog else { return nil }
-            state.dialog = nil
-            return nil
-        case .action(.moveToMenuItemChosen(let id)):
-            // Move to… is a list's, and opens the picker over the whole tree (Lists screen spec, section 6): an area
-            // moves along the root alone, by the drag, and a row that is not there opens nothing. Opening it writes
-            // nothing, so an open field and the sentence stay where they are.
-            guard state.rows.contains(where: { $0.id == id && $0.kind == .list }) else { return nil }
-            state.dialog = .movePicker(id)
-            return nil
-        case .action(.movePickerRowTapped(let destination)):
-            // With no picker up a tap moves nothing. Top level puts the list where the root rule says, and a line or a
-            // list takes it last among its lists; a greyed-out row, the list itself or one inside it, cannot take it,
-            // and a tap on one, or on a row that is not there, moves nothing and leaves the picker up (Lists screen
-            // spec, sections 3 and 6).
-            guard case .movePicker(let id)? = state.dialog else { return nil }
-            let placement: Placement
-            if let destination {
-                guard state.rows.contains(where: { $0.id == destination }),
-                      !TaskViewList.subtree(of: id, in: state.rows).contains(destination)
-                else { return nil }
-                placement = .end
-            } else {
-                placement = TaskViewList.rootPlacement(of: id, in: state.rows)
-            }
-            // The picker closes whatever the store answers, as the confirmation does.
-            state.dialog = nil
-            move(id, to: destination, at: placement)
-            return nil
-        case .action(.movePickerCancelled):
-            // Cancel closes the picker, and with none up, a second tap or a write that lands after the module closed
-            // it, moves nothing.
-            guard case .movePicker? = state.dialog else { return nil }
-            state.dialog = nil
+            guard state.deleting != nil else { return nil }
+            state.deleting = nil
             return nil
         case .action(.rowDropped(let id, let after, let depth)):
             // What a drop means is the module's to read (Lists screen spec, section 5): a parent and a place, among the
             // rows as they are drawn, where the view drew the slot. A drop that names a row they do not hold, or puts a
-            // row inside itself, moves nothing; any other moves the row as the picker does, and the sentence and an
-            // open field fare as they do there.
+            // row inside itself, moves nothing; any other moves the row, and the sentence and an open field fare as they
+            // do after any write of the tree (`writeAndReread`).
             let drawn = TaskViewList.unfolded(state.rows, collapsedViews: state.collapsedViews, declared: nil).rows
             guard let target = TaskViewList.dropTarget(of: id, after: after, depth: depth, in: drawn) else {
                 return nil
@@ -657,10 +619,10 @@ public final class TaskViewList: Routable {
         let rows = try TaskViewList.rows(of: store)
         let counts = try store.taskCounts(today: state.day.day)
         let collapsedViews = try TaskViewList.collapsedViews(in: store, among: rows)
-        // A dialog goes with its row, and says nothing, as the highlight goes: the row leaving the tree says what
-        // happened, and a dialog left up would ask about a row the module no longer holds.
-        if let dialog = state.dialog, !rows.contains(where: { $0.id == dialog.id }) {
-            state.dialog = nil
+        // The confirmation goes with its row, and says nothing, as the highlight goes: the row leaving the tree says
+        // what happened, and a confirmation left up would ask about a row the module no longer holds.
+        if let deleting = state.deleting, !rows.contains(where: { $0.id == deleting }) {
+            state.deleting = nil
         }
         if let rename = state.rename, !rows.contains(where: { $0.id == rename.id }) {
             // The name comes off the rows as they still are: the ones being read in no longer hold the
@@ -739,7 +701,7 @@ public final class TaskViewList: Routable {
         }
     }
 
-    /// Writes a person's edit of the tree, a delete, a move from the picker or a drop, and reads the rows back,
+    /// Writes a person's edit of the tree, a delete or a drop, and reads the rows back,
     /// answering whether both held. A refusal is said with the module's one sentence for a refused write, or with the
     /// `refusal` a caller passes for a write that has a sentence of its own; a write that held takes the sentence away,
     /// except while a field is open, whose sentence explains it, as a click leaves it (`rowSelected`).
@@ -768,9 +730,8 @@ public final class TaskViewList: Routable {
         return written
     }
 
-    /// Moves a list under a parent, nil for the root, to a place among its lists, from the picker or a drop, and
-    /// unfolds the parent once the rows are read back, so that the list is on screen where it went (Lists screen spec,
-    /// sections 5 and 6).
+    /// Moves a row under a parent, nil for the root, to a place among its lists, from a drop, and unfolds the parent once
+    /// the rows are read back, so that the row is on screen where it went (Lists screen spec, sections 5 and 6).
     private func move(_ id: ViewID, to parent: ViewID?, at placement: Placement) {
         guard writeAndReread({ () throws(StoreError) in try store.move(view: id, to: parent, at: placement) }) else {
             return
@@ -882,7 +843,7 @@ public final class TaskViewList: Routable {
 
     /// Everything this module holds between two events: the rows and their counts as the last reads produced them, the
     /// lists folded on this device, the width class of the window, the device's day the counts were read by and what
-    /// its platform offers, the rename a person has open, whether they are in edit mode, the dialog up over the rows,
+    /// its platform offers, the rename a person has open, whether they are in edit mode, the row a delete asks about,
     /// the list declared over the module, and the sentence they were last told. One entity, moved field by field, from
     /// which the model is computed on every read, so that nothing on screen is state in its own right and there is no
     /// second copy to keep in step (owner's reviews of #77 and #101): the highlight is read off the destination, and is
@@ -908,7 +869,10 @@ public final class TaskViewList: Routable {
         /// (`Model.treeTakesKeysBack`).
         var treeTakesKeysBack = false
         var isEditing = false
-        var dialog: Dialog?
+        /// The row the confirmation of a delete is up for, the list or the area it would delete, and nil when none is
+        /// up: it holds nothing of what the confirmation says, which is computed from the rows on every read of the
+        /// model, and a read that no longer holds the row takes it down (`reread`).
+        var deleting: ViewID?
         var destination: Destination<TaskList.Route>
         var problem: String?
 
@@ -916,7 +880,7 @@ public final class TaskViewList: Routable {
         /// this person's session projected onto them (`drawnRows`), the highlight on the list's row of the view whose
         /// list is declared, or on the folded list that hides that row; the id of the row being renamed;
         /// whether they are in edit mode; the bar for the platform's edit mode, as edit mode has it, and its "+" menu;
-        /// the look of the drag for the width; the dialog up, if any; and the sentence, if any.
+        /// the look of the drag for the width; the confirmation up, if any; and the sentence, if any.
         var model: Model {
             let shown = self.shown
             // A rename on a row a fold hides has no field drawn, so the model names no row for it.
@@ -934,8 +898,7 @@ public final class TaskViewList: Routable {
                 rows: drawn, renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,
                 bar: TaskViewList.bar(isEditing: isEditing, hasEditMode: capabilities.hasEditMode, in: width),
                 addMenu: TaskViewList.addMenu(hasEditMode: capabilities.hasEditMode),
-                drag: TaskViewList.drag(in: width), confirmation: confirmation, movePicker: movePicker,
-                problem: problem, browsing: browsing
+                drag: TaskViewList.drag(in: width), confirmation: confirmation, problem: problem, browsing: browsing
             )
         }
 
@@ -958,10 +921,10 @@ public final class TaskViewList: Routable {
         }
 
         /// Whether the keys are the tree's (#165): not while a field is open, whose keys are its own, Return settling
-        /// it and the arrows moving its caret; not while a dialog is up over the rows, whose keys are its own; and not
-        /// in edit mode, where a tap on a row renames it and no row has a menu for Return and ⌘⌫ to stand for.
+        /// it and the arrows moving its caret; not while the confirmation is up over the rows, whose keys are its own;
+        /// and not in edit mode, where a tap on a row renames it and no row has a menu for Return and ⌘⌫ to stand for.
         private var hearsKeys: Bool {
-            rename == nil && dialog == nil && !isEditing
+            rename == nil && deleting == nil && !isEditing
         }
 
         /// The list's row ↑ or ↓ moves the light onto, `step` lists' rows from the lit one, -1 up and 1 down: the next
@@ -995,35 +958,10 @@ public final class TaskViewList: Routable {
         /// The confirmation up over the rows, nil when none is, computed from the rows on every read
         /// (`confirmation(deleting:among:)`).
         private var confirmation: ConfirmationModel<UserAction>? {
-            guard case .deleteConfirmation(let id)? = dialog, let row = rows.first(where: { $0.id == id }) else {
+            guard let id = deleting, let row = rows.first(where: { $0.id == id }) else {
                 return nil
             }
             return TaskViewList.confirmation(deleting: row, among: rows)
-        }
-
-        /// The picker up over the rows, nil when none is, its options the whole tree as the window's width draws it
-        /// (`movePicker(moving:among:in:)`).
-        private var movePicker: PickerModel<Model.Kind, UserAction>? {
-            guard case .movePicker(let id)? = dialog, let moving = rows.first(where: { $0.id == id }) else {
-                return nil
-            }
-            return TaskViewList.movePicker(moving: moving, among: rows, in: width)
-        }
-
-        /// The dialog up over the rows, one at a time, which holds the id of the row it is up for and nothing of what
-        /// it says: the confirmation of a delete, on the list or the area it would delete, or the picker of Move to…,
-        /// on the list it would move. What it says is computed from the rows on every read of the model, and a read
-        /// that no longer holds its row takes it down (`reread`).
-        enum Dialog {
-            case deleteConfirmation(ViewID)
-            case movePicker(ViewID)
-
-            /// The id of the row the dialog is up for.
-            var id: ViewID {
-                switch self {
-                case .deleteConfirmation(let id), .movePicker(let id): id
-                }
-            }
         }
 
         /// The rename a person has open: the row the field is on, and the text in it, which the row's field carries

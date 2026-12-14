@@ -6,11 +6,12 @@ import WestronUI
 import UIKit
 #endif
 
-/// The Lists screen on a narrow window while browsing a non-empty tree (#258), built from `WestronUI` after the
-/// approved prototype (`iphone-browsing.html`): flat `LazyVStack` of visible `ListRow`s inside a two-axis `ScrollView`
-/// with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and
+/// The Lists screen on a narrow window while browsing (#258), built from `WestronUI` after the approved prototype
+/// (`iphone-browsing.html`): flat `LazyVStack` of visible `ListRow`s inside a two-axis `ScrollView` with
+/// `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and
 /// `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar
-/// (`More` menu, inert `Search` item, `Add` menu).
+/// (`More` menu, inert `Search` item, `Add` menu). Once no view is left, the empty state stands where the tree would
+/// (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let problem: String?
@@ -31,29 +32,71 @@ struct ListsBrowsingView: View {
     }
 
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
-            tree
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
-        .onChange(of: browsing.items) {
-            let visibleIDs = Set(browsing.items.map(\.id))
-            naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
-        }
-        .background(.background.canvas)
-        .foregroundStyle(.text.primary)
-        .textRole(.body.regular)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let problem {
-                BrowsingStatusLine(sentence: problem)
-                    .padding(.horizontal, .space.page.narrow)
-                    .padding(.vertical, .space100)
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+            .onChange(of: browsing.items) {
+                let visibleIDs = Set(browsing.items.map(\.id))
+                naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
             }
+            .background(.background.canvas)
+            .foregroundStyle(.text.primary)
+            .textRole(.body.regular)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let problem {
+                    BrowsingStatusLine(sentence: problem)
+                        .padding(.horizontal, .space.page.narrow)
+                        .padding(.vertical, .space100)
+                }
+            }
+            #if os(iOS)
+            .toolbar { bottomToolbar }
+            .modifier(HiddenBottomBarBackground())
+            #endif
+    }
+
+    /// The tree, or the empty state where no row is.
+    @ViewBuilder private var content: some View {
+        if let empty = browsing.empty {
+            emptyState(empty)
+        } else {
+            ScrollView([.horizontal, .vertical]) {
+                tree
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
-        #if os(iOS)
-        .toolbar { bottomToolbar }
-        .modifier(HiddenBottomBarBackground())
-        #endif
+    }
+
+    /// westron's empty state (`patterns/empty-state.md`): the system's `ContentUnavailableView` with the neutral tile at
+    /// the large scale, the title, the message and the one primary action, each `Text` writing its role and its color.
+    /// It is centred in the room the screen gives it and scrolls where the accessibility text sizes make it taller than
+    /// that room, so that no word is clipped (rule 6). `ViewThatFits` chooses between the two in the layout pass itself,
+    /// so the first frame, and a one-pass render, already stand it in the middle.
+    private func emptyState(_ empty: TaskViewList.Model.Browsing.EmptyState) -> some View {
+        let state = ContentUnavailableView {
+            Label {
+                Text(empty.title)
+                    .textRole(.heading.medium)
+                    .foregroundStyle(.text.primary)
+            } icon: {
+                IconTile(empty.icon)
+                    .imageScale(.large)
+            }
+        } description: {
+            Text(empty.message)
+                .textRole(.subheadline.regular)
+                .foregroundStyle(.text.secondary)
+        } actions: {
+            Button(empty.actionTitle) { send(empty.action) }
+                .buttonStyle(.primary, size: .m)
+        }
+        return ViewThatFits(in: .vertical) {
+            state
+            ScrollView {
+                state
+                    .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
     }
 
     private var tree: some View {

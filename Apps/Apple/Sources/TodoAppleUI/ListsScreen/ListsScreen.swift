@@ -4,11 +4,11 @@ import TaskViewListFeature
 
 /// The Lists screen on a phone, at the root of a narrow window's stack, as the canvas draws it (`Phone.dc.html`; Lists
 /// screen spec, sections 1, 6 and 7): the tree (`ListsTree`) with no title and no navigation bar, on the paper, the bar
-/// at the bottom (`Bar`), the confirmation of a delete as an alert and Move to… as a sheet (`MovePickerSheet`).
+/// at the bottom (`Bar`), and the confirmation of a delete as the system's alert (`ListsDialogs`).
 /// Everything it draws arrives finished in the model, each part of it the model of the component that draws it, with
 /// every size, colour, font, glyph and word (ADR-0007, amendment of 2026-10-30), and each gesture is sent as the action
 /// its control's model holds: what follows is the module's. It decides only what is the platform's: its containers,
-/// the fades and the sheet and the alert. The tree, its gestures and the drag are the tree's, which the wide window's
+/// the fades and the alert. The tree, its gestures and the drag are the tree's, which the wide window's
 /// sidebar draws too (`ListsSidebar`).
 struct ListsScreen: View {
     private let model: TaskViewList.Model
@@ -26,13 +26,14 @@ struct ListsScreen: View {
             // theirs. The placement is unavailable on macOS.
             .toolbar(.hidden, for: .navigationBar)
             #endif
-            .modifier(ListsDialogs(model: model, send: send) { MovePickerSheet(model: $0, send: send) })
+            .modifier(ListsDialogs(model: model, send: send))
     }
 
-    /// Uses the new `WestronUI` browsing view while browsing a non-empty tree (#258), falling back temporarily to the
-    /// legacy `ListsTree` + `Bar` layout for the empty state, edit mode, and inline rename until their own iterations.
+    /// Uses the new `WestronUI` browsing view while browsing (#258), its empty state too once no view is left (#269),
+    /// falling back temporarily to the legacy `ListsTree` + `Bar` layout for edit mode and inline rename until their own
+    /// iterations.
     @ViewBuilder private var content: some View {
-        if !model.rows.isEmpty && !model.isEditing && model.renaming == nil {
+        if !model.isEditing && model.renaming == nil {
             ListsBrowsingView(browsing: model.browsing, problem: model.problem, send: send)
         } else {
             legacyContent

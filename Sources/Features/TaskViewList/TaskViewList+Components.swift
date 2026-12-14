@@ -49,8 +49,7 @@ extension TaskViewList {
                 let list = listRow(
                     row, metrics, guides: Array(centres.prefix(row.depth)),
                     end: rowEnd(count: count, chevron: fold, hasGrip: isEditing, metrics), draft: draft,
-                    isHighlighted: row.id == highlighted,
-                    background: metrics.rowBackground(isHighlighted: row.id == highlighted), tap: .rowSelected(row.id),
+                    isHighlighted: row.id == highlighted, tap: .rowSelected(row.id),
                     menu: isEditing ? nil : listMenu(row.id, opensWindowsBeside: opensWindowsBeside)
                 )
                 centres = list.style.childGuides
@@ -154,93 +153,31 @@ extension TaskViewList {
         )
     }
 
-    /// The picker of Move to… (Lists screen spec, section 6; `Phone.dc.html`, the Move to… sheet): its title names the
-    /// list being moved, its hint in ink2 says what to do 8 above the rows, and "Top level" is a row of its own, the
-    /// divider glyph in ink2 on a tile of the fill colour the size of a list's at the root's depth, where such a tile
-    /// stands and as high as a row, checked when the list stands at the root. Its options are the whole tree in tree
-    /// order with the folds ignored, each drawn by the screen's rules for the width with none of this person's session
-    /// on it, since nothing in the picker is hidden, highlighted or renamed: no menu, no count, no chevron, no grip, no
-    /// guides, and an unnamed area's line alone, as outside edit mode (the owner's answer on #160, thread r4415002540),
-    /// and each list's row on the sheet's paper in every width (`Picker.background`); each sends `movePickerRowTapped`.
-    /// The list being moved and every list inside it cannot take it, and are drawn at 35 %; its present parent, a list,
-    /// an area's line or the top level, has the check at its right and every other row the room for it (`Picker`); and
-    /// an option is at least the width's least option height.
-    static func movePicker(
-        moving list: ReadRow, among rows: [ReadRow], in width: WindowWidth
-    ) -> PickerModel<Model.Kind, UserAction> {
-        let metrics = Metrics.of(width)
-        let inside = subtree(of: list.id, in: rows)
-        let options = rows.map { row in
-            let isChecked = row.id == list.parent
-            let kind: Model.Kind = switch row.kind {
-            case .area:
-                .area(areaLine(
-                    row, metrics, isEditing: false, draft: nil,
-                    end: Picker.lineEnd(isChecked: isChecked),
-                    tap: .movePickerRowTapped(row.id), menu: nil
-                ))
-            case .list:
-                .list(listRow(
-                    row, metrics, guides: nil, end: Picker.rowEnd(isChecked: isChecked), draft: nil,
-                    isHighlighted: false, background: Picker.background, tap: .movePickerRowTapped(row.id),
-                    menu: nil
-                ))
-            }
-            return PickerModel<Model.Kind, UserAction>.Option(
-                row: kind, isDisabled: inside.contains(row.id), isChecked: isChecked
-            )
-        }
-        return PickerModel(
-            title: "Move “\(list.title)” to…",
-            hint: TextModel(text: "Choose where it goes.", style: TextStyle(font: .hint, color: .ink2)),
-            cancel: ChoiceModel(title: Words.cancel, isDestructive: false, action: .movePickerCancelled),
-            topLevel: PickerModel.TopLevel(
-                icon: IconModel(
-                    icon: .divider,
-                    style: IconStyle(size: metrics.topLevelGlyphSize, weight: .regular, color: .ink2)
-                ),
-                title: TextModel(text: "Top level", style: TextStyle(font: metrics.root.title, color: .ink)),
-                accessories: Picker.accessories(isChecked: list.parent == nil),
-                isChecked: list.parent == nil, action: .movePickerRowTapped(nil),
-                style: PickerTopLevelStyle(
-                    tileSide: metrics.root.tileSide, tileCornerRadius: metrics.root.tileCornerRadius, tileColor: .fill,
-                    tileToTitle: metrics.tileToTitle, leading: metrics.indent.start, height: metrics.rowHeight,
-                    cellMinimumWidth: Picker.cellMinimumWidth, endGap: Picker.endGap
-                )
-            ),
-            options: options,
-            style: OptionPickerStyle(
-                hintGap: 8, minimumOptionHeight: metrics.minimumOptionHeight, disabledOpacity: 0.35
-            )
-        )
-    }
-
-    /// A list's row, the screen's and the picker's (`Phone.dc.html`, `.vrow`; `Mac.dc.html`, a list's row): its tile at
-    /// the indent of its drawn depth, at the sizes of that depth, with the title in the ink after it, in the title font
-    /// of that depth, emphasized where the list has lists inside it, and in the sidebar where it is highlighted too, or
-    /// the field in the title's place, at least the title's least width; a need of the tile, the gap, that width and
-    /// the accessories (`Phone.dc.html` and `Mac.dc.html`, a row's `need`), from the tree's leading edge; on the
-    /// background it is given, the tree's or the picker's; the guides it stands under, with those a row one level
-    /// deeper stands under, its own and one under the centre of its tile; and what stands at its right, the tree's or
-    /// the picker's. The picker draws no guides, so there `guides` is nil and the row and a row under it stand under
-    /// none.
+    /// A list's row (`Phone.dc.html`, `.vrow`; `Mac.dc.html`, a list's row): its tile at the indent of its drawn depth,
+    /// at the sizes of that depth, with the title in the ink after it, in the title font of that depth, emphasized where
+    /// the list has lists inside it, and in the sidebar where it is highlighted too, or the field in the title's place,
+    /// at least the title's least width; a need of the tile, the gap, that width and the accessories (`Phone.dc.html`
+    /// and `Mac.dc.html`, a row's `need`), from the tree's leading edge; on the tree's background, the highlight's where
+    /// it is highlighted; the guides it stands under, with those a row one level deeper stands under, its own and one
+    /// under the centre of its tile; and what stands at its right.
     private static func listRow(
-        _ row: ReadRow, _ metrics: Metrics, guides: [Double]?, end: RowEnd, draft: String?, isHighlighted: Bool,
-        background: RowBackground, tap: UserAction, menu: MenuModel<UserAction>?
+        _ row: ReadRow, _ metrics: Metrics, guides: [Double], end: RowEnd, draft: String?, isHighlighted: Bool,
+        tap: UserAction, menu: MenuModel<UserAction>?
     ) -> ListRowModel<UserAction> {
         let level = metrics.level(atDepth: row.depth)
         let leading = metrics.indent.leading(atDepth: row.depth)
         let tile = level.tile(row.tileColor, row.tileIcon)
         let isEmphasized = row.hasChildren || isHighlighted && metrics.emphasizesHighlight
         let font = isEmphasized ? level.emphasizedTitle : level.title
+        let background = metrics.rowBackground(isHighlighted: isHighlighted)
         return ListRowModel(
             tile: tile,
             style: ListRowStyle(
                 height: metrics.rowHeight, leading: leading, tileToTitle: metrics.tileToTitle,
                 need: leading + tile.style.side + metrics.tileToTitle + metrics.titleWidth + end.accessoriesWidth,
                 background: background.color, backgroundInset: background.inset,
-                cornerRadius: background.cornerRadius, guides: guides ?? [],
-                childGuides: guides.map { $0 + [leading + tile.style.side / 2] } ?? [], guide: metrics.guide,
+                cornerRadius: background.cornerRadius, guides: guides,
+                childGuides: guides + [leading + tile.style.side / 2], guide: metrics.guide,
                 fadeWidth: end.fadeWidth, textMinimumWidth: metrics.countWidth,
                 cellMinimumWidth: end.cellMinimumWidth, endGap: end.endGap, accessoriesWidth: end.accessoriesWidth
             ),
@@ -253,15 +190,14 @@ extension TaskViewList {
     }
 
     /// What a list's row stands on (`ListRowModel`): its colour, how far in from either side of the tree it stands,
-    /// and its corners' radius, the tree's (`Metrics.rowBackground`) or the picker's (`Picker.background`).
+    /// and its corners' radius (`Metrics.rowBackground`).
     private struct RowBackground {
         let color: DesignSystem.Color
         let inset: Double
         let cornerRadius: Double
     }
 
-    /// What stands at a list's row's right, and the sizes it stands by (`ListRowModel`): the tree's (`rowEnd`) or the
-    /// picker's (`Picker.rowEnd`).
+    /// What stands at a list's row's right, and the sizes it stands by (`ListRowModel`, `rowEnd`).
     private struct RowEnd {
         let accessories: [AccessoryModel<UserAction>]
         let fadeWidth: Double
@@ -308,7 +244,7 @@ extension TaskViewList {
 
     /// An area's line (`Phone.dc.html`, the area's row; `Mac.dc.html`, an area's line): its label at the width's
     /// leading edge, or the field in the label's place at the field's, then the line after them, 1 pt in the line
-    /// colour, and what stands at its right, the tree's or the picker's, as high as the width has a line with a field,
+    /// colour, and what stands at its right, as high as the width has a line with a field,
     /// with a label or alone. The label is the area's name, in capitals where the width writes them, and an unnamed
     /// area has none, the line alone being the whole of how it looks, but in edit mode, where it reads "Area", the
     /// label a tap renames it by (Lists screen spec, sections 1 and 3).
@@ -340,8 +276,7 @@ extension TaskViewList {
         )
     }
 
-    /// What stands at an area's line's right, and the sizes it stands by (`AreaLineModel`): the tree's
-    /// (`Metrics.Line`) or the picker's (`Picker.lineEnd`).
+    /// What stands at an area's line's right, and the sizes it stands by (`AreaLineModel`, `Metrics.Line`).
     private struct LineEnd {
         let lineToAccessories: Double
         let accessories: [AccessoryModel<UserAction>]
@@ -369,9 +304,9 @@ extension TaskViewList {
         )
     }
 
-    /// The menu of a list's row (Lists screen spec, section 6): Rename, New List, Open in New Window only where a
-    /// window can open beside this one, which iPhone cannot (`docs/specs/navigation.md`, section 5), and Move to…,
-    /// then, after a divider, Delete.
+    /// The menu of a list's row (Lists screen spec, section 6): Rename, New List and Open in New Window only where a
+    /// window can open beside this one, which iPhone cannot (`docs/specs/navigation.md`, section 5), then, after a
+    /// divider, Delete. A list moves by the drag alone (#269).
     private static func listMenu(_ id: ViewID, opensWindowsBeside: Bool) -> MenuModel<UserAction> {
         let window: [MenuModel<UserAction>.Item] = if opensWindowsBeside {
             [
@@ -384,12 +319,7 @@ extension TaskViewList {
             []
         }
         return MenuModel(sections: [
-            .init(items: renameAndNewList(id) + window + [
-                .init(
-                    title: "Move to…", icon: .folder, isDestructive: false, shortcut: nil,
-                    action: .moveToMenuItemChosen(id)
-                ),
-            ]),
+            .init(items: renameAndNewList(id) + window),
             .init(items: [
                 .init(
                     title: Words.delete, icon: .trash, isDestructive: true, shortcut: nil,
@@ -399,9 +329,8 @@ extension TaskViewList {
         ])
     }
 
-    /// The menu of an area's line: Rename and New List, then, after a divider, Delete Area. It has no Move to…, since
-    /// an area moves along the root alone, by the drag (Lists screen spec, section 6), and no Open in New Window, since
-    /// an area never opens (section 2).
+    /// The menu of an area's line: Rename and New List, then, after a divider, Delete Area. It has no Open in New
+    /// Window, since an area never opens (Lists screen spec, section 2).
     private static func lineMenu(_ id: ViewID) -> MenuModel<UserAction> {
         MenuModel(sections: [
             .init(items: renameAndNewList(id)),
@@ -611,7 +540,7 @@ extension TaskViewList {
         /// depth by one.
         let indent: IndentStyle
 
-        /// A list's row's height, and the picker's "Top level"'s.
+        /// A list's row's height.
         let rowHeight: Double
 
         /// A list's row at the root's drawn depth and deeper.
@@ -621,7 +550,7 @@ extension TaskViewList {
         /// Whether the highlighted row's title is emphasized, which the sidebar's is and the phone's is not.
         let emphasizesHighlight: Bool
 
-        /// The gap between a tile and its title, a row's and "Top level"'s.
+        /// The gap between a tile and its title.
         let tileToTitle: Double
 
         /// The least room a row's title takes, which its field takes too, and which a tree too deep for the window's
@@ -653,10 +582,6 @@ extension TaskViewList {
 
         /// The glyph at the end of the bar's search capsule, where the bar with edit mode stands, and nil for none.
         let searchTrailingGlyph: SearchGlyph?
-
-        /// The size of the divider glyph on "Top level"'s tile, and how high a picker's option is at least.
-        let topLevelGlyphSize: Double
-        let minimumOptionHeight: Double
 
         let drag: DragStyle
 
@@ -692,8 +617,7 @@ extension TaskViewList {
         /// label or a field and 17 alone, ending 20 short of the edge, and in edit mode with the grip 10 after the line
         /// at the glyph's own width, 12 short of the edge, as Task 7 drew it; its field 160 by 28, padded 8 and rounded
         /// 8, in the area label's font. The search capsule ends in the microphone, 17 pt in ink2 in a cell of 36.
-        /// "Top level"'s divider glyph 15, and an option at least 36 high, so that an unnamed area's line is no 17 pt
-        /// target. The drag's slot and card (`phoneDrag`).
+        /// The drag's slot and card (`phoneDrag`).
         static let phone = Metrics(
             indent: phoneIndent, rowHeight: 46,
             root: Level(
@@ -718,7 +642,7 @@ extension TaskViewList {
                 icon: IconModel(icon: .microphone, style: IconStyle(size: 17, weight: .regular, color: .ink2)),
                 cellSide: 36
             ),
-            topLevelGlyphSize: 15, minimumOptionHeight: 36, drag: phoneDrag
+            drag: phoneDrag
         )
 
         /// The sidebar's numbers, the Mac board's (`Mac.dc.html`), which the Mac and the iPad draw alike. The tree's
@@ -740,8 +664,7 @@ extension TaskViewList {
         /// the callout, 12 pt, keeping it below the rows' 13. Where the bar with edit mode stands in the column, the
         /// iPad's, the search capsule ends in no glyph, so that "Search" reads whole between "…" and "+" in the 280 pt
         /// column, where the microphone left it "Se…" (the controller's ruling on #149's hand check, 2026-10-31).
-        /// "Top level"'s divider glyph 11, the phone's 15 to a list's 19 on the root's tile of 22 with its glyph of 14,
-        /// and an option at least a row's 30 high. The drag's indicator and card (`sidebarDrag`).
+        /// The drag's indicator and card (`sidebarDrag`).
         static let sidebar = Metrics(
             indent: sidebarIndent, rowHeight: 30,
             root: Level(
@@ -762,7 +685,7 @@ extension TaskViewList {
                 fieldWidth: 160, field: FieldSize(height: 22, padding: 6, cornerRadius: 6),
                 fieldFont: .nestedRowTitleEmphasized
             ),
-            searchTrailingGlyph: nil, topLevelGlyphSize: 11, minimumOptionHeight: 30, drag: sidebarDrag
+            searchTrailingGlyph: nil, drag: sidebarDrag
         )
 
         /// The phone's indent, a tile of the root at 20 and each level 22 further, which its rows and its drag share.
@@ -827,51 +750,9 @@ extension TaskViewList {
         )
     }
 
-    /// The picker's check (`Phone.dc.html`, the Move to… sheet): 15 pt bold in the accent at the glyph's own width, in
-    /// a cell of no least width, 20 short of the right edge, at the right of the present choice, and hidden in its room
-    /// at the right of every other row, so that the rows end in one column, as Task 7 drew it: "Top level", a list's
-    /// row and an area's line, which ends 20 before it.
-    private enum Picker {
-        static let check = IconModel(icon: .check, style: IconStyle(size: 15, weight: .bold, color: .accent))
-        static let cellMinimumWidth: Double = 0
-        static let endGap: Double = 20
-
-        /// The room a list's row's need counts for the check, the canvas's 18 px check: the glyph's own width is its
-        /// platform's, and no view reads a need in the picker, where the rows are drawn whole.
-        static let checkInNeed: Double = 18
-
-        /// What a list's row stands on in the picker, in every width: the sheet's paper, the whole width and square, as
-        /// the phone's sheet draws its rows, since the sheet stands on the paper and the sidebar's colour, inset and
-        /// rounded, would stand on it as a stripe (the review of #149, 2026-10-31). The rows keep the width's tiles,
-        /// indent, titles and ends.
-        static let background = RowBackground(color: .paper, inset: 0, cornerRadius: 0)
-
-        /// The check where a row is the present choice, and the check hidden in its room where it is not.
-        static func accessories(isChecked: Bool) -> [AccessoryModel<UserAction>] {
-            [isChecked ? .check(check) : .hidden(.check(check))]
-        }
-
-        /// What stands at a list's row's right in the picker: the check or its room, with no fade, since the row is
-        /// drawn whole and nothing runs under it.
-        static func rowEnd(isChecked: Bool) -> RowEnd {
-            RowEnd(
-                accessories: accessories(isChecked: isChecked), fadeWidth: 0, cellMinimumWidth: cellMinimumWidth,
-                endGap: endGap, accessoriesWidth: checkInNeed + endGap
-            )
-        }
-
-        /// What stands at an area's line's right in the picker: the check or its room, 20 after the line.
-        static func lineEnd(isChecked: Bool) -> LineEnd {
-            LineEnd(
-                lineToAccessories: 20, accessories: accessories(isChecked: isChecked),
-                cellMinimumWidth: cellMinimumWidth, endGap: endGap
-            )
-        }
-    }
-
     /// The words more than one control gives: New List and New Area, a menu's items and the edit bar's buttons, a
-    /// menu's Delete and the confirmation's, and the Cancel of both dialogs; and those both bars give, the search
-    /// field's "Search" and the words "+" reads aloud, "Add".
+    /// menu's Delete and the confirmation's, and the confirmation's Cancel; and those both bars give, the search field's
+    /// "Search" and the words "+" reads aloud, "Add".
     private enum Words {
         static let newList = "New List"
         static let newArea = "New Area"
