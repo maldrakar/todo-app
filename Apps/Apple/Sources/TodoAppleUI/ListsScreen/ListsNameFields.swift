@@ -14,7 +14,22 @@ struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
     private let send: (TaskViewList.UserAction) -> Void
 
-    @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space50
+    @State private var tileWidth: CGFloat = 0
+
+    private var guideWidth: CGFloat {
+        #if os(iOS)
+        sizeClass == .compact ? .stroke.regular : .stroke.thin
+        #elseif os(watchOS)
+        .stroke.regular
+        #else
+        .stroke.thin
+        #endif
+    }
 
     init(_ list: TaskViewList.Model.Browsing.ListField, send: @escaping (TaskViewList.UserAction) -> Void) {
         self.list = list
@@ -26,6 +41,8 @@ struct ListsListNameRow: View {
             HStack(alignment: .firstTextBaseline, spacing: spacing.gap) {
                 IconTile(list.icon)
                     .category(list.category)
+                    .textRole(.body.regular)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
                 VStack(alignment: .leading, spacing: .space50) {
                     ListsNameField(list.field, variant: .framed, send: send)
                         .frame(minWidth: .size.target.minimum)
@@ -34,14 +51,32 @@ struct ListsListNameRow: View {
                             .textRole(.footnote.regular)
                             .foregroundStyle(.status.danger.text)
                             .fixedSize(horizontal: false, vertical: true)
+                            .transition(.opacity)
                             .onAppear { AccessibilityNotification.Announcement(error).post() }
                     }
                 }
+                .animation(reduceMotion ? .fade : (list.error != nil ? .enter : .leave), value: list.error != nil)
             }
             .padding(.leading, spacing.padding + CGFloat(list.level) * spacing.indent)
             .padding(.trailing, spacing.padding)
             .padding(.vertical, paddingVertical)
             .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+            .background {
+                if list.level > 0 {
+                    let offset = max(0, min(tileWidth / 2, spacing.indent - spacing.gap / 2))
+                    ZStack(alignment: .leading) {
+                        ForEach(0..<list.level, id: \.self) { ancestor in
+                            let center = spacing.padding + CGFloat(ancestor) * spacing.indent + offset
+                            Rectangle()
+                                .fill(.border.guide)
+                                .frame(width: guideWidth)
+                                .padding(.leading, center - guideWidth / 2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+                }
+            }
         }
     }
 }

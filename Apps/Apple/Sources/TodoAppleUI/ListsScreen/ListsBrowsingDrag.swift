@@ -19,11 +19,20 @@ import WestronUI
 /// one past the row before it, or 0 when there is none or it is an area. An area's place stands only right before
 /// another area or at the end of the tree, always at depth 0; elsewhere it stays where it was.
 struct ListsBrowsingDrag: Equatable {
-    /// What the drag reads of a visible row: its id, its depth and whether it is an area.
+    /// What the drag reads of a visible row: its id, its depth, whether it is an area, and whether it has a disclosure
+    /// chevron beside its trailing grip.
     struct Entry: Equatable {
         let id: ViewID
         let depth: Int
         let isArea: Bool
+        let hasDisclosure: Bool
+
+        init(id: ViewID, depth: Int, isArea: Bool, hasDisclosure: Bool = false) {
+            self.id = id
+            self.depth = depth
+            self.isArea = isArea
+            self.hasDisclosure = hasDisclosure
+        }
     }
 
     /// The lifted row.
@@ -51,10 +60,43 @@ struct ListsBrowsingDrag: Equatable {
     static func entries(of items: [TaskViewList.Model.Browsing.Item]) -> [Entry] {
         items.map { item in
             switch item.kind {
-            case .list(let list): Entry(id: item.id, depth: list.level, isArea: false)
-            case .listField(let list): Entry(id: item.id, depth: list.level, isArea: false)
-            case .area, .areaRow, .areaField: Entry(id: item.id, depth: 0, isArea: true)
+            case .list(let list):
+                Entry(id: item.id, depth: list.level, isArea: false, hasDisclosure: list.toggleAction != nil)
+            case .listField(let list):
+                Entry(id: item.id, depth: list.level, isArea: false)
+            case .area, .areaRow, .areaField:
+                Entry(id: item.id, depth: 0, isArea: true)
             }
+        }
+    }
+
+    /// Whether any visible list field currently displays an inline refusal sentence.
+    static func hasFieldError(in items: [TaskViewList.Model.Browsing.Item]) -> Bool {
+        items.contains { item in
+            if case .listField(let list) = item.kind { return list.error != nil }
+            return false
+        }
+    }
+
+    /// Whether `point` (in the tree's coordinates) falls within a draggable row's trailing grip hit target (at least
+    /// `minimumTarget` wide at the row's visible trailing grip column, clear of any branch's disclosure chevron).
+    static func isInGripTarget(
+        _ point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect],
+        viewportWidth: CGFloat, sidewaysOffset: CGFloat,
+        treeHorizontalPadding: CGFloat, rowTrailingPadding: CGFloat, trailingGap: CGFloat,
+        minimumTarget: CGFloat
+    ) -> Bool {
+        entries.contains { entry in
+            guard let rowFrame = frames[entry.id],
+                  point.y >= rowFrame.minY, point.y <= rowFrame.maxY
+            else { return false }
+            let visibleTrailing = viewportWidth > 0
+                ? min(rowFrame.maxX, sidewaysOffset + viewportWidth - treeHorizontalPadding)
+                : rowFrame.maxX
+            let gripTrailing = visibleTrailing - rowTrailingPadding - minimumTarget - trailingGap
+            let minX = max(rowFrame.minX, gripTrailing - minimumTarget)
+            let maxX = entry.hasDisclosure ? gripTrailing + trailingGap : visibleTrailing
+            return point.x >= minX && point.x <= maxX
         }
     }
 

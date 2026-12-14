@@ -13,8 +13,8 @@ import WestronUI
 private let rowHeight: CGFloat = 44
 private let indentStep: CGFloat = 24
 
-private func entry(_ id: ViewID, _ depth: Int, area: Bool = false) -> ListsBrowsingDrag.Entry {
-    ListsBrowsingDrag.Entry(id: id, depth: depth, isArea: area)
+private func entry(_ id: ViewID, _ depth: Int, area: Bool = false, hasDisclosure: Bool = false) -> ListsBrowsingDrag.Entry {
+    ListsBrowsingDrag.Entry(id: id, depth: depth, isArea: area, hasDisclosure: hasDisclosure)
 }
 
 /// One row per entry, top to bottom, 44 pt high, as wide as a phone.
@@ -183,5 +183,45 @@ private struct Tree {
     )
     _ = module.send(.action(.editMenuItemChosen))
     let entries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
-    #expect(entries.suffix(3) == [entry(work, 0, area: true), entry(projects, 0), entry(design, 1)])
+    #expect(entries.suffix(3) == [entry(work, 0, area: true), entry(projects, 0, hasDisclosure: true), entry(design, 1)])
+}
+
+/// Immediate grip drag hit-testing matches a minimum 44 pt wide target at a row's visible trailing grip column (clear
+/// of a branch's disclosure chevron, pinned to the viewport when scrolled sideways) and rejects touches on the row body
+/// or gaps (#275).
+@Test func gripHitTargetCoversMinimumTargetAroundTrailingGripAndRejectsRowBody() {
+    let tree = Tree()
+    var entries = tree.entries
+    // Mark Projects as a branch with a disclosure chevron beside its grip.
+    entries[3] = ListsBrowsingDrag.Entry(id: tree.projects, depth: 0, isArea: false, hasDisclosure: true)
+    let rowFrames = frames(entries)
+    let todayFrame = rowFrames[tree.today]!
+    let projectsFrame = rowFrames[tree.projects]!
+    let workFrame = rowFrames[tree.work]!
+    // Viewport 402 pt wide, tree padding 8 pt -> visibleTrailing 394; rowPadding 12, target 44, gap 8 -> gripTrailing 330.
+    func inGrip(_ point: CGPoint, sidewaysOffset: CGFloat = 0) -> Bool {
+        ListsBrowsingDrag.isInGripTarget(
+            point, among: entries, frames: rowFrames, viewportWidth: 402, sidewaysOffset: sidewaysOffset,
+            treeHorizontalPadding: 8, rowTrailingPadding: 12, trailingGap: 8, minimumTarget: 44
+        )
+    }
+
+    // Leaf row grip target spans [286, 394]: center of grip (316) and edges match.
+    #expect(inGrip(CGPoint(x: 316, y: todayFrame.midY)))
+    #expect(inGrip(CGPoint(x: 288, y: todayFrame.minY + 1)))
+    #expect(inGrip(CGPoint(x: 370, y: todayFrame.maxY - 1)))
+
+    // Row body / leading tile does not trigger immediate grip drag (so normal vertical scrolling works).
+    #expect(!inGrip(CGPoint(x: 100, y: todayFrame.midY)))
+    #expect(!inGrip(CGPoint(x: 250, y: todayFrame.midY)))
+
+    // Branch row grip target stops before the disclosure chevron cell (338...382).
+    #expect(inGrip(CGPoint(x: 316, y: projectsFrame.midY)))
+    #expect(!inGrip(CGPoint(x: 360, y: projectsFrame.midY)))
+
+    // Area row's grip also supports immediate drag.
+    #expect(inGrip(CGPoint(x: 316, y: workFrame.midY)))
+
+    // Gap outside any row frame does not match.
+    #expect(!inGrip(CGPoint(x: 316, y: -10)))
 }

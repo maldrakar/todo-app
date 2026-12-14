@@ -421,13 +421,21 @@ extension ListsDrag {
 struct ListsDragGesture: UIViewRepresentable {
     private let isEnabled: Bool
     private let isRowLifted: Bool
+    private let canStartImmediateDrag: ((CGPoint) -> Bool)?
     private let onPhase: (ListsDrag.Phase) -> Void
 
     /// A recognizer enabled or not, scrolling near the edges while the tree says a row is lifted, which hands each
-    /// stage of the press to the tree.
-    init(isEnabled: Bool, isRowLifted: Bool, onPhase: @escaping (ListsDrag.Phase) -> Void) {
+    /// stage of the press to the tree. When `canStartImmediateDrag` is provided, a pan starting where it returns true
+    /// (such as a row's trailing grip target) lifts the row immediately without waiting for the 0.4 s long press.
+    init(
+        isEnabled: Bool,
+        isRowLifted: Bool,
+        canStartImmediateDrag: ((CGPoint) -> Bool)? = nil,
+        onPhase: @escaping (ListsDrag.Phase) -> Void
+    ) {
         self.isEnabled = isEnabled
         self.isRowLifted = isRowLifted
+        self.canStartImmediateDrag = canStartImmediateDrag
         self.onPhase = onPhase
     }
 
@@ -446,40 +454,105 @@ struct ListsDragGesture: UIViewRepresentable {
 
     func updateUIView(_ finder: ScrollViewFinder, context: Context) {
         context.coordinator.onPhase = onPhase
+        context.coordinator.canStartImmediateDrag = canStartImmediateDrag
         context.coordinator.recognizer.isEnabled = isEnabled
+        context.coordinator.gripPan.isEnabled = isEnabled && canStartImmediateDrag != nil
         context.coordinator.scrollsNearTheEdges(isRowLifted)
+        finder.attachIfNeeded()
     }
 
     static func dismantleUIView(_ finder: ScrollViewFinder, coordinator: Coordinator) {
         coordinator.scrollsNearTheEdges(false)
         coordinator.recognizer.view?.removeGestureRecognizer(coordinator.recognizer)
+        coordinator.gripPan.view?.removeGestureRecognizer(coordinator.gripPan)
     }
 
-    /// The recognizer's target and delegate, which hands each stage of the press to the tree, and the scroll near the
-    /// edges while a row is lifted.
+    /// The recognizers' target and delegate, which hands each stage of the long press or immediate grip pan to the
+    /// tree, cancels competing button-press recognizers once a row lifts so release never fires tap-to-rename, and
+    /// scrolls near the edges while a row is lifted.
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private struct WeakRecognizer {
+            weak var value: UIGestureRecognizer?
+        }
+
         var onPhase: (ListsDrag.Phase) -> Void = { _ in }
+        var canStartImmediateDrag: ((CGPoint) -> Bool)?
         weak var finder: UIView?
         private var autoScroll: CADisplayLink?
+        private var gripStartPoint: CGPoint?
+        private weak var activeRecognizer: UIGestureRecognizer?
+        private var simultaneousRecognizers: [WeakRecognizer] = []
 
         private(set) lazy var recognizer: UILongPressGestureRecognizer = {
             let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(recognizerChanged(_:)))
             recognizer.minimumPressDuration = 0.4
+            recognizer.cancelsTouchesInView = true
             recognizer.delegate = self
             return recognizer
+        }()
+
+        private(set) lazy var gripPan: UIPanGestureRecognizer = {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(gripPanChanged(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.delegate = self
+            return pan
         }()
 
         @objc private func recognizerChanged(_ recognizer: UILongPressGestureRecognizer) {
             guard let finder else { return }
             switch recognizer.state {
             case .began:
+                cancelSimultaneousRecognizers()
+                activeRecognizer = recognizer
+                gripStartPoint = nil
                 onPhase(.began(recognizer.location(in: finder)))
             case .changed:
+                guard activeRecognizer === recognizer else { return }
                 onPhase(.changed(recognizer.location(in: finder)))
             case .ended:
+                guard activeRecognizer === recognizer else { return }
+                activeRecognizer = nil
+                simultaneousRecognizers.removeAll()
                 onPhase(.ended)
             case .cancelled, .failed:
+                guard activeRecognizer === recognizer else { return }
+                activeRecognizer = nil
+                simultaneousRecognizers.removeAll()
+                onPhase(.cancelled)
+            case .possible:
+                break
+            @unknown default:
+                break
+            }
+        }
+
+        @objc private func gripPanChanged(_ pan: UIPanGestureRecognizer) {
+            guard let finder else { return }
+            let current = pan.location(in: finder)
+            switch pan.state {
+            case .began:
+                cancelSimultaneousRecognizers()
+                activeRecognizer = pan
+                let translation = pan.translation(in: finder)
+                let start = gripStartPoint ?? CGPoint(x: current.x - translation.x, y: current.y - translation.y)
+                gripStartPoint = nil
+                onPhase(.began(start))
+                onPhase(.changed(current))
+            case .changed:
+                guard activeRecognizer === pan else { return }
+                onPhase(.changed(current))
+            case .ended:
+                guard activeRecognizer === pan else { return }
+                activeRecognizer = nil
+                simultaneousRecognizers.removeAll()
+                onPhase(.ended)
+            case .cancelled, .failed:
+                gripStartPoint = nil
+                guard activeRecognizer === pan else { return }
+                activeRecognizer = nil
+                simultaneousRecognizers.removeAll()
                 onPhase(.cancelled)
             case .possible:
                 break
@@ -494,7 +567,70 @@ struct ListsDragGesture: UIViewRepresentable {
                 if current is UITextInput { return false }
                 view = current.superview
             }
+            if gestureRecognizer === gripPan {
+                guard let finder, let canStartImmediateDrag else { return false }
+                let point = touch.location(in: finder)
+                guard canStartImmediateDrag(point) else { return false }
+                gripStartPoint = point
+                return true
+            }
             return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === gripPan,
+               let scrollView = gripPan.view as? UIScrollView,
+               otherGestureRecognizer === scrollView.panGestureRecognizer || otherGestureRecognizer is UIPanGestureRecognizer
+            {
+                return true
+            }
+            return false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Keep our own long press and immediate grip pan mutually exclusive.
+            if (gestureRecognizer === recognizer && otherGestureRecognizer === gripPan)
+                || (gestureRecognizer === gripPan && otherGestureRecognizer === recognizer)
+            {
+                return false
+            }
+            // Never run simultaneously with scroll-view or edge-pan recognizers so scrolling and dragging stay distinct.
+            if let scrollView = gestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === scrollView.panGestureRecognizer
+            {
+                return false
+            }
+            if otherGestureRecognizer is UIPanGestureRecognizer
+                || otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+            {
+                return false
+            }
+            // Allow simultaneous tracking with SwiftUI's Button/ListRow press recognizer so our drag can recognize,
+            // then cancel it the moment a row lifts so releasing never fires tap-to-rename.
+            recordSimultaneous(otherGestureRecognizer)
+            return true
+        }
+
+        private func recordSimultaneous(_ other: UIGestureRecognizer) {
+            simultaneousRecognizers.removeAll { $0.value == nil }
+            if !simultaneousRecognizers.contains(where: { $0.value === other }) {
+                simultaneousRecognizers.append(WeakRecognizer(value: other))
+            }
+        }
+
+        private func cancelSimultaneousRecognizers() {
+            for box in simultaneousRecognizers {
+                guard let other = box.value, other.isEnabled else { continue }
+                other.isEnabled = false
+                other.isEnabled = true
+            }
+            simultaneousRecognizers.removeAll()
         }
 
         /// Starts the scroll near the edges when a row is lifted, and stops it when none is, from the tree's drag and
@@ -513,10 +649,11 @@ struct ListsDragGesture: UIViewRepresentable {
         /// One frame of the scroll toward the edge the finger is near, faster the nearer it is, and a `changed` after
         /// it, so that the slot follows the rows moving under a finger that stands still.
         @objc private func autoScrollTick() {
-            guard let scrollView = recognizer.view as? UIScrollView, let finder,
-                  recognizer.state == .began || recognizer.state == .changed
+            guard let active = activeRecognizer,
+                  let scrollView = active.view as? UIScrollView, let finder,
+                  active.state == .began || active.state == .changed
             else { return }
-            let finger = recognizer.location(in: scrollView.superview)
+            let finger = active.location(in: scrollView.superview)
             let top = scrollView.frame.minY + scrollView.adjustedContentInset.top
             let bottom = scrollView.frame.maxY - scrollView.adjustedContentInset.bottom
             let zone: CGFloat = 60
@@ -536,12 +673,12 @@ struct ListsDragGesture: UIViewRepresentable {
             let offset = min(max(scrollView.contentOffset.y + min(max(nearness, -1), 1) * 12, highest), lowest)
             guard offset != scrollView.contentOffset.y else { return }
             scrollView.contentOffset.y = offset
-            onPhase(.changed(recognizer.location(in: finder)))
+            onPhase(.changed(active.location(in: finder)))
         }
     }
 
     /// The plain view placed as the tree's background, which finds the scroll view above it once it is in a window and
-    /// puts the recognizer on it. It depends on SwiftUI building a `ScrollView` as a `UIScrollView` above its content,
+    /// puts the recognizers on it. It depends on SwiftUI building a `ScrollView` as a `UIScrollView` above its content,
     /// which iOS 26.3 does as `HostingScrollView` (spike #145); iOS 18's `UIGestureRecognizerRepresentable` is the
     /// official route, and iOS 17 needs this one.
     final class ScrollViewFinder: UIView {
@@ -549,10 +686,19 @@ struct ListsDragGesture: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, let coordinator, let scrollView = enclosingScrollView,
-                  coordinator.recognizer.view !== scrollView
-            else { return }
-            scrollView.addGestureRecognizer(coordinator.recognizer)
+            attachIfNeeded()
+        }
+
+        func attachIfNeeded() {
+            guard window != nil, let coordinator, let scrollView = enclosingScrollView else { return }
+            if coordinator.recognizer.view !== scrollView {
+                coordinator.recognizer.view?.removeGestureRecognizer(coordinator.recognizer)
+                scrollView.addGestureRecognizer(coordinator.recognizer)
+            }
+            if coordinator.gripPan.view !== scrollView {
+                coordinator.gripPan.view?.removeGestureRecognizer(coordinator.gripPan)
+                scrollView.addGestureRecognizer(coordinator.gripPan)
+            }
         }
     }
 }

@@ -359,6 +359,89 @@ final class CardWalks: Walk {
         )
     }
 
+    /// On the Lists screen in edit mode, dragging immediately from a row's trailing grip handle reorders it without a
+    /// 0.4 s hold and without opening its rename field, and long-pressing (~0.5 s) and dragging a row's body (including
+    /// after scrolling) reorders it without opening its rename field (#275).
+    func testListsEditModeDragByGripAndLongPress() throws {
+        app.buttons["More"].firstMatch.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 2), "… offers no Edit")
+        edit.tap()
+        settle(0.6)
+
+        // 1. Immediate drag from the trailing grip handle (no long-press hold): move Today below Upcoming.
+        let today = listNamed("Today")
+        let upcoming = listNamed("Upcoming")
+        let logbook = listNamed("Logbook")
+        XCTAssertTrue(today.waitForExistence(timeout: 2), "Today row is missing in edit mode")
+        XCTAssertTrue(upcoming.exists && logbook.exists, "Upcoming or Logbook row is missing in edit mode")
+        XCTAssertLessThan(today.frame.minY, upcoming.frame.minY, "Today starts above Upcoming")
+
+        let gripStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: today.frame.maxX - 14, dy: today.frame.midY))
+        let dropBelowUpcoming = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: today.frame.maxX - 14, dy: upcoming.frame.maxY - 4))
+        gripStart.press(forDuration: 0.02, thenDragTo: dropBelowUpcoming, withVelocity: .slow, thenHoldForDuration: 0.2)
+        settle(0.8)
+
+        XCTAssertEqual(app.textFields.count, 0, "releasing a grip drag opened a rename field: \(fieldValues)")
+        XCTAssertGreaterThan(
+            listNamed("Today").frame.minY, listNamed("Upcoming").frame.minY,
+            "immediate grip drag did not move Today (\(listNamed("Today").frame)) below Upcoming (\(listNamed("Upcoming").frame))"
+        )
+
+        // 2. Scroll down so the scroll view has non-zero vertical offset, then long-press (~0.5 s) and drag a row body
+        //    (away from the grip): move Spare above Weekly.
+        let spare = listNamed("Spare")
+        scroll(to: spare, "Spare")
+        let weekly = listNamed("Weekly")
+        XCTAssertTrue(weekly.exists, "Weekly row is missing after scrolling to Spare")
+        XCTAssertGreaterThan(spare.frame.minY, weekly.frame.minY, "Spare starts below Weekly")
+
+        let bodyStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: spare.frame.minX + 40, dy: spare.frame.midY))
+        let dropAboveWeekly = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: weekly.frame.minX + 40, dy: weekly.frame.minY + 4))
+        bodyStart.press(forDuration: 0.55, thenDragTo: dropAboveWeekly, withVelocity: .slow, thenHoldForDuration: 0.2)
+        settle(0.8)
+
+        XCTAssertEqual(app.textFields.count, 0, "releasing a long-press drag opened a rename field: \(fieldValues)")
+        XCTAssertLessThan(
+            listNamed("Spare").frame.minY, listNamed("Weekly").frame.minY,
+            "long-press body drag did not move Spare (\(listNamed("Spare").frame)) above Weekly (\(listNamed("Weekly").frame))"
+        )
+
+        // 3. Tapping a row in edit mode still opens its name field as expected, without shifting its IconTile
+        //    horizontally or vertically (#275). Check Today (a level-0 row with a colored IconTile).
+        let todayBeforeRename = listNamed("Today")
+        let todayFrameBefore = todayBeforeRename.frame
+        let todayTileXBefore = try leadingIconTileX(inBand: todayFrameBefore)
+        todayBeforeRename.tap()
+        settle(0.8)
+        let listNameField = app.textFields.matching(NSPredicate(format: "label == %@", "List name")).firstMatch
+        XCTAssertTrue(listNameField.waitForExistence(timeout: 2), "tapping Today in edit mode did not open its name field")
+        let todayTileXDuringRename = try leadingIconTileX(inBand: listNameField.frame)
+        XCTAssertEqual(
+            todayTileXDuringRename, todayTileXBefore, accuracy: 2,
+            "Today IconTile shifted horizontally on .list → .listField: \(todayTileXBefore) → \(todayTileXDuringRename)"
+        )
+        XCTAssertEqual(
+            listNameField.frame.midY, todayFrameBefore.midY, accuracy: 3,
+            "Today field jumped vertically on .list → .listField: row=\(todayFrameBefore), field=\(listNameField.frame)"
+        )
+        app.typeText("\n")
+        settle(0.4)
+        app.buttons["Done"].firstMatch.tap()
+        settle(0.6)
+
+        // 4. Reordered rows persist across relaunch.
+        relaunch()
+        XCTAssertGreaterThan(
+            listNamed("Today").frame.minY, listNamed("Upcoming").frame.minY,
+            "grip-dragged order of Today below Upcoming did not persist"
+        )
+    }
+
     /// Ten lists named at test speed through the Lists screen's "+", New list: every letter of each name is kept, on
     /// the screen and in the store.
     func testFastListNamesKeepEveryLetter() {
@@ -584,6 +667,36 @@ final class CardWalks: Walk {
             file: file,
             line: line
         )
+    }
+
+    /// Finds the leftmost non-background pixel x coordinate (in points) within the vertical band of a row (its leading
+    /// `IconTile`), comparing against the canvas margin at x = 4 pt.
+    private func leadingIconTileX(
+        inBand band: CGRect,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> CGFloat {
+        let screenshot = XCUIScreen.main.screenshot().image
+        let cgImage = try XCTUnwrap(screenshot.cgImage, "screen screenshot has no CGImage", file: file, line: line)
+        let scale = screenshot.scale
+        let canvasRGB = try pixelRGB(in: cgImage, at: CGPoint(x: 4, y: band.midY), scale: scale)
+        let minY = Int(band.minY + 6)
+        let maxY = Int(band.maxY - 6)
+        for x in 8..<120 {
+            for y in minY...maxY {
+                let sample = try pixelRGB(in: cgImage, at: CGPoint(x: CGFloat(x), y: CGFloat(y)), scale: scale)
+                let diff = max(
+                    abs(Int(sample.r) - Int(canvasRGB.r)),
+                    abs(Int(sample.g) - Int(canvasRGB.g)),
+                    abs(Int(sample.b) - Int(canvasRGB.b))
+                )
+                if diff > 12 {
+                    return CGFloat(x)
+                }
+            }
+        }
+        XCTFail("no leading IconTile ink found in band \(band)", file: file, line: line)
+        return 0
     }
 
     /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.

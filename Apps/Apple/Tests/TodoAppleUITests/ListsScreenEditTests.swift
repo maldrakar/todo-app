@@ -6,6 +6,7 @@ import SwiftUI
 import TaskViewListFeature
 import Testing
 import TodoCore
+import WestronUI
 @testable import TodoAppleUI
 
 // The Lists screen's edit mode and name fields built from `WestronUI` (#270), end to end in the process: the narrow
@@ -357,6 +358,155 @@ extension TypingInAWindow {
     )
 }
 
+@MainActor @Observable private final class LiveBrowsingState {
+    var browsing: TaskViewList.Model.Browsing
+    let geometry = ListsBrowsingDrag.Geometry()
+    init(_ browsing: TaskViewList.Model.Browsing) { self.browsing = browsing }
+}
+
+private struct LiveBrowsingHost: View {
+    let state: LiveBrowsingState
+    var body: some View {
+        ListsBrowsingView(browsing: state.browsing, send: { _ in }, geometry: state.geometry)
+            .frame(width: 392, height: 700)
+            .transaction { $0.animation = nil }
+    }
+}
+
+/// Toggling a list between `.list` and `.listField` keeps its `IconTile` at the same leading X (both in a leaf-only
+/// tree and in a tree with `DisclosureGroup` branches, at level 0 and level 1) and keeps the row's vertical frame
+/// steady; toggling `browsing` ↔ `edit` ↔ `.areaField` keeps named and unnamed areas and the rows beneath them at the
+/// same vertical position without jumping (#275).
+@MainActor
+@Test func inlineRenameAndEditModeTransitionsDoNotJumpRows() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let design = try store.createView(NewTaskView(title: "Design", parent: projects, color: .violet, icon: "wrench"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let home = try store.createView(NewTaskView(title: "Home", parent: unnamed, color: .orange, icon: "house"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+
+    let state = LiveBrowsingState(module.model.browsing)
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.appearance = NSAppearance(named: .aqua)
+    let hosting = NSHostingView(rootView: LiveBrowsingHost(state: state))
+    window.contentView = hosting
+    window.orderFront(nil)
+    defer { window.close() }
+
+    func frames(for browsing: TaskViewList.Model.Browsing) -> [ViewID: CGRect] {
+        state.browsing = browsing
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return state.geometry.frames
+    }
+
+    // 1. Browsing vs Edit: named and unnamed areas, and rows below them, must not jump vertically.
+    let browsingFrames = frames(for: module.model.browsing)
+    _ = module.send(.action(.editMenuItemChosen))
+    let editFrames = frames(for: module.model.browsing)
+
+    for (name, id) in [("Projects (below named area)", projects), ("Home (below unnamed area)", home)] {
+        let browsingFrame = try #require(browsingFrames[id])
+        let editFrame = try #require(editFrames[id])
+        #expect(
+            abs(editFrame.minY - browsingFrame.minY) <= 1,
+            "\(name) jumped vertically between browsing (\(browsingFrame.minY)) and edit (\(editFrame.minY))"
+        )
+    }
+
+    // 2. Edit area row vs Area name field: rows below stay put.
+    _ = module.send(.action(.rowSelected(work)))
+    let areaFieldFrames = frames(for: module.model.browsing)
+    let projectsInEdit = try #require(editFrames[projects])
+    let projectsInAreaField = try #require(areaFieldFrames[projects])
+    #expect(
+        abs(projectsInAreaField.minY - projectsInEdit.minY) <= 1,
+        "Projects jumped vertically when opening Work's area field: \(projectsInEdit.minY) → \(projectsInAreaField.minY)"
+    )
+    _ = module.send(.action(.titleFieldCancelled))
+
+    // 3. List row vs List name field: row minY stays steady and IconTile leading X matches at level 0 and level 1,
+    //    both in a tree with DisclosureGroup branches and in a leaf-only tree.
+    func iconTileLeadingX(of view: some View) throws -> Int {
+        let pic = try Picture(
+            rendering: view
+                .listRowPinsTrailing()
+                .disclosureAlignsLeaves()
+                .disclosureGroupStyle(.chevron)
+                .frame(width: 376, alignment: .leading)
+                .padding(.vertical, 8)
+                .background(.background.canvas)
+                .environment(\.colorScheme, .light),
+            width: 376,
+            height: 60
+        )
+        return try #require(pic.leadingChromaticX(y: 4..<56), "rendered row drew no chromatic IconTile")
+    }
+
+    for (name, id, level, hasBranch) in [
+        ("Projects (level 0 branch)", projects, 0, true),
+        ("Design (level 1 leaf)", design, 1, false),
+        ("Home (level 0 leaf)", home, 0, false),
+    ] {
+        let listFrame = try #require(editFrames[id])
+        _ = module.send(.action(.rowSelected(id)))
+        let fieldFrames = frames(for: module.model.browsing)
+        let fieldFrame = try #require(fieldFrames[id])
+        #expect(
+            abs(fieldFrame.minY - listFrame.minY) <= 1,
+            "\(name) shifted vertically on .list → .listField: \(listFrame.minY) → \(fieldFrame.minY)"
+        )
+
+        let fieldModel = try #require(module.model.browsing.items.lazy.compactMap { item -> TaskViewList.Model.Browsing.ListField? in
+            if item.id == id, case .listField(let f) = item.kind { return f }
+            return nil
+        }.first)
+
+        let listRowView = Group {
+            if hasBranch {
+                DisclosureGroup(isExpanded: .constant(true)) {
+                    EmptyView()
+                } label: {
+                    WestronUI.ListRow(level: level, action: {}) {
+                        Text(name)
+                    } leading: {
+                        IconTile(fieldModel.icon).category(fieldModel.category)
+                    } trailing: {
+                        WestronUI.Icon(.grip).foregroundStyle(.icon.tertiary)
+                    }
+                }
+            } else {
+                WestronUI.ListRow(level: level, action: {}) {
+                    Text(name)
+                } leading: {
+                    IconTile(fieldModel.icon).category(fieldModel.category)
+                } trailing: {
+                    WestronUI.Icon(.grip).foregroundStyle(.icon.tertiary)
+                }
+            }
+        }
+        let listTileX = try iconTileLeadingX(of: listRowView)
+        let fieldTileX = try iconTileLeadingX(of: ListsListNameRow(fieldModel, send: { _ in }))
+        #expect(
+            abs(fieldTileX - listTileX) <= 1,
+            "\(name) IconTile shifted horizontally on .list → .listField: \(listTileX) → \(fieldTileX)"
+        )
+        _ = module.send(.action(.titleFieldCancelled))
+    }
+}
+
 /// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
 @MainActor private struct Picture {
     private let width: Int
@@ -374,7 +524,10 @@ extension TypingInAWindow {
         let hosting = NSHostingView(rootView: view.frame(width: width, height: height))
         window.contentView = hosting
         window.orderFront(nil)
-        defer { window.close() }
+        defer {
+            window.makeFirstResponder(nil)
+            window.close()
+        }
         for _ in 0..<10 {
             hosting.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
@@ -382,6 +535,17 @@ extension TypingInAWindow {
         let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         let image = try #require(rep.cgImage)
+        self.init(image: image, width: width)
+    }
+
+    init(rendering view: some View, width: CGFloat, height: CGFloat) throws {
+        let renderer = ImageRenderer(content: view.frame(width: width, height: height))
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        self.init(image: image, width: width)
+    }
+
+    private init(image: CGImage, width: CGFloat) {
         self.width = image.width
         self.height = image.height
         scale = max(1, image.width / Int(width))
@@ -414,6 +578,24 @@ extension TypingInAWindow {
             }
         }
         return strongest
+    }
+
+    /// The leftmost x coordinate (in points) within `y` carrying a chromatic pixel (such as a colored `IconTile`),
+    /// ignoring neutral guide lines.
+    func leadingChromaticX(y: Range<Int>) -> Int? {
+        let low = max(0, y.lowerBound * scale)
+        let high = min(height, y.upperBound * scale)
+        guard low < high else { return nil }
+        for column in 0..<width {
+            for row in low..<high {
+                let offset = (row * width + column) * 4
+                let r = Int(bytes[offset]), g = Int(bytes[offset + 1]), b = Int(bytes[offset + 2])
+                if max(r, g, b) - min(r, g, b) > 35 {
+                    return column / scale
+                }
+            }
+        }
+        return nil
     }
 
     /// Where a thin line crosses the whole span, in points: the pixel rows that differ across the span from the pixels
