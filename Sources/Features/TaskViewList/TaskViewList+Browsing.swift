@@ -4,21 +4,30 @@ import WestronContract
 import WestronTokens
 
 extension TaskViewList.Model {
-    /// The Lists screen's browsing tree and bottom toolbar in westron's vocabulary (#258).
+    /// The Lists screen's tree and bottom toolbar in westron's vocabulary, while browsing (#258), in edit mode and with
+    /// a name field open (#270).
     ///
     /// Visible rows live in one flat array (`items`), built in a single pass over `shown.rows` with no recursion
     /// over tree depth (`docs/style.md`, "No recursion over data-shaped depth").
     public struct Browsing: Equatable, Sendable {
-        /// One visible row of the browsing tree: either an area separator or a list row.
+        /// One visible row of the tree: an area's rule or row, a list's row, or the name field open in place of one.
         public struct Item: Equatable, Sendable, Identifiable {
             public let id: ViewID
             public let kind: Kind
         }
 
-        /// What a visible row of the browsing tree is: an area's rule or a list's row.
+        /// What a visible row of the tree is, every case drawn by the view's one switch.
         public enum Kind: Equatable, Sendable {
+            /// An area's rule while browsing, with its context menu.
             case area(AreaRule)
+            /// An area's pressable row in edit mode: its labelled rule, with the grip at its end.
+            case areaRow(AreaRow)
+            /// A list's row.
             case list(ListItem)
+            /// The name field open in place of a list's row (`renaming-list-row`).
+            case listField(ListField)
+            /// The name field open in place of an area's rule (`renaming-area-line`).
+            case areaField(Field)
         }
 
         /// An area's rule heading and its context menu.
@@ -30,13 +39,22 @@ extension TaskViewList.Model {
             public let menu: ContextMenu
         }
 
-        /// One visible list row of the browsing tree.
+        /// An area's row in edit mode, which a tap renames.
+        public struct AreaRow: Equatable, Sendable {
+            /// Uppercased area title for `Rule(label)`, or "AREA" for an unnamed area, the label a tap renames it by.
+            public let label: String
+
+            /// Action sent when tapping the row.
+            public let selectAction: TaskViewList.UserAction
+        }
+
+        /// One visible list row of the tree.
         public struct ListItem: Equatable, Sendable {
             public let title: String
             public let icon: Westron.Icon
             public let category: Westron.Category?
 
-            /// Open-task count formatted as text, or nil when zero or uncounted.
+            /// Open-task count formatted as text, or nil when zero, uncounted or in edit mode.
             public let count: String?
 
             /// Nesting level for `WestronUI.ListRow(level:)`: 0 at the root and directly under an area, +1 per nested list.
@@ -46,17 +64,44 @@ extension TaskViewList.Model {
             public let isExpanded: Bool
 
             /// Whether this row carries the open-list highlight (including when an open descendant is hidden inside
-            /// this collapsed branch).
+            /// this collapsed branch); never in edit mode.
             public let isSelected: Bool
 
-            /// Action sent when tapping the row.
+            /// Whether the row ends with the decorative grip, which it does in edit mode.
+            public let showsGrip: Bool
+
+            /// Action sent when tapping the row: opening its list while browsing, opening its name field in edit mode.
             public let selectAction: TaskViewList.UserAction
 
             /// Action sent when toggling the disclosure chevron; nil on a leaf with no children.
             public let toggleAction: TaskViewList.UserAction?
 
-            /// Context menu opened by a long press on this row.
-            public let menu: ContextMenu
+            /// Context menu opened by a long press on this row, and nil in edit mode, where the long press is the drag's.
+            public let menu: ContextMenu?
+        }
+
+        /// A name field open in place of a row: its text, the draft as typed, what it shows with nothing typed and what
+        /// it is named to assistive technology, whether it selects its text as it opens, and what Return, Esc and a
+        /// lost focus send. What a keystroke sends is `titleFieldChanged` with the text, which a model cannot hold.
+        public struct Field: Equatable, Sendable {
+            public let text: String
+            public let placeholder: String
+            public let accessibilityLabel: String
+            public let selectsAllOnFocus: Bool
+            public let submitted: TaskViewList.UserAction
+            public let cancelled: TaskViewList.UserAction
+            public let lostFocus: TaskViewList.UserAction
+        }
+
+        /// A list's name field, at the list's tile and level, with the sentence that refused an empty name under it.
+        public struct ListField: Equatable, Sendable {
+            public let icon: Westron.Icon
+            public let category: Westron.Category?
+            public let level: Int
+            public let field: Field
+
+            /// "A title cannot be empty." while the module refuses the empty name typed here, and nil otherwise.
+            public let error: String?
         }
 
         /// A system menu or context menu: sections separated by dividers, each holding finished items.
@@ -83,17 +128,37 @@ extension TaskViewList.Model {
             public let menu: ContextMenu
         }
 
+        /// A button on the bottom toolbar (edit mode's `Done`).
+        public struct ToolbarButton: Equatable, Sendable {
+            public let label: String
+            public let icon: Westron.Icon
+            public let action: TaskViewList.UserAction
+        }
+
         /// The inert search item on the bottom toolbar (until the Search epic).
         public struct SearchItem: Equatable, Sendable {
             public let placeholder: String
             public let icon: Westron.Icon
         }
 
-        /// The bottom toolbar in browsing mode.
-        public struct BottomBar: Equatable, Sendable {
+        /// The bottom toolbar, as browsing or edit mode has it.
+        public enum BottomBar: Equatable, Sendable {
+            case browsing(BrowsingBar)
+            case editing(EditingBar)
+        }
+
+        /// The bottom toolbar while browsing.
+        public struct BrowsingBar: Equatable, Sendable {
             /// Present on platforms with edit mode; nil where edit mode is absent.
             public let more: ToolbarMenu?
             public let search: SearchItem
+            public let add: ToolbarMenu
+        }
+
+        /// The bottom toolbar in edit mode (Variant 1 of the prototype): Done at the leading edge, no search, and the
+        /// neutral `Add` menu with New list and New area at the trailing edge.
+        public struct EditingBar: Equatable, Sendable {
+            public let done: ToolbarButton
             public let add: ToolbarMenu
         }
 
@@ -107,7 +172,7 @@ extension TaskViewList.Model {
             public let action: TaskViewList.UserAction
         }
 
-        /// Visible rows of the browsing tree in tree order, with descendants of collapsed folders omitted.
+        /// Visible rows of the tree in tree order, with descendants of collapsed folders omitted.
         public let items: [Item]
 
         /// The empty state while no view is left, the built-ins deleted too, and nil while any row is (#269): it stands
@@ -116,47 +181,100 @@ extension TaskViewList.Model {
 
         /// The bottom toolbar.
         public let bar: BottomBar
+
+        /// The id of the row whose name field is open, which the view scrolls into sight, and nil when none is drawn.
+        public let renaming: ViewID?
+
+        /// Whether a long press lifts a row for the drag: in edit mode, while no name field is open.
+        public let dragsRows: Bool
+
+        /// The sentence of the status line, and nil when there is none or when it is the refusal shown under the
+        /// open list's field (`ListField.error`), which it is not repeated beside.
+        public let problem: String?
     }
 }
 
 extension TaskViewList {
-    /// Builds the visible browsing tree and bottom toolbar in one linear pass over `shown` rows (where collapsed
-    /// branches are already omitted and `highlighted` already points to any outermost collapsed ancestor).
+    /// Builds the visible tree and bottom toolbar in one linear pass over `shown` rows (where collapsed branches are
+    /// already omitted and `highlighted` already points to any outermost collapsed ancestor), with the open rename's
+    /// draft on its row's field. `refusal` is the refusal of an empty name, which stands under a list's field.
     static func browsing(
         _ shown: [ReadRow], counts: [ViewID: Int], collapsedViews: Set<ViewID>, highlighted: ViewID?,
-        opensWindowsBeside: Bool, hasEditMode: Bool
+        opensWindowsBeside: Bool, hasEditMode: Bool, isEditing: Bool, rename: (id: ViewID, draft: String)?,
+        problem: String?, refusal: String?
     ) -> Model.Browsing {
+        var renaming: ViewID?
+        var refusalShown = false
         let items = shown.map { row in
-            let kind: Model.Browsing.Kind = switch row.kind {
-            case .area:
-                .area(Model.Browsing.AreaRule(
-                    label: row.title.isEmpty ? nil : row.title.uppercased(),
-                    menu: browsingAreaMenu(row.id)
-                ))
-            case .list:
-                .list(Model.Browsing.ListItem(
-                    title: row.title,
-                    icon: westronIcon(for: row.icon),
-                    category: westronCategory(for: row.color?.rawValue),
-                    count: counts[row.id].flatMap { $0 > 0 ? String($0) : nil },
-                    level: row.depth,
-                    isExpanded: !collapsedViews.contains(row.id),
-                    isSelected: row.id == highlighted,
-                    selectAction: .rowSelected(row.id),
-                    toggleAction: row.hasChildren ? .disclosureTapped(row.id) : nil,
-                    menu: browsingListMenu(row.id, opensWindowsBeside: opensWindowsBeside)
-                ))
+            let kind: Model.Browsing.Kind
+            if let rename, rename.id == row.id {
+                renaming = row.id
+                switch row.kind {
+                case .area:
+                    kind = .areaField(browsingField(rename.draft, placeholder: "AREA", label: "Area name"))
+                case .list:
+                    refusalShown = refusal != nil
+                    kind = .listField(Model.Browsing.ListField(
+                        icon: westronIcon(for: row.icon),
+                        category: westronCategory(for: row.color?.rawValue),
+                        level: row.depth,
+                        field: browsingField(rename.draft, placeholder: "List name", label: "List name"),
+                        error: refusal
+                    ))
+                }
+            } else {
+                switch row.kind {
+                case .area where isEditing:
+                    kind = .areaRow(Model.Browsing.AreaRow(
+                        label: row.title.isEmpty ? "AREA" : row.title.uppercased(),
+                        selectAction: .rowSelected(row.id)
+                    ))
+                case .area:
+                    kind = .area(Model.Browsing.AreaRule(
+                        label: row.title.isEmpty ? nil : row.title.uppercased(),
+                        menu: browsingAreaMenu(row.id)
+                    ))
+                case .list:
+                    kind = .list(Model.Browsing.ListItem(
+                        title: row.title,
+                        icon: westronIcon(for: row.icon),
+                        category: westronCategory(for: row.color?.rawValue),
+                        count: isEditing ? nil : counts[row.id].flatMap { $0 > 0 ? String($0) : nil },
+                        level: row.depth,
+                        isExpanded: !collapsedViews.contains(row.id),
+                        isSelected: !isEditing && row.id == highlighted,
+                        showsGrip: isEditing,
+                        selectAction: .rowSelected(row.id),
+                        toggleAction: row.hasChildren ? .disclosureTapped(row.id) : nil,
+                        menu: isEditing ? nil : browsingListMenu(row.id, opensWindowsBeside: opensWindowsBeside)
+                    ))
+                }
             }
             return Model.Browsing.Item(id: row.id, kind: kind)
         }
 
-        let bar = Model.Browsing.BottomBar(
-            more: hasEditMode ? browsingMoreMenu : nil,
-            search: browsingSearchItem,
-            add: browsingAddMenu
-        )
+        let bar: Model.Browsing.BottomBar = if isEditing {
+            .editing(browsingEditingBar)
+        } else {
+            .browsing(Model.Browsing.BrowsingBar(
+                more: hasEditMode ? browsingMoreMenu : nil,
+                search: browsingSearchItem,
+                add: browsingAddMenu
+            ))
+        }
 
-        return Model.Browsing(items: items, empty: items.isEmpty ? browsingEmptyState : nil, bar: bar)
+        return Model.Browsing(
+            items: items, empty: items.isEmpty ? browsingEmptyState : nil, bar: bar, renaming: renaming,
+            dragsRows: isEditing && rename == nil, problem: refusalShown ? nil : problem
+        )
+    }
+
+    /// A row's name field holding the draft, its text selected as it opens, as `New list` and a rename both open.
+    private static func browsingField(_ draft: String, placeholder: String, label: String) -> Model.Browsing.Field {
+        Model.Browsing.Field(
+            text: draft, placeholder: placeholder, accessibilityLabel: label, selectsAllOnFocus: true,
+            submitted: .titleFieldSubmitted, cancelled: .titleFieldCancelled, lostFocus: .titleFieldLostFocus
+        )
     }
 
     /// Maps a stored color name to `Westron.Category?` (owner decision, 2026-12-12):
@@ -245,5 +363,22 @@ extension TaskViewList {
                 .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
             ]),
         ])
+    )
+
+    /// Edit mode's bar, Variant 1 of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"): Done, the check that
+    /// ends edit mode, and the neutral "+" menu, without New task while editing.
+    private static let browsingEditingBar = Model.Browsing.EditingBar(
+        done: Model.Browsing.ToolbarButton(label: "Done", icon: .check, action: .doneButtonTapped),
+        add: Model.Browsing.ToolbarMenu(
+            label: "Add",
+            icon: .plus,
+            variant: .secondary,
+            menu: .init(sections: [
+                .init(items: [
+                    .init(title: "New list", icon: .list, isDestructive: false, action: .newListMenuItemChosen(in: nil)),
+                    .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
+                ]),
+            ])
+        )
     )
 }

@@ -37,7 +37,6 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     for scheme in [ColorScheme.light, ColorScheme.dark] {
         let view = ListsBrowsingView(
             browsing: module.model.browsing,
-            problem: "The change could not be saved, so nothing was written.",
             send: { _ in }
         )
         .frame(width: 392, height: 844)
@@ -49,40 +48,65 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     }
 }
 
-/// `ListsScreen` mounts cleanly across browsing, editing, renaming, and empty states.
+/// `ListsScreen` mounts cleanly across browsing, editing, renaming a list and an area, a refused name and empty states,
+/// in light and dark.
 @MainActor
-@Test func listsScreenRendersAcrossBrowsingAndFallbackStates() throws {
+@Test func listsScreenRendersAcrossBrowsingEditingAndRenamingStates() throws {
     let store = try makeBrowsingStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
     let module = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
     )
 
     func render(_ model: TaskViewList.Model) throws {
-        let renderer = ImageRenderer(content: ListsScreen(model: model, send: { _ in }).frame(width: 392, height: 844))
-        let image = try #require(renderer.cgImage)
-        #expect(image.width > 0 && image.height > 0)
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let view = ListsScreen(model: model, send: { _ in })
+                .frame(width: 392, height: 844)
+                .environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            #expect(image.width > 0 && image.height > 0)
+        }
     }
 
-    // 1. Non-empty browsing (WestronUI path)
+    // 1. Non-empty browsing
     #expect(!module.model.rows.isEmpty && !module.model.isEditing && module.model.renaming == nil)
     try render(module.model)
 
-    // 2. Edit mode (legacy fallback)
+    // 2. Edit mode: grips, area rows, Done and "+"
     _ = module.send(.action(.editMenuItemChosen))
     #expect(module.model.isEditing)
     try render(module.model)
 
-    // 3. Inline rename (legacy fallback)
+    // 3. A list's field in edit mode, and its refusal under it
+    _ = module.send(.action(.rowSelected(BuiltInTaskViews.inbox)))
+    #expect(module.model.renaming == BuiltInTaskViews.inbox)
+    try render(module.model)
+    _ = module.send(.action(.titleFieldChanged("")))
+    _ = module.send(.action(.titleFieldSubmitted))
+    #expect(module.model.problem != nil && module.model.browsing.problem == nil)
+    try render(module.model)
+
+    // 4. An area's field, named and empty
+    _ = module.send(.action(.titleFieldCancelled))
+    _ = module.send(.action(.rowSelected(work)))
+    #expect(module.model.renaming == work)
+    try render(module.model)
+    _ = module.send(.action(.titleFieldChanged("")))
+    try render(module.model)
+
+    // 5. Inline rename while browsing
+    _ = module.send(.action(.titleFieldSubmitted))
     _ = module.send(.action(.doneButtonTapped))
     _ = module.send(.action(.renameMenuItemChosen(BuiltInTaskViews.inbox)))
-    #expect(module.model.renaming == BuiltInTaskViews.inbox)
+    #expect(!module.model.isEditing && module.model.renaming == BuiltInTaskViews.inbox)
     try render(module.model)
 }
 
 /// Once every view is deleted, the built-ins too, `ListsScreen` draws `ListsBrowsingView`'s westron empty state in
 /// light and dark (westron's `patterns/empty-state.md`): the tile, the words and the button stand in the middle of the
 /// screen, on the canvas, where no tree row is. Its button sends the model's action, which makes a list and opens its
-/// name field, and the screen moves to the tree with the field, `ListsTree`'s scroll view.
+/// name field, and the screen moves to the tree with the field in its scroll view.
 @MainActor
 @Test func listsScreenDrawsTheEmptyStateAndItsNewListButtonMakesAList() throws {
     let store = try makeBrowsingStore()
@@ -120,7 +144,7 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     for _ in 0..<10 {
         harness.pump()
     }
-    #expect(harness.enclosingScrollView() != nil, "ListsTree mounted its scroll view")
+    #expect(harness.enclosingScrollView() != nil, "the tree mounted its scroll view")
 }
 
 /// The empty state stands without a scroll view where the screen has room for it, and scrolls where it is taller than
@@ -192,11 +216,17 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
     )
     let hosting = NSHostingView(
-        rootView: ListsBrowsingView(browsing: module.model.browsing, problem: nil, send: { _ in })
+        rootView: ListsBrowsingView(browsing: module.model.browsing, send: { _ in })
     )
     hosting.frame = NSRect(x: 0, y: 0, width: 392, height: 844)
     hosting.layoutSubtreeIfNeeded()
     #expect(hosting.bounds.width == 392 && hosting.bounds.height == 844)
+
+    // In edit mode, every row with its grip and the drag's frames, the tree still recurses over no depth.
+    _ = module.send(.action(.editMenuItemChosen))
+    hosting.rootView = ListsBrowsingView(browsing: module.model.browsing, send: { _ in })
+    hosting.layoutSubtreeIfNeeded()
+    #expect(module.model.browsing.dragsRows)
 }
 
 /// Under `.listRowPinsTrailing()`, a shallow tree keeps the horizontal scroll document at the 392 pt viewport width,
@@ -418,8 +448,9 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
 }
 
-/// Choosing `New list` while browsing a tree taller than the viewport mounts `ListsTree` and scrolls the newly opened
-/// `TitleField` into view rather than leaving the scroll view at `y = 0`.
+/// Choosing `New list` while browsing a tree taller than the viewport opens the new list's westron name field at the end
+/// of the tree and scrolls it into view rather than leaving the scroll view at `y = 0`; `New area` from edit mode's "+"
+/// does the same with the new area's field.
 @MainActor
 @Test func listsScreenScrollsToNewListFieldWhenTransitioningFromBrowsing() throws {
     let store = try makeBrowsingStore()
@@ -436,16 +467,37 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     harness.send(.newListMenuItemChosen(in: nil))
     #expect(harness.model.renaming != nil, "new list opens inline rename")
 
-    // Pump layout and runloop so ListsTree mounts, reads viewport geometry, and executes ScrollViewProxy.scrollTo.
+    // Pump layout and runloop so the field mounts, reads viewport geometry, and executes ScrollViewProxy.scrollTo.
     for _ in 0..<10 {
         harness.pump()
     }
 
-    let scrollView = try #require(harness.enclosingScrollView(), "ListsTree mounted an NSScrollView")
+    let scrollView = try #require(harness.enclosingScrollView(), "the tree mounted an NSScrollView")
     #expect(
         scrollView.documentVisibleRect.minY > 0,
-        "ListsTree stayed at y = \(scrollView.documentVisibleRect.minY) instead of scrolling to the new list's field"
+        "the tree stayed at y = \(scrollView.documentVisibleRect.minY) instead of scrolling to the new list's field"
     )
+    #expect(harness.textField(placeholder: "List name") != nil, "the new list's westron field is drawn")
+
+    harness.send(.titleFieldSubmitted)
+    harness.send(.editMenuItemChosen)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    #expect(scrollView.documentVisibleRect.minY <= 1, "the tree is back at its top; this is the setup")
+    harness.send(.newAreaMenuItemChosen)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let afterArea = try #require(harness.enclosingScrollView(), "the tree keeps an NSScrollView")
+    #expect(
+        afterArea.documentVisibleRect.minY > 0,
+        "the tree stayed at y = \(afterArea.documentVisibleRect.minY) instead of scrolling to the new area's field"
+    )
+    #expect(harness.textField(placeholder: "AREA") != nil, "the new area's westron field is drawn")
 }
 
 @MainActor @Observable private final class ListsScreenScrollHarness {
@@ -512,6 +564,19 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     func enclosingScrollView() -> NSScrollView? {
         guard let root = window.contentView else { return nil }
         return findScrollView(in: root)
+    }
+
+    /// The text field drawn with the placeholder, and nil when none is.
+    func textField(placeholder: String) -> NSTextField? {
+        guard let root = window.contentView else { return nil }
+        var stack: [NSView] = [root]
+        while let view = stack.popLast() {
+            if let field = view as? NSTextField, field.isEditable, field.placeholderString == placeholder {
+                return field
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
     }
 
     private func findScrollView(in view: NSView) -> NSScrollView? {

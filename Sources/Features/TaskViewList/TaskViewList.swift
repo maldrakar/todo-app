@@ -890,9 +890,13 @@ public final class TaskViewList: Routable {
                 highlighted: shown.highlighted, rename: rename.map { ($0.id, $0.draft) },
                 opensWindowsBeside: capabilities.opensWindowsBeside
             )
+            // The refusal of an empty name stands under the list's field that refused it; any other sentence stays
+            // on the status line.
             let browsing = TaskViewList.browsing(
                 shown.rows, counts: counts, collapsedViews: collapsedViews, highlighted: shown.highlighted,
-                opensWindowsBeside: capabilities.opensWindowsBeside, hasEditMode: capabilities.hasEditMode
+                opensWindowsBeside: capabilities.opensWindowsBeside, hasEditMode: capabilities.hasEditMode,
+                isEditing: isEditing, rename: rename.map { ($0.id, $0.draft) }, problem: problem,
+                refusal: problem == Problem.emptyTitle.sentence ? problem : nil
             )
             return Model(
                 rows: drawn, renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,

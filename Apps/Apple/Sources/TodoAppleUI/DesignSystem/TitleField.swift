@@ -91,7 +91,13 @@ extension View {
     /// that a list's name, "New list" or the one a rename opens on, is replaced as a name is typed (`Phone.dc.html`, the
     /// name inputs' `selectAll`; #192).
     func selectsAllOnFocus<Action>(_ field: TextFieldModel<Action>) -> some View {
-        modifier(SelectingAllOnFocus(selects: field.selectsAllOnFocus))
+        selectsAllOnFocus(field.selectsAllOnFocus)
+    }
+
+    /// A field that selects what it holds as it first takes the focus where `selects` says so, as the Lists screen's
+    /// westron name fields do (#270), whose model says it in westron's vocabulary rather than a `TextFieldModel`.
+    func selectsAllOnFocus(_ selects: Bool) -> some View {
+        modifier(SelectingAllOnFocus(selects: selects))
     }
 
     /// A field in its model's look (`TextFieldModel`): its text in the model's font and colour, or the colour given, as

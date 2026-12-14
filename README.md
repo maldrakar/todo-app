@@ -194,9 +194,10 @@ and chevrons stay at its right edge. A tap opens a list, and a long press opens 
 and Rename, New List and Delete Area on an area's line. At the bottom, "…" holds Edit, the search capsule does nothing
 yet, and "+" holds New Task, which opens quick entry, New List, which adds a list at the end of the last
 area, or of the tree when there is no area, and New Area, which adds a line at the end; each opens its name field on
-the new row, scrolled into view. Edit mode takes the counts away and gives every row a grip: a tap on a row or a line
+the new row, scrolled into view. Edit mode takes the counts away and gives every row a grip: a tap on a row or an area
 opens its name field, a long press lifts a row, a list with the lists inside it or an area with its lists, and carries
-it to a new place, sideways for a new level, and the bar holds + List, + Area and Done. Delete always asks, in the
+it to a new place, sideways for a new level, a line marking where it lands, and the bar holds Done and "+" with New
+List and New Area. Delete always asks, in the
 system's alert. Once every list is deleted, the built-ins too, the screen shows westron's empty state, "No lists yet",
 with a New list button that adds a list and opens its name field. A wide window, the iPad's and that of an iPhone Plus
 or Pro Max turned sideways, draws the same tree as the Mac's sidebar with the phone's gestures: a long press opens a

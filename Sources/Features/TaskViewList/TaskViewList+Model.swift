@@ -100,8 +100,9 @@ extension TaskViewList {
         /// the list that stays open is drawn beside it; what the list says about itself is in its own model.
         public let problem: String?
 
-        /// The browsing tree and floating bottom bar in westron's vocabulary (#258), drawn on the narrow Lists screen
-        /// while browsing, with the screen's empty state when no view is left (#269).
+        /// The tree and floating bottom bar in westron's vocabulary (#258), drawn on the narrow Lists screen while
+        /// browsing, in edit mode and with a name field open (#270), with the screen's empty state when no view is left
+        /// (#269).
         public let browsing: Browsing
     }
 }

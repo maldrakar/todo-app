@@ -213,9 +213,13 @@ final class CardWalks: Walk {
         XCTAssertTrue(edit.waitForExistence(timeout: 2), "More menu offers no Edit item")
         edit.tap()
         settle(0.6)
-        let newList = app.buttons["New List"].firstMatch
-        XCTAssertTrue(newList.waitForExistence(timeout: 2), "Edit bar shows no New List button")
+        // Edit mode's bar is Done and "+", whose menu holds New list and New area (#270).
+        let editAdd = app.buttons["Add"].firstMatch
+        XCTAssertTrue(editAdd.waitForExistence(timeout: 2), "Edit bar shows no Add menu")
         for index in 0..<10 {
+            editAdd.tap()
+            let newList = app.buttons["New list"].firstMatch
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "Edit bar's + offers no New list")
             newList.tap()
             settle(0.5)
             app.typeText("Extra \(index)\n")
