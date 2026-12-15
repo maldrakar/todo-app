@@ -117,9 +117,9 @@ struct ListsBrowsingView: View {
         } else {
             ScrollViewReader { scroller in
                 ScrollView([.horizontal, .vertical]) {
-                    // `ListRow`'s indent per level, which the finger's sideways travel is counted in.
+                    // `ListRow`'s horizontal metrics, which the finger's sideways travel and floating card read.
                     ListsRowSpacingReader { spacing in
-                        tree(indent: spacing.indent)
+                        tree(spacing: spacing)
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -145,7 +145,8 @@ struct ListsBrowsingView: View {
     private func reveal(_ id: ViewID?, with scroller: ScrollViewProxy) {
         guard let id, viewport.height > 0 else { return }
         let isWide = naturalRowWidths[id] ?? 0 > viewport.width
-        if !isWide, let frame = geometry.frames[id], geometry.shows(frame, in: viewport.height) { return }
+        if !isWide, let frame = geometry.frames[id],
+           geometry.shows(frame, in: viewport.height, layoutDirection: layoutDirection) { return }
         #if os(iOS)
         withAnimation(reduceMotion ? nil : .move) {
             scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: isWide ? .trailing : .leading)
@@ -191,8 +192,16 @@ struct ListsBrowsingView: View {
         }
     }
 
+    /// Scroll geometry of the tree inside its enclosing `ScrollView`, read in the tree's own coordinates so inline
+    /// scroll offsets match `WestronUI.ListRow` in both LTR and RTL.
+    private struct TreeScrollGeometry: Equatable {
+        let size: CGSize
+        let visible: CGRect?
+    }
+
     /// The tree, every row reporting its frame to the drag, with `ListRow`'s horizontal metrics.
-    private func tree(indent: CGFloat) -> some View {
+    private func tree(spacing: ListsRowSpacing) -> some View {
+        let indent = spacing.indent
         let widens = !dynamicTypeSize.isAccessibilitySize
         let widestRow = naturalRowWidths.values.max() ?? 0
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
@@ -236,19 +245,26 @@ struct ListsBrowsingView: View {
         )
         .frame(minHeight: viewport.height, alignment: .topLeading)
         .overlay(alignment: .topLeading) {
-            card(contentWidth: contentWidth, indent: indent)
+            card(contentWidth: contentWidth, spacing: spacing)
         }
         .listRowPinsTrailing()
         #if !os(watchOS)
         .disclosureAlignsLeaves()
         .disclosureGroupStyle(.chevron)
         #endif
-        .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .scrollView)
-        } action: { [geometry] frame in
-            geometry.sidewaysOffset = max(0, -frame.origin.x)
-            geometry.contentTop = frame.origin.y
-            geometry.contentWidth = frame.size.width
+        .onGeometryChange(for: TreeScrollGeometry.self) { proxy in
+            TreeScrollGeometry(size: proxy.size, visible: proxy.bounds(of: .scrollView))
+        } action: { [geometry] scroll in
+            if let visible = scroll.visible {
+                geometry.sidewaysOffset = layoutDirection == .rightToLeft
+                    ? max(0, scroll.size.width - visible.maxX)
+                    : max(0, visible.minX)
+                geometry.contentTop = -visible.minY
+            } else {
+                geometry.sidewaysOffset = 0
+                geometry.contentTop = 0
+            }
+            geometry.contentWidth = scroll.size.width
         }
         .onChange(of: driver?.sequence ?? 0) {
             if let phases = driver?.drain() {
@@ -456,7 +472,7 @@ struct ListsBrowsingView: View {
     // MARK: The drag
 
     /// The post-release floating card while it glides into the landed row and fades out its accent highlight.
-    private struct SettlingCard: Equatable {
+    private struct SettlingCard {
         let token: UUID
         let id: ViewID
         let kind: TaskViewList.Model.Browsing.Kind
@@ -510,13 +526,20 @@ struct ListsBrowsingView: View {
 
     /// The lifted or settling row's floating card, aligned to the resting row at lift and tracking the finger 1:1 in
     /// both axes during drag before gliding into the landed slot on release.
-    @ViewBuilder private func card(contentWidth: CGFloat, indent: CGFloat) -> some View {
+    @ViewBuilder private func card(contentWidth: CGFloat, spacing: ListsRowSpacing) -> some View {
         if let active = activeCard {
             let effectiveWidth = contentWidth > 0 ? contentWidth : viewport.width
             let treeRowWidth = max(0, effectiveWidth - .space100 - .space100)
-            let leading = active.isArea ? CGFloat.space100 : CGFloat.space100 + CGFloat(active.depth) * indent
+            let leading = active.isArea ? CGFloat.space100 : CGFloat.space100 + CGFloat(active.depth) * spacing.indent
             let trailing = min(effectiveWidth - .space100, active.sidewaysOffset + viewport.width)
-            let cardWidth = active.isArea ? treeRowWidth : max(0, trailing - leading)
+            let maxCardWidth = max(0, effectiveWidth - .space100 - leading)
+            let minCardWidth = min(
+                maxCardWidth,
+                .size.target.minimum + .size.target.minimum + .size.target.minimum + spacing.padding + spacing.padding
+            )
+            let cardWidth = active.isArea
+                ? treeRowWidth
+                : min(maxCardWidth, max(minCardWidth, trailing - leading))
             let visualDx = layoutDirection == .rightToLeft ? -active.dx : active.dx
             ListsDragCard(kind: active.kind, isHighlighted: active.isHighlighted)
                 .frame(width: cardWidth, alignment: .leading)
@@ -543,7 +566,8 @@ struct ListsBrowsingView: View {
         let entries = ListsBrowsingDrag.entries(of: browsing.items)
         let previous = drag
         let (next, drop) = ListsBrowsingDrag.after(
-            phase, from: drag, among: entries, frames: geometry.frames, slotFrame: geometry.slotFrame, indent: indent
+            phase, from: drag, among: entries, frames: geometry.frames, slotFrame: geometry.slotFrame, indent: indent,
+            layoutDirection: layoutDirection
         )
         switch phase {
         case .began:

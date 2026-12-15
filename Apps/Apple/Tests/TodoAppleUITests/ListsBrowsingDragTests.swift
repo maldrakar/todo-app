@@ -158,6 +158,58 @@ private struct Tree {
     #expect(farLeft.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 0)])
 }
 
+/// In right-to-left layout, leading is on the right so dragging physically left (negative `horizontalOffset`) nests
+/// deeper while dragging physically right (positive `horizontalOffset`) un-nests toward the root edge, while
+/// `horizontalOffset` still tracks physical 1:1 finger travel.
+@Test func rtlSidewaysTravelNestsInwardLeftAndUnnestsOutwardRight() throws {
+    let tree = Tree()
+    let rowFrames = frames(tree.entries)
+    func rtlDrag(_ phases: [ListsDrag.Phase]) -> (drag: ListsBrowsingDrag?, drops: [TaskViewList.UserAction]) {
+        var drag: ListsBrowsingDrag?
+        var drops: [TaskViewList.UserAction] = []
+        for phase in phases {
+            let next = ListsBrowsingDrag.after(
+                phase, from: drag, among: tree.entries, frames: rowFrames, slotFrame: nil, indent: indentStep,
+                layoutDirection: .rightToLeft
+            )
+            drag = next.drag
+            if let drop = next.drop { drops.append(drop) }
+        }
+        return (drag, drops)
+    }
+
+    // 1. Lift Today (depth 0) and drag down below Inbox (depth 0): physically left (-indentStep) nests to depth 1,
+    //    physically right (+indentStep) stays at depth 0 (cannot nest outward).
+    let startToday = CGPoint(x: 300, y: y(1, lower: false))
+    let nestLeft = rtlDrag([.began(startToday), .changed(CGPoint(x: 300 - indentStep, y: y(0, lower: true)))])
+    let nested = try #require(nestLeft.drag)
+    #expect(nested.depth == 1, "RTL dragging physically left should nest inward to depth 1")
+    #expect(nested.horizontalOffset == -indentStep)
+
+    let nestLeftDropped = rtlDrag([
+        .began(startToday), .changed(CGPoint(x: 300 - indentStep, y: y(0, lower: true))), .ended,
+    ])
+    #expect(nestLeftDropped.drops == [.rowDropped(tree.today, after: tree.inbox, depth: 1)])
+
+    let pullRight = rtlDrag([.began(startToday), .changed(CGPoint(x: 300 + indentStep, y: y(0, lower: true)))])
+    let pulledRight = try #require(pullRight.drag)
+    #expect(pulledRight.depth == 0, "RTL dragging physically right outward must not nest")
+    #expect(pulledRight.horizontalOffset == indentStep)
+
+    // 2. Lift Tokens (depth 2) and drag below Mobile (depth 1): physically right (+2 * indentStep) un-nests to 0,
+    //    physically right (+indentStep) un-nests to 1, physically left (-indentStep) stays clamped at 2.
+    let startTokens = CGPoint(x: 300, y: y(5, lower: false))
+    let unnestOne = rtlDrag([
+        .began(startTokens), .changed(CGPoint(x: 300 + indentStep, y: y(6, lower: true))), .ended,
+    ])
+    #expect(unnestOne.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 1)])
+
+    let unnestRoot = rtlDrag([
+        .began(startTokens), .changed(CGPoint(x: 300 + 2 * indentStep, y: y(6, lower: true))), .ended,
+    ])
+    #expect(unnestRoot.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 0)])
+}
+
 /// While the finger stays inside `slotFrame`, the open slot stays put so neighboring rows never oscillate, while
 /// horizontal movement inside the slot still updates `horizontalOffset` and `depth`.
 @Test func overTheOpenSlotTheSlotStaysSteadyWithoutOscillating() throws {

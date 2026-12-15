@@ -984,16 +984,41 @@ private struct LiveDragHostView: View {
             "RTL nested card trailing(left) edge \(initialCard.minX) did not match row \(designFrame.minX)"
         )
 
-        // Drag physically right (+50 pt) in RTL: card must move physically right (+50 pt).
+        // Drag physically right (+50 pt) in RTL: card must move physically right (+50 pt), and because Design is at
+        // depth 1 under Projects with Home (depth 0) below, dragging right outward un-nests Design's slot to depth 0.
         harness.driver.send(.changed(CGPoint(x: start.x + 50, y: start.y)))
         settle()
         let movedCard = try #require(harness.geometry.cardFrame)
+        let unnestedSlot = try #require(harness.geometry.slotFrame)
         #expect(
             abs((movedCard.minX - initialCard.minX) - 50) <= 2,
             "RTL card moved wrong way on physical +50 drag: \(initialCard.minX) → \(movedCard.minX)"
         )
+        #expect(
+            unnestedSlot.maxX > initialSlot.maxX + 16,
+            "RTL outward right drag should un-nest slot toward right edge: \(initialSlot.maxX) → \(unnestedSlot.maxX)"
+        )
         harness.driver.send(.cancelled)
         settle()
+
+        // Lift Home (depth 0) and drag physically left (-50 pt, inward in RTL) below Projects: slot indents leftward
+        // and releasing drops Home nested at depth 1 under Projects.
+        let homeFrame = try #require(harness.geometry.frames[home])
+        let projectsFrame = try #require(harness.geometry.frames[projects])
+        let homeStart = CGPoint(x: homeFrame.midX, y: homeFrame.midY)
+        harness.driver.send(.began(homeStart))
+        settle()
+        let homeSlotInitial = try #require(harness.geometry.slotFrame)
+        harness.driver.send(.changed(CGPoint(x: homeStart.x - 50, y: projectsFrame.maxY - 2)))
+        settle()
+        let homeSlotNested = try #require(harness.geometry.slotFrame)
+        #expect(
+            homeSlotNested.maxX < homeSlotInitial.maxX - 16,
+            "RTL inward left drag should nest slot leftward: \(homeSlotInitial.maxX) → \(homeSlotNested.maxX)"
+        )
+        harness.driver.send(.ended)
+        settle()
+        #expect(harness.sentActions.last == .rowDropped(home, after: projects, depth: 1))
     }
 
     // 3. Horizontally scrolled wide tree: lifted list card aligns its trailing edge with the visible scrolled edge.
@@ -1050,6 +1075,141 @@ private struct LiveDragHostView: View {
     settle()
     #expect(harness.geometry.slotFrame == nil)
     #expect(harness.geometry.frames[projects] != nil)
+}
+
+/// In a wide horizontally scrollable tree under RTL, `sidewaysOffset` is measured from the RTL leading (right) edge:
+/// at initial RTL rest (rightmost viewport) and when scrolled left to the RTL trailing end, lifting the wide row keeps
+/// `ListsDragCard` aligned with the resting row's leading edge and pinned trailing grip with zero jump.
+@MainActor
+@Test func rtlWideHorizontallyScrollableTreeAlignsCardWithoutJumpAtRestAndScrolled() throws {
+    let (wideModule, _, _, _, long) = try gripModule(
+        longTitle: "A list whose title runs far past the width of a phone's screen and keeps going well past 700 pt"
+    )
+    let longID = try #require(long)
+
+    // 1. RTL leading rest: scroll to the rightmost end (`contentWidth - 392`) where an RTL scroll view rests.
+    do {
+        let (harness, window, hosting, settle) = openDragHost(
+            module: wideModule, layoutDirection: .rightToLeft
+        )
+        defer { window.close() }
+
+        let contentWidth = harness.geometry.contentWidth
+        #expect(contentWidth > 500, "expected wide tree > 500 pt, got \(contentWidth)")
+        // Explicitly scroll NSScrollView to the RTL leading (rightmost) edge so rest position is deterministic.
+        let restScrollX = contentWidth - 392
+        var views: [NSView] = [hosting]
+        while let view = views.popLast() {
+            if let scrollView = view as? NSScrollView {
+                let clip = scrollView.contentView
+                clip.scroll(to: NSPoint(x: restScrollX, y: clip.bounds.origin.y))
+                scrollView.reflectScrolledClipView(clip)
+                break
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        settle()
+
+        #expect(
+            abs(harness.geometry.sidewaysOffset) <= 1,
+            "at RTL leading rest (x=\(restScrollX)), sidewaysOffset should be 0, got \(harness.geometry.sidewaysOffset)"
+        )
+        let longFrame = try #require(harness.geometry.frames[longID])
+        let longGrip = try #require(harness.geometry.gripFrames(in: .rightToLeft)[longID])
+        harness.driver.send(.began(CGPoint(x: longGrip.midX, y: longFrame.midY)))
+        settle()
+        let card = try #require(harness.geometry.cardFrame)
+        #expect(
+            abs(card.maxX - longFrame.maxX) <= 1,
+            "RTL wide card leading(right) edge \(card.maxX) jumped from row \(longFrame.maxX)"
+        )
+        #expect(
+            abs(card.minX - restScrollX) <= 2,
+            "RTL wide card trailing(left) edge \(card.minX) did not align with visible left viewport edge \(restScrollX)"
+        )
+        #expect(
+            card.minX <= longGrip.minX + 1,
+            "RTL wide card left edge \(card.minX) clipped past pinned grip \(longGrip.minX)"
+        )
+        harness.driver.send(.cancelled)
+        settle()
+    }
+
+    // 2. RTL scrolled to the trailing (leftmost, x = 0) end: lifted card spans to the left end on screen (not off-screen right).
+    do {
+        let (harness, window, _, settle) = openDragHost(
+            module: wideModule, layoutDirection: .rightToLeft, scrolledSideways: 0
+        )
+        defer { window.close() }
+
+        let contentWidth = harness.geometry.contentWidth
+        #expect(
+            abs(harness.geometry.sidewaysOffset - (contentWidth - 392)) <= 2,
+            "at RTL trailing end (x=0), sidewaysOffset should be \(contentWidth - 392), got \(harness.geometry.sidewaysOffset)"
+        )
+        let longFrame = try #require(harness.geometry.frames[longID])
+        let longGrip = try #require(harness.geometry.gripFrames(in: .rightToLeft)[longID])
+        harness.driver.send(.began(CGPoint(x: longGrip.midX, y: longFrame.midY)))
+        settle()
+        let card = try #require(harness.geometry.cardFrame)
+        #expect(
+            abs(card.minX - longFrame.minX) <= 1,
+            "RTL trailing-end card minX \(card.minX) should stay on-screen at row minX \(longFrame.minX)"
+        )
+        #expect(
+            abs(card.maxX - longFrame.maxX) <= 1,
+            "RTL trailing-end card maxX \(card.maxX) should align with row maxX \(longFrame.maxX)"
+        )
+        harness.driver.send(.cancelled)
+        settle()
+    }
+}
+
+/// Lifting a deeply nested row whose leading edge approaches or exceeds the viewport width in a wide tree keeps a
+/// non-crushed `ListsDragCard` width so its tile and grip never collapse to zero width.
+@MainActor
+@Test func liftingDeeplyNestedRowNearViewportEdgeInWideTreeClampsCardWidth() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    var parent: ViewID?
+    var deepLeaf = ViewID("deep")
+    for depth in 0..<15 {
+        let id = try store.createView(
+            NewTaskView(
+                title: depth == 14 ? "Deep leaf near viewport edge with long title to widen tree" : "Level \(depth)",
+                parent: parent, color: .indigo, icon: "folder"
+            )
+        )
+        parent = id
+        deepLeaf = id
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    let (harness, window, _, settle) = openDragHost(module: module, scrolledSideways: 0)
+    defer { window.close() }
+
+    let contentWidth = harness.geometry.contentWidth
+    #expect(contentWidth > 500, "expected wide tree from 15-level nesting, got \(contentWidth)")
+    let deepFrame = try #require(harness.geometry.frames[deepLeaf])
+    // Lift while scrolled to sidewaysOffset = 0, where leading (8 + 14 * indent >= 344) is near/past viewport 392.
+    harness.driver.send(.began(CGPoint(x: deepFrame.minX + 350, y: deepFrame.midY)))
+    settle()
+
+    let card = try #require(harness.geometry.cardFrame, "deeply nested row should still render a floating card")
+    let minimumReadableWidth = CGFloat.size.target.minimum + CGFloat.size.target.minimum
+    #expect(
+        card.width >= minimumReadableWidth,
+        "deeply nested card width \(card.width) crushed below \(minimumReadableWidth)"
+    )
+    #expect(
+        card.maxX <= contentWidth - CGFloat.space100 + 1,
+        "clamped card maxX \(card.maxX) overflowed tree trailing padding \(contentWidth - CGFloat.space100)"
+    )
+    harness.driver.send(.cancelled)
+    settle()
 }
 
 /// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.

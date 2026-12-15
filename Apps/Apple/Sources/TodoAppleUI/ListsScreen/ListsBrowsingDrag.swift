@@ -131,13 +131,19 @@ struct ListsBrowsingDrag: Equatable {
     /// nothing.
     static func after(
         _ phase: ListsDrag.Phase, from drag: ListsBrowsingDrag?, among entries: [Entry], frames: [ViewID: CGRect],
-        slotFrame: CGRect? = nil, indent: CGFloat
+        slotFrame: CGRect? = nil, indent: CGFloat, layoutDirection: LayoutDirection = .leftToRight
     ) -> (drag: ListsBrowsingDrag?, drop: TaskViewList.UserAction?) {
         switch phase {
         case .began(let point):
             (ListsBrowsingDrag(liftingAt: point, among: entries, frames: frames), nil)
         case .changed(let point):
-            (drag?.moved(to: point, among: entries, frames: frames, slotFrame: slotFrame, indent: indent), nil)
+            (
+                drag?.moved(
+                    to: point, among: entries, frames: frames, slotFrame: slotFrame, indent: indent,
+                    layoutDirection: layoutDirection
+                ),
+                nil
+            )
         case .ended:
             (nil, drag?.drop(among: entries))
         case .cancelled:
@@ -181,7 +187,8 @@ struct ListsBrowsingDrag: Equatable {
     /// rows never oscillate under the finger; over a stationary row it goes before that row in the row's upper half and
     /// after it in the lower; above the first row it goes to the top, and below the last to the end.
     private func moved(
-        to point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect], slotFrame: CGRect?, indent: CGFloat
+        to point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect], slotFrame: CGRect?, indent: CGFloat,
+        layoutDirection: LayoutDirection
     ) -> ListsBrowsingDrag {
         guard let block = Self.block(of: id, in: entries) else { return self }
         let rest = Array(entries[..<block.lowerBound] + entries[block.upperBound...])
@@ -208,7 +215,8 @@ struct ListsBrowsingDrag: Equatable {
             let depths = Self.depths(
                 after: slot > 0 ? rest[slot - 1] : nil, next: rest.indices.contains(slot) ? rest[slot] : nil
             )
-            let levels = indent > 0 ? Int(((point.x - start.x) / indent).rounded()) : 0
+            let inlineTravel = layoutDirection == .rightToLeft ? start.x - point.x : point.x - start.x
+            let levels = indent > 0 ? Int((inlineTravel / indent).rounded()) : 0
             moved.depth = min(max(liftedDepth + levels, depths.lowerBound), depths.upperBound)
         }
         return moved
@@ -249,8 +257,6 @@ struct ListsBrowsingDrag: Equatable {
     }
 }
 
-extension ListsBrowsingDrag.Drawn: Equatable where Row: Equatable {}
-
 extension ListsBrowsingDrag {
     /// What the tree's rows last reported of their geometry, which the drag and the scroll to an opening field read:
     /// each stationary row's frame and the live open slot's frame in the tree's own coordinates, how far the tree stood
@@ -272,8 +278,11 @@ extension ListsBrowsingDrag {
         var contentTop: CGFloat = 0
 
         /// Whether a frame of the tree stands wholly in a viewport of the height, with its leading edge in sight.
-        func shows(_ frame: CGRect, in height: CGFloat) -> Bool {
-            frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && frame.minX >= sidewaysOffset
+        func shows(_ frame: CGRect, in height: CGFloat, layoutDirection: LayoutDirection) -> Bool {
+            let leadingInSight = layoutDirection == .rightToLeft
+                ? frame.maxX <= contentWidth - sidewaysOffset
+                : frame.minX >= sidewaysOffset
+            return frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && leadingInSight
         }
 
         /// Each row's drawn grip: of the copies that reported it, the one furthest toward the row's end in the layout
