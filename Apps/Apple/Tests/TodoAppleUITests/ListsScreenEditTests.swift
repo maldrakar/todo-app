@@ -692,6 +692,366 @@ private struct LiveBrowsingHost: View {
     )
 }
 
+// Live-slot 2D edit-mode drag on the hosted `ListsBrowsingView` (#277): lifted block removal, depth-indented slot
+// placeholder with matching height, horizontal tree-width stability when lifting deep/wide branches, zero lift jump
+// across root/nested/area/scrolled/RTL rows, and smooth drop/settle handoff.
+
+@MainActor @Observable private final class LiveDragHarness {
+    var browsing: TaskViewList.Model.Browsing
+    let geometry = ListsBrowsingDrag.Geometry()
+    let driver = ListsBrowsingDrag.PhaseDriver()
+    var sentActions: [TaskViewList.UserAction] = []
+    private let module: TaskViewList
+
+    init(module: TaskViewList) {
+        self.module = module
+        self.browsing = module.model.browsing
+    }
+
+    func receive(_ action: TaskViewList.UserAction) {
+        sentActions.append(action)
+        _ = module.send(.action(action))
+        browsing = module.model.browsing
+    }
+}
+
+private struct LiveDragHostView: View {
+    let harness: LiveDragHarness
+    var layoutDirection: LayoutDirection = .leftToRight
+    var disableAnimations: Bool = true
+
+    var body: some View {
+        ListsBrowsingView(
+            browsing: harness.browsing,
+            send: harness.receive,
+            geometry: harness.geometry,
+            driver: harness.driver
+        )
+        .frame(width: 392, height: 700)
+        .environment(\.layoutDirection, layoutDirection)
+        .transaction { if disableAnimations { $0.animation = nil } }
+    }
+}
+
+@MainActor private func openDragHost(
+    module: TaskViewList,
+    layoutDirection: LayoutDirection = .leftToRight,
+    scrolledSideways: CGFloat? = nil,
+    disableAnimations: Bool = true
+) -> (harness: LiveDragHarness, window: NSWindow, hosting: NSHostingView<LiveDragHostView>, settle: () -> Void) {
+    let harness = LiveDragHarness(module: module)
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.appearance = NSAppearance(named: .aqua)
+    let hosting = NSHostingView(
+        rootView: LiveDragHostView(
+            harness: harness, layoutDirection: layoutDirection, disableAnimations: disableAnimations
+        )
+    )
+    window.contentView = hosting
+    window.orderFront(nil)
+
+    let settle = {
+        for _ in 0..<12 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+    settle()
+
+    if let scrolledSideways {
+        var views: [NSView] = [hosting]
+        while let view = views.popLast() {
+            if let scrollView = view as? NSScrollView {
+                let clip = scrollView.contentView
+                clip.scroll(to: NSPoint(x: scrolledSideways, y: clip.bounds.origin.y))
+                scrollView.reflectScrolledClipView(clip)
+                break
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        settle()
+    }
+    return (harness, window, hosting, settle)
+}
+
+/// Lifting a wide/deep branch removes the whole lifted block from the stationary rows, opens a slot placeholder at the
+/// target depth with the lifted row's height, keeps the tree's horizontal `contentWidth` steady under the finger,
+/// tracks 2D card offsets without clamping, and delivers `rowDropped` synchronously on `.ended` with clean settle.
+@MainActor
+@Test func liveSlotDragRemovesLiftedBlockOpensDepthIndentedSlotAndPreservesTreeWidth() async throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let deepWide = try store.createView(
+        NewTaskView(
+            title: "A deeply nested list whose title widens the horizontal tree well past the phone screen",
+            parent: projects, color: .violet, icon: "wrench"
+        )
+    )
+    let home = try store.createView(NewTaskView(title: "Home", kind: .area))
+    let reading = try store.createView(NewTaskView(title: "Reading", parent: home, color: .orange, icon: "book"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    let (harness, window, _, settle) = openDragHost(module: module)
+    defer { window.close() }
+
+    let baselineWidth = harness.geometry.contentWidth
+    #expect(baselineWidth > 392, "expected wide tree from deepWide child, got \(baselineWidth)")
+    let projectsFrame = try #require(harness.geometry.frames[projects])
+    let readingFrame = try #require(harness.geometry.frames[reading])
+    #expect(harness.geometry.frames[deepWide] != nil, "deepWide is initially rendered")
+
+    // 1. Lift Projects (block = [Projects, deepWide]).
+    let start = CGPoint(x: projectsFrame.minX + 60, y: projectsFrame.midY)
+    harness.driver.send(.began(start))
+    settle()
+
+    #expect(harness.geometry.frames[projects] == nil, "lifted root row should leave stationary frames")
+    #expect(harness.geometry.frames[deepWide] == nil, "lifted subtree child should leave stationary frames")
+    #expect(
+        abs(harness.geometry.contentWidth - baselineWidth) <= 1,
+        "lifting the widest branch shrank tree contentWidth: \(baselineWidth) → \(harness.geometry.contentWidth)"
+    )
+
+    let initialSlot = try #require(harness.geometry.slotFrame, "open slot should be rendered on lift")
+    #expect(
+        abs(initialSlot.height - projectsFrame.height) <= 1,
+        "slot height \(initialSlot.height) should match lifted row height \(projectsFrame.height)"
+    )
+    #expect(
+        abs(initialSlot.minY - projectsFrame.minY) <= 1,
+        "slot minY \(initialSlot.minY) should match lifted row minY \(projectsFrame.minY)"
+    )
+
+    let initialCard = try #require(harness.geometry.cardFrame, "floating card should be rendered on lift")
+    #expect(
+        abs(initialCard.minY - projectsFrame.minY) <= 1,
+        "floating card jumped vertically on lift: \(projectsFrame.minY) → \(initialCard.minY)"
+    )
+
+    // 2. Drag down below Reading and far right (+120 pt) so depth nests to 1 under Reading while card tracks 2D 1:1.
+    let readingNow = try #require(harness.geometry.frames[reading])
+    let targetPoint = CGPoint(x: start.x + 120, y: readingNow.maxY - 2)
+    harness.driver.send(.changed(targetPoint))
+    settle()
+
+    let movedSlot = try #require(harness.geometry.slotFrame, "open slot should remain rendered after move")
+    let readingAfterMove = try #require(harness.geometry.frames[reading], "Reading should report its slid-up frame")
+    #expect(movedSlot.minY > readingAfterMove.minY, "open slot should move below Reading")
+    #expect(
+        abs(movedSlot.minY - readingAfterMove.maxY) <= 1,
+        "open slot minY (\(movedSlot.minY)) should abut Reading's maxY (\(readingAfterMove.maxY))"
+    )
+    #expect(
+        movedSlot.minX > initialSlot.minX + 16,
+        "open slot should indent for depth 1: initial minX=\(initialSlot.minX), moved minX=\(movedSlot.minX)"
+    )
+
+    let movedCard = try #require(harness.geometry.cardFrame)
+    #expect(
+        abs((movedCard.minX - initialCard.minX) - 120) <= 2,
+        "floating card should track 2D horizontal offset 1:1 (+120): \(initialCard.minX) → \(movedCard.minX)"
+    )
+    #expect(
+        abs((movedCard.minY - initialCard.minY) - (targetPoint.y - start.y)) <= 2,
+        "floating card should track 2D vertical offset 1:1"
+    )
+
+    // Also pull far left past the leading edge (-90 pt): card tracks freely to negative X delta.
+    let leftPoint = CGPoint(x: start.x - 90, y: readingNow.maxY - 2)
+    harness.driver.send(.changed(leftPoint))
+    settle()
+    let leftCard = try #require(harness.geometry.cardFrame)
+    #expect(
+        abs((leftCard.minX - initialCard.minX) - (-90)) <= 2,
+        "floating card should track negative left offset 1:1 (-90): \(initialCard.minX) → \(leftCard.minX)"
+    )
+    // Pull back right to drop nested at depth 1 under Reading.
+    harness.driver.send(.changed(targetPoint))
+    settle()
+
+    // 3. Release: `rowDropped` is delivered immediately and settle finishes cleanly.
+    harness.driver.send(.ended)
+    settle()
+
+    #expect(
+        harness.sentActions == [.rowDropped(projects, after: reading, depth: 1)],
+        "expected immediate rowDropped on .ended, got \(harness.sentActions)"
+    )
+    #expect(harness.geometry.slotFrame == nil, "open slot should be removed after drop")
+    for _ in 0..<30 where harness.geometry.cardFrame != nil {
+        try await Task.sleep(for: .milliseconds(50))
+        settle()
+    }
+    #expect(harness.geometry.cardFrame == nil, "floating card should clear after settle completes")
+    #expect(harness.geometry.frames[projects] != nil, "dropped row should report resting frame after drop")
+    #expect(harness.geometry.frames[deepWide] != nil, "dropped subtree child should reappear after drop")
+    _ = readingFrame
+}
+
+/// Lifting a root list, a nested sub-list (with sibling DisclosureGroup branches), an area row, a row in a
+/// horizontally scrolled wide tree, or a row in RTL aligns the floating card to the resting row with zero jump;
+/// in RTL dragging physically right/left moves the card in the physical finger direction.
+@MainActor
+@Test func liftingNestedListAreaAndScrolledRowsHasZeroAlignmentJump() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let design = try store.createView(NewTaskView(title: "Design", parent: projects, color: .violet, icon: "wrench"))
+    let home = try store.createView(NewTaskView(title: "Home", parent: work, color: .orange, icon: "house"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    // 1. LTR: root list (Home), nested sub-list (Design, level 1), and area row (Work).
+    do {
+        let (harness, window, _, settle) = openDragHost(module: module, layoutDirection: .leftToRight)
+        defer { window.close() }
+
+        let homeFrame = try #require(harness.geometry.frames[home])
+        let designFrame = try #require(harness.geometry.frames[design])
+        let workFrame = try #require(harness.geometry.frames[work])
+
+        for (name, id, frame, expectedIndentMultiple) in [
+            ("Home (level 0)", home, homeFrame, 0),
+            ("Design (level 1)", design, designFrame, 1),
+            ("Work (areaRow)", work, workFrame, 0),
+        ] {
+            harness.driver.send(.began(CGPoint(x: frame.minX + 40, y: frame.midY)))
+            settle()
+            let card = try #require(harness.geometry.cardFrame, "\(name) rendered no floating card")
+            let slot = try #require(harness.geometry.slotFrame, "\(name) rendered no open slot")
+            #expect(
+                abs(card.minY - frame.minY) <= 1,
+                "\(name) card jumped vertically on lift: resting=\(frame.minY), card=\(card.minY)"
+            )
+            #expect(
+                abs(slot.minY - frame.minY) <= 1,
+                "\(name) open slot jumped vertically on lift: resting=\(frame.minY), slot=\(slot.minY)"
+            )
+            #expect(
+                abs(card.minX - slot.minX) <= 1,
+                "\(name) card minX (\(card.minX)) did not align with slot minX (\(slot.minX))"
+            )
+            if expectedIndentMultiple > 0 {
+                #expect(card.minX > frame.minX + 16, "\(name) nested card should start indented from row minX")
+            } else {
+                #expect(abs(card.minX - frame.minX) <= 1, "\(name) root/area card minX should match row minX")
+            }
+            #expect(
+                abs(card.maxX - frame.maxX) <= 1,
+                "\(name) card trailing edge (\(card.maxX)) should align with row trailing edge (\(frame.maxX))"
+            )
+            harness.driver.send(.cancelled)
+            settle()
+            _ = id
+        }
+    }
+
+    // 2. RTL: root list & nested list align with resting row and physical 2D drag follows finger direction.
+    do {
+        let (harness, window, _, settle) = openDragHost(module: module, layoutDirection: .rightToLeft)
+        defer { window.close() }
+
+        let designFrame = try #require(harness.geometry.frames[design])
+        let start = CGPoint(x: designFrame.midX, y: designFrame.midY)
+        harness.driver.send(.began(start))
+        settle()
+        let initialCard = try #require(harness.geometry.cardFrame)
+        let initialSlot = try #require(harness.geometry.slotFrame)
+        #expect(
+            abs(initialCard.minY - designFrame.minY) <= 1,
+            "RTL nested card jumped vertically: \(designFrame.minY) → \(initialCard.minY)"
+        )
+        #expect(
+            abs(initialCard.maxX - initialSlot.maxX) <= 1,
+            "RTL nested card leading(right) edge \(initialCard.maxX) did not match slot \(initialSlot.maxX)"
+        )
+        #expect(
+            abs(initialCard.minX - designFrame.minX) <= 1,
+            "RTL nested card trailing(left) edge \(initialCard.minX) did not match row \(designFrame.minX)"
+        )
+
+        // Drag physically right (+50 pt) in RTL: card must move physically right (+50 pt).
+        harness.driver.send(.changed(CGPoint(x: start.x + 50, y: start.y)))
+        settle()
+        let movedCard = try #require(harness.geometry.cardFrame)
+        #expect(
+            abs((movedCard.minX - initialCard.minX) - 50) <= 2,
+            "RTL card moved wrong way on physical +50 drag: \(initialCard.minX) → \(movedCard.minX)"
+        )
+        harness.driver.send(.cancelled)
+        settle()
+    }
+
+    // 3. Horizontally scrolled wide tree: lifted list card aligns its trailing edge with the visible scrolled edge.
+    do {
+        let (wideModule, _, _, _, long) = try gripModule(
+            longTitle: "A list whose title runs far past the width of a phone's screen and on"
+        )
+        let longID = try #require(long)
+        let (harness, window, _, settle) = openDragHost(module: wideModule, scrolledSideways: 100)
+        defer { window.close() }
+
+        #expect(abs(harness.geometry.sidewaysOffset - 100) <= 1)
+        let longFrame = try #require(harness.geometry.frames[longID])
+        let longGrip = try #require(harness.geometry.gripFrames(in: .leftToRight)[longID])
+        harness.driver.send(.began(CGPoint(x: longGrip.midX, y: longFrame.midY)))
+        settle()
+        let card = try #require(harness.geometry.cardFrame)
+        #expect(abs(card.minY - longFrame.minY) <= 1, "scrolled card jumped vertically")
+        #expect(abs(card.minX - longFrame.minX) <= 1, "scrolled level-0 card leading edge jumped")
+        #expect(
+            card.maxX >= longGrip.maxX && card.maxX <= harness.geometry.sidewaysOffset + 392 + 1,
+            "scrolled card trailing edge \(card.maxX) should match pinned viewport edge around \(harness.geometry.sidewaysOffset + 392)"
+        )
+        harness.driver.send(.cancelled)
+        settle()
+    }
+}
+
+/// Grabbing another row immediately after releasing the first drag cancels any in-flight settle and lifts cleanly.
+@MainActor
+@Test func aSecondDragImmediatelyAfterReleaseCancelsSettleAndLiftsCleanly() throws {
+    let (module, _, projects, home, _) = try gripModule()
+    let (harness, window, _, settle) = openDragHost(module: module, disableAnimations: false)
+    defer { window.close() }
+
+    let homeFrame = try #require(harness.geometry.frames[home])
+    let projectsFrame = try #require(harness.geometry.frames[projects])
+
+    // First drag: lift Home and release above Projects.
+    harness.driver.send(.began(CGPoint(x: homeFrame.minX + 40, y: homeFrame.midY)))
+    settle()
+    harness.driver.send(.changed(CGPoint(x: homeFrame.minX + 40, y: projectsFrame.minY + 2)))
+    settle()
+    harness.driver.send(.ended)
+    // Immediately grab Projects on the next tick without waiting for settle animations to finish.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    let projectsNow = try #require(harness.geometry.frames[projects])
+    harness.driver.send(.began(CGPoint(x: projectsNow.minX + 40, y: projectsNow.midY)))
+    settle()
+
+    #expect(harness.geometry.frames[projects] == nil, "second drag should lift Projects cleanly")
+    #expect(harness.geometry.slotFrame != nil, "second drag should open a live slot")
+    harness.driver.send(.cancelled)
+    settle()
+    #expect(harness.geometry.slotFrame == nil)
+    #expect(harness.geometry.frames[projects] != nil)
+}
+
 /// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
 @MainActor private struct Picture {
     private let width: Int

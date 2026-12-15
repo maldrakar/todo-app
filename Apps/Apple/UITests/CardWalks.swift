@@ -465,9 +465,10 @@ final class CardWalks: Walk {
         )
     }
 
-    /// On the Lists screen in edit mode, dragging immediately from a row's grip, where it is drawn, reorders it without a
-    /// 0.4 s hold and without opening its rename field, and long-pressing (~0.5 s) and dragging a row's body (including
-    /// after scrolling) reorders it without opening its rename field (#275).
+    /// On the Lists screen in edit mode, dragging immediately from a row's grip (including 2D horizontal pull and rapid
+    /// consecutive drags across post-drop settle) reorders without a 0.4 s hold or opening its rename field, and
+    /// long-pressing (~0.5 s) and dragging a row's body (after scrolling, with horizontal travel to nest) reorders and
+    /// nests without opening its rename field (#275, #277).
     func testListsEditModeDragByGripAndLongPress() throws {
         app.buttons["More"].firstMatch.tap()
         let edit = app.buttons["Edit"].firstMatch
@@ -475,7 +476,8 @@ final class CardWalks: Walk {
         edit.tap()
         settle(0.6)
 
-        // 1. Immediate drag from the trailing grip handle (no long-press hold): move Today below Upcoming.
+        // 1. Immediate 2D drag from the trailing grip handle (pulling left horizontally while moving down): move Today
+        //    below Upcoming without opening a rename field.
         let today = listNamed("Today")
         let upcoming = listNamed("Upcoming")
         let logbook = listNamed("Logbook")
@@ -484,21 +486,37 @@ final class CardWalks: Walk {
         XCTAssertLessThan(today.frame.minY, upcoming.frame.minY, "Today starts above Upcoming")
 
         let grip = try gripCenter(of: today)
+        // Capture Logbook's resting grip before drag 1 starts so drag 2 can fire immediately while drag 1's settle
+        // shadow is still fading above Logbook (Logbook stays in the 4th row after Today moves below Upcoming).
+        let logbookGrip = try gripCenter(of: logbook)
+        let todayLandingTopY = upcoming.frame.minY
         let gripStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: grip.x, dy: grip.y))
         let dropBelowUpcoming = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: grip.x, dy: upcoming.frame.maxY - 4))
+            .withOffset(CGVector(dx: grip.x - 60, dy: upcoming.frame.maxY - 4))
         gripStart.press(forDuration: 0.02, thenDragTo: dropBelowUpcoming, withVelocity: .slow, thenHoldForDuration: 0.2)
-        settle(0.8)
 
-        XCTAssertEqual(app.textFields.count, 0, "releasing a grip drag opened a rename field: \(fieldValues)")
+        // 1b. Immediately perform a second grip drag while the first drop's settle animation is still in flight: move
+        //     Logbook above Today to verify settle cancellation and clean consecutive drags (#277).
+        let logbookStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: logbookGrip.x, dy: logbookGrip.y))
+        let dropAboveToday = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: logbookGrip.x - 40, dy: todayLandingTopY + 4))
+        logbookStart.press(forDuration: 0.02, thenDragTo: dropAboveToday, withVelocity: .slow, thenHoldForDuration: 0.2)
+        settle(0.9)
+
+        XCTAssertEqual(app.textFields.count, 0, "releasing grip drags opened a rename field: \(fieldValues)")
         XCTAssertGreaterThan(
             listNamed("Today").frame.minY, listNamed("Upcoming").frame.minY,
             "immediate grip drag did not move Today (\(listNamed("Today").frame)) below Upcoming (\(listNamed("Upcoming").frame))"
         )
+        XCTAssertLessThan(
+            listNamed("Logbook").frame.minY, listNamed("Today").frame.minY,
+            "consecutive grip drag did not move Logbook (\(listNamed("Logbook").frame)) above Today (\(listNamed("Today").frame))"
+        )
 
         // 2. Scroll down so the scroll view has non-zero vertical offset, then long-press (~0.5 s) and drag a row body
-        //    (away from the grip): move Spare above Weekly.
+        //    (away from the grip) up and right to place Spare above Weekly nested inside Project.
         let spare = listNamed("Spare")
         scroll(to: spare, "Spare")
         let weekly = listNamed("Weekly")
@@ -508,14 +526,22 @@ final class CardWalks: Walk {
         let bodyStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: spare.frame.minX + 40, dy: spare.frame.midY))
         let dropAboveWeekly = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: weekly.frame.minX + 40, dy: weekly.frame.minY + 4))
+            .withOffset(CGVector(dx: weekly.frame.minX + 100, dy: weekly.frame.minY + 4))
         bodyStart.press(forDuration: 0.55, thenDragTo: dropAboveWeekly, withVelocity: .slow, thenHoldForDuration: 0.2)
-        settle(0.8)
+        settle(0.9)
 
         XCTAssertEqual(app.textFields.count, 0, "releasing a long-press drag opened a rename field: \(fieldValues)")
+        let spareAfter = listNamed("Spare")
+        let weeklyAfter = listNamed("Weekly")
         XCTAssertLessThan(
-            listNamed("Spare").frame.minY, listNamed("Weekly").frame.minY,
-            "long-press body drag did not move Spare (\(listNamed("Spare").frame)) above Weekly (\(listNamed("Weekly").frame))"
+            spareAfter.frame.minY, weeklyAfter.frame.minY,
+            "long-press body drag did not move Spare (\(spareAfter.frame)) above Weekly (\(weeklyAfter.frame))"
+        )
+        let spareTileX = try leadingIconTileX(inBand: spareAfter.frame)
+        let weeklyTileX = try leadingIconTileX(inBand: weeklyAfter.frame)
+        XCTAssertEqual(
+            spareTileX, weeklyTileX, accuracy: 3,
+            "horizontal drag did not nest Spare (\(spareTileX)) at Weekly's depth (\(weeklyTileX))"
         )
 
         // 3. Tapping a row in edit mode still opens its name field as expected, without shifting its IconTile
@@ -546,6 +572,10 @@ final class CardWalks: Walk {
         XCTAssertGreaterThan(
             listNamed("Today").frame.minY, listNamed("Upcoming").frame.minY,
             "grip-dragged order of Today below Upcoming did not persist"
+        )
+        XCTAssertLessThan(
+            listNamed("Logbook").frame.minY, listNamed("Today").frame.minY,
+            "consecutive grip-dragged order of Logbook above Today did not persist"
         )
     }
 

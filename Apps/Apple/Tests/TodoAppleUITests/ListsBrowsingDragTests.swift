@@ -54,13 +54,14 @@ private struct Tree {
     }
 
     func drag(
-        _ phases: [ListsDrag.Phase]
+        _ phases: [ListsDrag.Phase],
+        slotFrame: CGRect? = nil
     ) -> (drag: ListsBrowsingDrag?, drops: [TaskViewList.UserAction]) {
         var drag: ListsBrowsingDrag?
         var drops: [TaskViewList.UserAction] = []
         for phase in phases {
             let next = ListsBrowsingDrag.after(
-                phase, from: drag, among: entries, frames: frames(entries), indent: indentStep
+                phase, from: drag, among: entries, frames: frames(entries), slotFrame: slotFrame, indent: indentStep
             )
             drag = next.drag
             if let drop = next.drop { drops.append(drop) }
@@ -69,32 +70,44 @@ private struct Tree {
     }
 }
 
-/// A long press over a list lifts its block, the list and every row deeper than it after it, which stays where it
-/// stood and is dimmed; the place starts as its own, marked under the row before it, and a press over no row lifts
-/// nothing.
+/// A long press over a list lifts its block, the list and every row deeper than it after it, out of the drawn rows and
+/// opens one live slot in its place; a press over no row lifts nothing.
 @Test func aPressLiftsTheListsBlockWhereItStands() throws {
     let tree = Tree()
     let lifted = try #require(tree.drag([.began(CGPoint(x: 100, y: y(4, lower: false)))]).drag)
     #expect(lifted.id == tree.design)
-    #expect(lifted.lifted(among: tree.entries) == [tree.design, tree.tokens])
+    #expect(!lifted.isArea)
+    #expect(lifted.liftedDepth == 1)
+    #expect(lifted.liftedHeight == rowHeight)
+    #expect(lifted.liftedOriginY == 4 * rowHeight)
     #expect(lifted.grabOffset == rowHeight * 0.25)
+    #expect(lifted.horizontalOffset == 0)
+    #expect(lifted.slot == 4)
     #expect(lifted.depth == 1)
-    let mark = try #require(lifted.insertion(among: tree.entries))
-    #expect(mark.id == tree.projects && mark.edge == .bottom)
+    #expect(
+        lifted.drawn(tree.entries, among: tree.entries).map(\.id) == [
+            .row(tree.inbox), .row(tree.today), .row(tree.work), .row(tree.projects),
+            .slot, .row(tree.mobile), .row(tree.home), .row(tree.reading),
+        ]
+    )
 
     #expect(tree.drag([.began(CGPoint(x: 100, y: 20 * rowHeight))]).drag == nil)
 }
 
-/// A list moved down over a row's lower half lands after that row at its depth, marked over that row's bottom edge,
-/// and its release reports `rowDropped` once; a cancel reports nothing.
+/// A list moved down over a row's lower half opens the slot after that row at its depth, and its release reports
+/// `rowDropped` once; a cancel reports nothing.
 @Test func aListMovedDownLandsAfterTheRowAndIsReportedOnce() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(1, lower: false))
     let moved = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(8, lower: true)))])
     let drag = try #require(moved.drag)
     #expect(drag.depth == 0)
-    let mark = try #require(drag.insertion(among: tree.entries))
-    #expect(mark.id == tree.reading && mark.edge == .bottom)
+    #expect(
+        drag.drawn(tree.entries, among: tree.entries).map(\.id) == [
+            .row(tree.inbox), .row(tree.work), .row(tree.projects), .row(tree.design),
+            .row(tree.tokens), .row(tree.mobile), .row(tree.home), .row(tree.reading), .slot,
+        ]
+    )
     #expect(moved.drops.isEmpty, "nothing is sent before the release")
 
     let released = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(8, lower: true))), .ended])
@@ -105,65 +118,129 @@ private struct Tree {
     #expect(cancelled.drops.isEmpty)
 }
 
-/// A list moved to the top of the tree lands there, marked over the first row's top edge, after nothing.
+/// A list moved to the top of the tree opens the slot first, above the first row, and drops after nothing.
 @Test func aListMovedAboveTheFirstRowLandsAtTheTop() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(1, lower: false))
     let moved = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(0, lower: false)))])
-    let mark = try #require(moved.drag?.insertion(among: tree.entries))
-    #expect(mark.id == tree.inbox && mark.edge == .top)
+    let drag = try #require(moved.drag)
+    #expect(drag.drawn(tree.entries, among: tree.entries).first?.id == .slot)
     let released = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(0, lower: false))), .ended])
     #expect(released.drops == [.rowDropped(tree.today, after: nil, depth: 0)])
 }
 
-/// The finger's sideways travel picks the depth, a level per indent, no deeper than one past the row before the place
-/// and no shallower than the row after it: Tokens held below Mobile app a step to the left lands inside Projects at 1,
-/// as the prototype's frame shows; two steps to the right reach only 2, under Mobile app.
+/// The finger's sideways travel tracks 1:1 without clamping (`horizontalOffset`), even far left past the leading edge
+/// or far right past the midpoint, while the target `depth` clamps within the rows around the slot.
 @Test func theSidewaysTravelPicksTheDepthWithinTheRowsAroundThePlace() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(5, lower: false))
     let left = tree.drag([.began(start), .changed(CGPoint(x: 100 - indentStep, y: y(6, lower: true))), .ended])
     #expect(left.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 1)])
 
-    let right = tree.drag([.began(start), .changed(CGPoint(x: 100 + 3 * indentStep, y: y(6, lower: true)))])
-    let drag = try #require(right.drag)
-    #expect(drag.depth == 2)
-    let mark = try #require(drag.insertion(among: tree.entries))
-    #expect(mark.id == tree.mobile && mark.edge == .bottom)
+    let farRight = tree.drag([.began(start), .changed(CGPoint(x: 100 + 8 * indentStep, y: y(6, lower: true)))])
+    let rightDrag = try #require(farRight.drag)
+    #expect(rightDrag.depth == 2)
+    #expect(rightDrag.horizontalOffset == 8 * indentStep)
+    #expect(
+        rightDrag.drawn(tree.entries, among: tree.entries).map(\.id) == [
+            .row(tree.inbox), .row(tree.today), .row(tree.work), .row(tree.projects),
+            .row(tree.design), .row(tree.mobile), .slot, .row(tree.home), .row(tree.reading),
+        ]
+    )
 
-    // Before Home's area, a list can go no deeper than one past Mobile app, and no shallower than 0.
+    // Before Home's area, a list can go no deeper than one past Mobile app, and no shallower than 0, even when pulled
+    // far left past the leading screen edge.
+    let farLeftMoved = tree.drag([.began(start), .changed(CGPoint(x: 100 - 9 * indentStep, y: y(6, lower: true)))])
+    let leftDrag = try #require(farLeftMoved.drag)
+    #expect(leftDrag.depth == 0)
+    #expect(leftDrag.horizontalOffset == -9 * indentStep)
     let farLeft = tree.drag([.began(start), .changed(CGPoint(x: 100 - 9 * indentStep, y: y(6, lower: true))), .ended])
     #expect(farLeft.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 0)])
 }
 
-/// Over the lifted block, which stays where it stood, the place is the block's own.
-@Test func overTheLiftedBlockThePlaceIsItsOwn() throws {
+/// While the finger stays inside `slotFrame`, the open slot stays put so neighboring rows never oscillate, while
+/// horizontal movement inside the slot still updates `horizontalOffset` and `depth`.
+@Test func overTheOpenSlotTheSlotStaysSteadyWithoutOscillating() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(4, lower: false))
-    let moved = tree.drag([
-        .began(start), .changed(CGPoint(x: 100, y: y(0, lower: false))), .changed(CGPoint(x: 100, y: y(5, lower: true))),
-    ])
-    let mark = try #require(moved.drag?.insertion(among: tree.entries))
-    #expect(mark.id == tree.projects && mark.edge == .bottom)
-    let released = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(5, lower: true))), .ended])
-    #expect(released.drops == [.rowDropped(tree.design, after: tree.projects, depth: 1)])
+    let initial = try #require(
+        ListsBrowsingDrag.after(
+            .began(start), from: nil, among: tree.entries, frames: frames(tree.entries), slotFrame: nil,
+            indent: indentStep
+        ).drag
+    )
+
+    // Lay out the drawn rows after lifting Design (+ Tokens): Inbox(0), Today(1), Work(2), Projects(3), SLOT(4),
+    // Mobile(5), Home(6), Reading(7).
+    let drawn = initial.drawn(tree.entries, among: tree.entries)
+    var drawnFrames: [ViewID: CGRect] = [:]
+    var slotFrame: CGRect?
+    for (index, item) in drawn.enumerated() {
+        let rect = CGRect(x: 0, y: CGFloat(index) * rowHeight, width: 392, height: rowHeight)
+        if let row = item.row {
+            drawnFrames[row.id] = rect
+        } else {
+            slotFrame = rect
+        }
+    }
+    let liveSlot = try #require(slotFrame)
+
+    // Move across upper, middle, and lower parts of slotFrame, plus sideways: slot stays 4, depth updates freely.
+    var drag = initial
+    for (dx, fraction) in [(CGFloat(0), CGFloat(0.1)), (-indentStep, 0.5), (0, 0.9)] {
+        let point = CGPoint(x: start.x + dx, y: liveSlot.minY + liveSlot.height * fraction)
+        drag = try #require(
+            ListsBrowsingDrag.after(
+                .changed(point), from: drag, among: tree.entries, frames: drawnFrames, slotFrame: liveSlot,
+                indent: indentStep
+            ).drag
+        )
+        #expect(drag.slot == 4, "moving inside slotFrame oscillated the slot to \(drag.slot)")
+        #expect(drag.horizontalOffset == dx)
+    }
+    // At index 4 (between Projects(depth 0) and Mobile(depth 1)), depth must be at least Mobile's depth (1).
+    #expect(drag.depth == 1)
+
+    // Moving down into Mobile's lower half advances the slot past Mobile to index 5.
+    let mobileFrame = try #require(drawnFrames[tree.mobile])
+    let pastMobile = try #require(
+        ListsBrowsingDrag.after(
+            .changed(CGPoint(x: start.x, y: mobileFrame.maxY - 4)), from: drag, among: tree.entries,
+            frames: drawnFrames, slotFrame: liveSlot, indent: indentStep
+        ).drag
+    )
+    #expect(pastMobile.slot == 5)
+    let released = ListsBrowsingDrag.after(
+        .ended, from: pastMobile, among: tree.entries, frames: drawnFrames, slotFrame: liveSlot, indent: indentStep
+    )
+    #expect(released.drop == .rowDropped(tree.design, after: tree.mobile, depth: 1))
 }
 
-/// An area lifts with every row up to the next area, lands only before another area or at the end, at depth 0, and
-/// stays where it was over the lists of another area or the root's.
+/// An area lifts with every row up to the next area out of the drawn rows, lands only before another area or at the
+/// end, at depth 0, and stays where it was over the lists of another area or the root's.
 @Test func anAreaMovesItsBlockOnlyBeforeAnAreaOrToTheEnd() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(2, lower: false))
     let lifted = try #require(tree.drag([.began(start)]).drag)
-    #expect(lifted.lifted(among: tree.entries) == [tree.work, tree.projects, tree.design, tree.tokens, tree.mobile])
+    #expect(lifted.isArea)
+    #expect(
+        lifted.drawn(tree.entries, among: tree.entries).map(\.id) == [
+            .row(tree.inbox), .row(tree.today), .slot, .row(tree.home), .row(tree.reading),
+        ]
+    )
 
     let toEnd = tree.drag([.began(start), .changed(CGPoint(x: 100 + indentStep, y: y(8, lower: true))), .ended])
     #expect(toEnd.drops == [.rowDropped(tree.work, after: tree.reading, depth: 0)])
 
     let amongLists = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(0, lower: true)))])
-    let mark = try #require(amongLists.drag?.insertion(among: tree.entries))
-    #expect(mark.id == tree.today && mark.edge == .bottom, "over the root's lists the area stays where it was")
-    #expect(amongLists.drag?.depth == 0)
+    let stayed = try #require(amongLists.drag)
+    #expect(
+        stayed.drawn(tree.entries, among: tree.entries).map(\.id) == [
+            .row(tree.inbox), .row(tree.today), .slot, .row(tree.home), .row(tree.reading),
+        ],
+        "over the root's lists the area stays where it was"
+    )
+    #expect(stayed.depth == 0)
 
     let beforeHome = tree.drag([
         .began(start), .changed(CGPoint(x: 100, y: y(8, lower: true))),
