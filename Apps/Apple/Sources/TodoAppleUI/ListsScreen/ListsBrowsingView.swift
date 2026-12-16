@@ -29,6 +29,10 @@ struct ListsBrowsingView: View {
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
     @State private var drag: ListsBrowsingDrag?
 
+    /// Monotonic drag-session counter incremented on each `.began`, keying `openSlot` and `card` so consecutive drags
+    /// always mount fresh `ReportsCopyFrame` instances even when re-lifting in place at the exact same `CGRect`.
+    @State private var dragSession: UInt64 = 0
+
     /// The post-release floating card gliding into its landed row and fading out its accent highlight.
     @State private var settling: SettlingCard?
 
@@ -72,8 +76,8 @@ struct ListsBrowsingView: View {
                     settleTask = nil
                     drag = nil
                     settling = nil
-                    geometry.slotFrame = nil
-                    geometry.cardFrame = nil
+                    geometry.clearSlotFrame()
+                    geometry.clearCardFrame()
                 }
             }
             .onDisappear {
@@ -159,6 +163,11 @@ struct ListsBrowsingView: View {
     /// The tree's own coordinate space, in which the rows report their frames and the drag's finger is read.
     private nonisolated static let treeSpace = "ListsBrowsingView.tree"
 
+    /// Above this row count the tree falls back to `LazyVStack` so pathological synced chains (e.g. 1,000 deep, where
+    /// `WestronUI.ListRow` draws one guide view per ancestor level) do not exhaust AttributeGraph in one layout pass,
+    /// while typical trees of tens of rows lay out eagerly in a `VStack` for synchronous drag geometry and animations.
+    private static let eagerStackLimit = 100
+
     /// westron's empty state (`patterns/empty-state.md`): the system's `ContentUnavailableView` with the neutral tile at
     /// the large scale, the title, the message and the one primary action, each `Text` writing its role and its color.
     /// It is centred in the room the screen gives it and scrolls where the accessibility text sizes make it taller than
@@ -217,22 +226,20 @@ struct ListsBrowsingView: View {
             isEditing: isEditing,
             hasFieldError: ListsBrowsingDrag.hasFieldError(in: browsing.items)
         )
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(drawn) { drawnItem in
-                if let item = drawnItem.row {
-                    self.item(item, widens: widens, screenRowWidth: screenRowWidth)
-                        .opacity(settling?.id == item.id ? 0 : 1)
-                        // A row the lazy stack let go reports nothing more, so its frame goes with it.
-                        .onDisappear { [geometry] in
-                            geometry.frames[item.id] = nil
-                            geometry.gripCopies[item.id] = nil
-                        }
-                } else if let drag {
-                    openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
-                        .onDisappear { [geometry] in
-                            geometry.slotFrame = nil
-                        }
-                }
+        let rows = ForEach(drawn) { drawnItem in
+            if let item = drawnItem.row {
+                self.item(item, widens: widens, screenRowWidth: screenRowWidth)
+                    .opacity(settling?.id == item.id ? 0 : 1)
+            } else if let drag {
+                openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
+                    .id(dragSession)
+            }
+        }
+        return Group {
+            if browsing.items.count <= Self.eagerStackLimit {
+                VStack(alignment: .leading, spacing: 0) { rows }
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) { rows }
             }
         }
         .animation(reduceMotion ? .fade : .move, value: treeMotion)
@@ -274,7 +281,7 @@ struct ListsBrowsingView: View {
             }
         }
         #if os(iOS)
-        .background { BrowsingHorizontalSwipeGuard(isEnabled: drag == nil) }
+        .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
         .background {
@@ -356,7 +363,7 @@ struct ListsBrowsingView: View {
     }
 
     /// A row's second subview in `NaturalMinWidth`, which reports the row's natural width, with the tree's padding, for
-    /// the tree's width. While a drag is active, removing lifted rows from `LazyVStack` must not erase their widths so
+    /// the tree's width. While a drag is active, removing lifted rows from the stack must not erase their widths so
     /// the tree's horizontal width stays steady under the finger.
     private func naturalWidthProbe(of id: ViewID) -> some View {
         Color.clear
@@ -486,7 +493,6 @@ struct ListsBrowsingView: View {
     /// Unified presentation values for the floating card across active drag and post-release settle so the view keeps
     /// one SwiftUI identity and glides cleanly from release coordinates to the landed row.
     private struct ActiveCard {
-        let id: ViewID
         let kind: TaskViewList.Model.Browsing.Kind
         let isArea: Bool
         let depth: Int
@@ -499,7 +505,6 @@ struct ListsBrowsingView: View {
     private var activeCard: ActiveCard? {
         if let drag, let item = browsing.items.first(where: { $0.id == drag.id }) {
             return ActiveCard(
-                id: drag.id,
                 kind: item.kind,
                 isArea: drag.isArea,
                 depth: drag.liftedDepth,
@@ -511,7 +516,6 @@ struct ListsBrowsingView: View {
         }
         if let settling {
             return ActiveCard(
-                id: settling.id,
                 kind: settling.kind,
                 isArea: settling.isArea,
                 depth: settling.depth,
@@ -546,7 +550,7 @@ struct ListsBrowsingView: View {
                 .reportsCardFrame(in: Self.treeSpace, to: geometry)
                 .padding(.leading, leading)
                 .offset(x: visualDx, y: active.y)
-                .id(active.id)
+                .id(dragSession)
                 .transaction { transaction in
                     if drag != nil {
                         transaction.animation = nil
@@ -554,9 +558,6 @@ struct ListsBrowsingView: View {
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-                .onDisappear { [geometry] in
-                    geometry.cardFrame = nil
-                }
         }
     }
 
@@ -572,6 +573,7 @@ struct ListsBrowsingView: View {
         switch phase {
         case .began:
             guard let next else { return }
+            dragSession += 1
             dragSidewaysOffset = geometry.sidewaysOffset
             #if os(iOS)
             if previous == nil {
@@ -581,7 +583,7 @@ struct ListsBrowsingView: View {
             settleTask?.cancel()
             settleTask = nil
             settling = nil
-            withAnimation(reduceMotion ? .fade : .move) {
+            withAnimation(reduceMotion ? .fade : .press) {
                 drag = next
             }
         case .changed:
@@ -590,7 +592,7 @@ struct ListsBrowsingView: View {
                 #if os(iOS)
                 UISelectionFeedbackGenerator().selectionChanged()
                 #endif
-                withAnimation(reduceMotion ? .fade : .move) {
+                withAnimation(reduceMotion ? .fade : .press) {
                     drag = next
                 }
             } else {
@@ -599,7 +601,7 @@ struct ListsBrowsingView: View {
         case .ended, .cancelled:
             let isEnded = if case .ended = phase { true } else { false }
             let slotMinY = geometry.slotFrame?.minY
-            geometry.slotFrame = nil
+            geometry.clearSlotFrame()
             guard let activeDrag = previous,
                   let liftedItem = browsing.items.first(where: { $0.id == activeDrag.id })
             else {
@@ -619,10 +621,10 @@ struct ListsBrowsingView: View {
                 sidewaysOffset: dragSidewaysOffset,
                 isHighlighted: true
             )
-            let glideDuration = (reduceMotion ? Westron.Transition.fade : Westron.Transition.move).duration
+            let glideDuration = (reduceMotion ? Westron.Transition.fade : Westron.Transition.toggle).duration
             let fadeDuration = Westron.Transition.fade.duration
             settleTask?.cancel()
-            withAnimation(reduceMotion ? .fade : .move) {
+            withAnimation(reduceMotion ? .fade : .toggle) {
                 drag = nil
                 settling = landed
                 if let drop { send(drop) }
@@ -809,52 +811,68 @@ private extension View {
     /// `ListRow` placed it: at the row's end or pinned in sight, mirrored right to left, or under the title at the
     /// accessibility text sizes. Each copy of the row reports its own, and a copy no longer laid out forgets it.
     func reportsGripFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        modifier(ReportsGripFrame(id: id, space: space, geometry: geometry))
+        modifier(ReportsCopyFrame(
+            space: space,
+            report: { geometry.reportGripFrame($0, of: id, copy: $1) },
+            remove: { geometry.removeGripFrame(of: id, copy: $0) }
+        ))
     }
 
     /// Reports the row's frame in the tree's coordinate space to the geometry the drag and the scroll to a field read.
+    /// Each view copy reports under its own `UUID` and forgets only itself on `.onDisappear`.
     func reportsFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .named(space))
-        } action: { frame in
-            geometry.frames[id] = frame
-        }
+        modifier(ReportsCopyFrame(
+            space: space,
+            report: { geometry.reportFrame($0, of: id, copy: $1) },
+            remove: { geometry.removeFrame(of: id, copy: $0) }
+        ))
     }
 
     /// Reports the live open slot's frame in the tree's coordinate space for anti-oscillation hit-testing.
+    /// Each view copy reports under its own `UUID` and forgets only itself on `.onDisappear`.
     func reportsSlotFrame(in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .named(space))
-        } action: { frame in
-            geometry.slotFrame = frame
-        }
+        modifier(ReportsCopyFrame(
+            space: space,
+            report: { geometry.reportSlotFrame($0, copy: $1) },
+            remove: { geometry.removeSlotFrame(copy: $0) }
+        ))
     }
 
     /// Reports the floating card's frame in the tree's coordinate space.
+    /// Each view copy reports under its own `UUID` and forgets only itself on `.onDisappear`.
     func reportsCardFrame(in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .named(space))
-        } action: { frame in
-            geometry.cardFrame = frame
-        }
+        modifier(ReportsCopyFrame(
+            space: space,
+            report: { geometry.reportCardFrame($0, copy: $1) },
+            remove: { geometry.removeCardFrame(copy: $0) }
+        ))
     }
 }
 
-/// One copy of a row's grip reporting its frame under its own key, which it forgets as it goes.
-private struct ReportsGripFrame: ViewModifier {
-    let id: ViewID
+/// One copy of a view reporting its frame under its own key, which it forgets as it goes so a delayed `.onDisappear`
+/// from an outgoing transition copy never wipes a newer live copy's geometry. Restores its last reported frame on
+/// `.onAppear` so popping back to the screen in a `NavigationStack` repopulates geometry even when frames are unchanged.
+private struct ReportsCopyFrame: ViewModifier {
     let space: String
-    let geometry: ListsBrowsingDrag.Geometry
+    let report: @MainActor (CGRect, UUID) -> Void
+    let remove: @MainActor (UUID) -> Void
     @State private var copy = UUID()
+    @State private var lastFrame: CGRect?
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(space))
             } action: { frame in
-                geometry.gripCopies[id, default: [:]][copy] = frame
+                lastFrame = frame
+                report(frame, copy)
             }
-            .onDisappear { geometry.gripCopies[id]?[copy] = nil }
+            .onAppear {
+                if let lastFrame {
+                    report(lastFrame, copy)
+                }
+            }
+            .onDisappear { remove(copy) }
     }
 }
 
@@ -942,7 +960,7 @@ private struct HiddenBottomBarBackground: ViewModifier {
 }
 #endif
 
-/// Ensures a row in a `LazyVStack` never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
+/// Ensures a row in the tree's stack never shrinks below its natural ideal width under `.listRowPinsTrailing()`,
 /// while still expanding to fill any wider width the stack proposes, or the `minimum` width where one is given in
 /// place of what the stack proposes. Places an optional zero-height second subview at the unexpanded ideal width so
 /// the caller can observe natural width changes without re-rendering the row.

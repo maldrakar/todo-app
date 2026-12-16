@@ -14,9 +14,13 @@ import WestronUI
 ///
 /// The lifted block is removed from the stationary drawn rows (`drawn(_:among:)`) and replaced by one live open slot
 /// whose height matches the lifted row's rendered height (`liftedHeight`). The block is a list with the rows after it
-/// that are deeper than it, or an area's row with every row up to the next area. While the finger stays inside the
-/// open slot's reported `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row it
-/// moves before that row in the upper half and after it in the lower half. A list's depth follows the finger's sideways
+/// that are deeper than it, or an area's row with every row up to the next area. Vertical hit-testing probes by the
+/// lifted card's visual center (`point.y - grabOffset + liftedHeight / 2`) so swaps happen at the same visual overlap
+/// regardless of where in the row the finger grabbed: while the card's center stays inside the open slot's reported
+/// `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row it swaps once the card's
+/// center penetrates `travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)` from the entry edge (a
+/// quarter of the neighbor's height for equal or shorter rows, widening toward midpoint on tall multi-line rows so a
+/// `liftedHeight / 2` hysteresis deadband always prevents oscillation). A list's depth follows the finger's sideways
 /// travel, a level per step of the tree's indent, clamped between the row after the slot (or 0 at the end) and one past
 /// the row before it (or 0 when there is none or it is an area), while `horizontalOffset` tracks the finger 1:1 without
 /// clamping. An area's slot stands only right before another area or at the end of the tree, always at depth 0.
@@ -183,9 +187,12 @@ struct ListsBrowsingDrag: Equatable {
         depth = entry.depth
     }
 
-    /// The drag once the finger is at the point. Over the open slot (`slotFrame`) the slot stays put so neighboring
-    /// rows never oscillate under the finger; over a stationary row it goes before that row in the row's upper half and
-    /// after it in the lower; above the first row it goes to the top, and below the last to the end.
+    /// The drag once the finger is at the point. Probing uses the lifted card's visual center (`cardMidY`): over the
+    /// open slot (`slotFrame`) the slot stays put so neighboring rows never oscillate; over a stationary row with
+    /// penetration depth `travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)`, a row above the slot
+    /// swaps before it once `cardMidY < frame.maxY - travel` and a row below swaps after it once
+    /// `cardMidY >= frame.minY + travel` (preserving at least a `liftedHeight / 2` deadband even across tall wrapped
+    /// rows); above the first row it goes to the top, and below the last to the end.
     private func moved(
         to point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect], slotFrame: CGRect?, indent: CGFloat,
         layoutDirection: LayoutDirection
@@ -193,16 +200,22 @@ struct ListsBrowsingDrag: Equatable {
         guard let block = Self.block(of: id, in: entries) else { return self }
         let rest = Array(entries[..<block.lowerBound] + entries[block.upperBound...])
         let previous = min(slot, rest.count)
-        let spans: (CGRect) -> Bool = { $0.minY <= point.y && point.y < $0.maxY }
+        let cardMidY = point.y - grabOffset + liftedHeight / 2
+        let spans: (CGRect) -> Bool = { $0.minY <= cardMidY && cardMidY < $0.maxY }
         var slot = previous
         if let slotFrame, spans(slotFrame) {
             // Over the open slot, it stays put so neighbors never oscillate.
         } else if let index = rest.firstIndex(where: { frames[$0.id].map(spans) ?? false }),
                   let frame = frames[rest[index].id] {
-            slot = point.y < frame.midY ? index : index + 1
-        } else if let first = rest.first, let frame = frames[first.id], point.y < frame.minY {
+            let travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)
+            if index < previous {
+                slot = cardMidY < frame.maxY - travel ? index : index + 1
+            } else {
+                slot = cardMidY >= frame.minY + travel ? index + 1 : index
+            }
+        } else if let first = rest.first, let frame = frames[first.id], cardMidY < frame.minY {
             slot = 0
-        } else if let last = rest.last, let frame = frames[last.id], point.y >= frame.maxY {
+        } else if let last = rest.last, let frame = frames[last.id], cardMidY >= frame.maxY {
             slot = rest.count
         }
         if isArea, rest.indices.contains(slot), !rest[slot].isArea { slot = previous }
@@ -265,17 +278,129 @@ extension ListsBrowsingDrag {
     /// them does not draw the tree again (spike #145).
     @MainActor
     final class Geometry {
-        var frames: [ViewID: CGRect] = [:]
-        var slotFrame: CGRect?
-        var cardFrame: CGRect?
-        var contentWidth: CGFloat = 0
+        /// One view instance's latest reported frame, keeping its first-seen monotonic order so a newer live copy
+        /// always wins over an outgoing copy still finishing its removal transition.
+        private struct CopyFrame {
+            let order: UInt64
+            let rect: CGRect
+        }
+
+        /// Active view-instance copies of one reported frame, resolving deterministically to the newest live copy and
+        /// removing only the disappearing copy's `UUID` on `.onDisappear`. Clearing advances a watermark while keeping
+        /// mounted copies' birth orders until `.onDisappear`, so a dying pre-clear copy can neither resurrect a cleared
+        /// frame nor mint a higher order than a subsequent drag's live copy.
+        private struct CopySet {
+            private var birthOrder: [UUID: UInt64] = [:]
+            private var active: [UUID: CGRect] = [:]
+            private var minimumActiveOrder: UInt64 = 0
+            private(set) var latest: CGRect?
+
+            var isEmpty: Bool { active.isEmpty && birthOrder.isEmpty }
+
+            mutating func report(_ rect: CGRect, for copy: UUID, nextOrder: () -> UInt64) {
+                let order = birthOrder[copy] ?? {
+                    let minted = nextOrder()
+                    birthOrder[copy] = minted
+                    return minted
+                }()
+                guard order > minimumActiveOrder else { return }
+                active[copy] = rect
+                recomputeLatest()
+            }
+
+            mutating func remove(_ copy: UUID) {
+                birthOrder.removeValue(forKey: copy)
+                guard active.removeValue(forKey: copy) != nil else { return }
+                recomputeLatest()
+            }
+
+            mutating func clear(through watermark: UInt64) {
+                minimumActiveOrder = max(minimumActiveOrder, watermark)
+                active.removeAll()
+                latest = nil
+            }
+
+            private mutating func recomputeLatest() {
+                latest = active.max { (birthOrder[$0.key] ?? 0) < (birthOrder[$1.key] ?? 0) }?.value
+            }
+        }
+
+        private var nextOrder: UInt64 = 0
+        private var rowCopies: [ViewID: CopySet] = [:]
+        private var slotCopies = CopySet()
+        private var cardCopies = CopySet()
         /// Each drawn grip's frames in the tree's own coordinates, where `ListRow` placed it, by the copy of the row
         /// that reported it: `ListRow` lays its trailing slot out twice, in the drawn row and in its accessibility
         /// representation, which assistive technology and UI tests build and tear down, and each copy reports and
         /// forgets its own frame.
-        var gripCopies: [ViewID: [UUID: CGRect]] = [:]
+        private var gripCopies: [ViewID: [UUID: CopyFrame]] = [:]
+
+        private(set) var frames: [ViewID: CGRect] = [:]
+        var slotFrame: CGRect? { slotCopies.latest }
+        var cardFrame: CGRect? { cardCopies.latest }
+        var contentWidth: CGFloat = 0
         var sidewaysOffset: CGFloat = 0
         var contentTop: CGFloat = 0
+
+        private func mintOrder() -> UInt64 {
+            nextOrder += 1
+            return nextOrder
+        }
+
+        func reportFrame(_ rect: CGRect, of id: ViewID, copy: UUID) {
+            var set = rowCopies[id] ?? CopySet()
+            set.report(rect, for: copy, nextOrder: mintOrder)
+            rowCopies[id] = set
+            frames[id] = set.latest
+        }
+
+        func removeFrame(of id: ViewID, copy: UUID) {
+            guard var set = rowCopies[id] else { return }
+            set.remove(copy)
+            if set.isEmpty {
+                rowCopies[id] = nil
+                frames[id] = nil
+            } else {
+                rowCopies[id] = set
+                frames[id] = set.latest
+            }
+        }
+
+        func reportSlotFrame(_ rect: CGRect, copy: UUID) {
+            slotCopies.report(rect, for: copy, nextOrder: mintOrder)
+        }
+
+        func removeSlotFrame(copy: UUID) {
+            slotCopies.remove(copy)
+        }
+
+        func clearSlotFrame() {
+            slotCopies.clear(through: nextOrder)
+        }
+
+        func reportCardFrame(_ rect: CGRect, copy: UUID) {
+            cardCopies.report(rect, for: copy, nextOrder: mintOrder)
+        }
+
+        func removeCardFrame(copy: UUID) {
+            cardCopies.remove(copy)
+        }
+
+        func clearCardFrame() {
+            cardCopies.clear(through: nextOrder)
+        }
+
+        func reportGripFrame(_ rect: CGRect, of id: ViewID, copy: UUID) {
+            let order = gripCopies[id]?[copy]?.order ?? mintOrder()
+            gripCopies[id, default: [:]][copy] = CopyFrame(order: order, rect: rect)
+        }
+
+        func removeGripFrame(of id: ViewID, copy: UUID) {
+            gripCopies[id]?[copy] = nil
+            if gripCopies[id]?.isEmpty == true {
+                gripCopies[id] = nil
+            }
+        }
 
         /// Whether a frame of the tree stands wholly in a viewport of the height, with its leading edge in sight.
         func shows(_ frame: CGRect, in height: CGFloat, layoutDirection: LayoutDirection) -> Bool {
@@ -287,12 +412,18 @@ extension ListsBrowsingDrag {
 
         /// Each row's drawn grip: of the copies that reported it, the one furthest toward the row's end in the layout
         /// direction, where the drawn row pins its trailing slot; the representation's copy stands in its words, at
-        /// or before it, and in the same place where the row stacks or pins nothing.
+        /// or before it, and in the same place where the row stacks or pins nothing. Ties at the same `midX` break in
+        /// favor of the newest active copy so an outgoing transition copy never shadows a newly landed row's grip.
         func gripFrames(in layoutDirection: LayoutDirection) -> [ViewID: CGRect] {
             gripCopies.compactMapValues { copies in
                 copies.values.max { first, second in
-                    layoutDirection == .rightToLeft ? first.midX > second.midX : first.midX < second.midX
-                }
+                    if first.rect.midX != second.rect.midX {
+                        return layoutDirection == .rightToLeft
+                            ? first.rect.midX > second.rect.midX
+                            : first.rect.midX < second.rect.midX
+                    }
+                    return first.order < second.order
+                }?.rect
             }
         }
     }
