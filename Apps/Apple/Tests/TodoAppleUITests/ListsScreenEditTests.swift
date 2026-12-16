@@ -1212,6 +1212,195 @@ private struct LiveDragHostView: View {
     settle()
 }
 
+/// Grabbing a row near its bottom edge and dragging upward swaps the live open slot above the neighbor row as soon as
+/// the floating card's visual center crosses the neighbor's bottom-quarter threshold, even while the finger itself is
+/// still below the neighbor's vertical midpoint.
+@MainActor
+@Test func offCenterBottomGrabSwapsOpenSlotEarlyByCardVisualCenter() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let first = try store.createView(NewTaskView(title: "First", parent: work, color: .indigo, icon: "folder"))
+    let second = try store.createView(NewTaskView(title: "Second", parent: work, color: .orange, icon: "house"))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    let (harness, window, _, settle) = openDragHost(module: module)
+    defer { window.close() }
+
+    let firstFrame = try #require(harness.geometry.frames[first])
+    let secondFrame = try #require(harness.geometry.frames[second])
+    let grabOffset = secondFrame.height - 3
+    let start = CGPoint(x: secondFrame.minX + 40, y: secondFrame.minY + grabOffset)
+
+    harness.driver.send(.began(start))
+    settle()
+    let initialSlot = try #require(harness.geometry.slotFrame)
+    #expect(abs(initialSlot.minY - secondFrame.minY) <= 1)
+
+    // Move upward so the card's visual center crosses 1 pt above firstFrame's bottom-quarter threshold
+    // ((midY + maxY) / 2), while the finger itself is still below firstFrame.maxY (inside the original row's space!).
+    let targetCardMidY = (firstFrame.midY + firstFrame.maxY) / 2 - 1
+    let fingerY = targetCardMidY + grabOffset - secondFrame.height / 2
+    #expect(fingerY > firstFrame.midY, "finger should still be below First's midpoint")
+    harness.driver.send(.changed(CGPoint(x: start.x, y: fingerY)))
+    settle()
+
+    let swappedSlot = try #require(harness.geometry.slotFrame)
+    let firstAfter = try #require(harness.geometry.frames[first])
+    #expect(
+        swappedSlot.minY < firstAfter.minY,
+        "open slot (\(swappedSlot.minY)) should have swapped above First (\(firstAfter.minY)) on cardMidY threshold"
+    )
+    harness.driver.send(.ended)
+    settle()
+    #expect(harness.sentActions == [.rowDropped(second, after: work, depth: 0)])
+}
+
+/// When an outgoing view copy disappears after a newer live view copy has already reported its frame, per-copy tracking
+/// keeps the newer live frame for rows, grips, the open slot, and the floating card — and even a late report from the
+/// dying older copy cannot overwrite the live copy (#279).
+@MainActor
+@Test func delayedOnDisappearFromOlderViewCopyNeverWipesLiveGeometry() {
+    let geometry = ListsBrowsingDrag.Geometry()
+    let row = ViewID("alpha")
+    let oldCopy = UUID()
+    let newCopy = UUID()
+
+    // 1. Row frame: old copy mounts, new copy mounts, dying old copy reports stale rect and disappears → live rect stays.
+    let oldRowRect = CGRect(x: 8, y: 100, width: 376, height: 44)
+    let newRowRect = CGRect(x: 8, y: 144, width: 376, height: 44)
+    let staleRowRect = CGRect(x: 8, y: 120, width: 376, height: 44)
+    geometry.reportFrame(oldRowRect, of: row, copy: oldCopy)
+    geometry.reportFrame(newRowRect, of: row, copy: newCopy)
+    #expect(geometry.frames[row] == newRowRect, "newest row copy should win while both copies coexist")
+    geometry.reportFrame(staleRowRect, of: row, copy: oldCopy)
+    #expect(geometry.frames[row] == newRowRect, "a late layout report from an outgoing copy must not clobber the live copy")
+    geometry.removeFrame(of: row, copy: oldCopy)
+    #expect(geometry.frames[row] == newRowRect, "delayed .onDisappear from old row copy must not wipe live row frame")
+    geometry.removeFrame(of: row, copy: newCopy)
+    #expect(geometry.frames[row] == nil, "removing the last active row copy clears its frame")
+
+    // 2. Grip frame: old copy and new copy share the same trailing midX; newest copy wins and survives old copy's removal.
+    let oldGripRect = CGRect(x: 340, y: 118, width: 16, height: 8.5)
+    let newGripRect = CGRect(x: 340, y: 162, width: 16, height: 8.5)
+    geometry.reportGripFrame(oldGripRect, of: row, copy: oldCopy)
+    geometry.reportGripFrame(newGripRect, of: row, copy: newCopy)
+    #expect(geometry.gripFrames(in: .leftToRight)[row] == newGripRect, "newest grip copy should win on midX tie")
+    geometry.removeGripFrame(of: row, copy: oldCopy)
+    #expect(geometry.gripFrames(in: .leftToRight)[row] == newGripRect, "old grip copy removal must leave live grip intact")
+    geometry.removeGripFrame(of: row, copy: newCopy)
+    #expect(geometry.gripFrames(in: .leftToRight)[row] == nil)
+
+    // 3. Open slot frame: consecutive drags overlap old slot teardown with new slot mount.
+    let oldSlotRect = CGRect(x: 8, y: 100, width: 376, height: 44)
+    let newSlotRect = CGRect(x: 8, y: 188, width: 376, height: 44)
+    geometry.reportSlotFrame(oldSlotRect, copy: oldCopy)
+    geometry.reportSlotFrame(newSlotRect, copy: newCopy)
+    #expect(geometry.slotFrame == newSlotRect)
+    geometry.removeSlotFrame(copy: oldCopy)
+    #expect(geometry.slotFrame == newSlotRect, "delayed .onDisappear from old slot copy must not wipe live slot frame")
+    geometry.removeSlotFrame(copy: newCopy)
+    #expect(geometry.slotFrame == nil)
+
+    // 4. Floating card frame: consecutive drags overlap old card teardown with new card mount.
+    let oldCardRect = CGRect(x: 8, y: 100, width: 376, height: 44)
+    let newCardRect = CGRect(x: 8, y: 232, width: 376, height: 44)
+    geometry.reportCardFrame(oldCardRect, copy: oldCopy)
+    geometry.reportCardFrame(newCardRect, copy: newCopy)
+    #expect(geometry.cardFrame == newCardRect)
+    geometry.removeCardFrame(copy: oldCopy)
+    #expect(geometry.cardFrame == newCardRect, "delayed .onDisappear from old card copy must not wipe live card frame")
+    geometry.removeCardFrame(copy: newCopy)
+    #expect(geometry.cardFrame == nil)
+}
+
+/// Fast consecutive animated lift → drop → re-lift cycles across multiple rows never lose any stationary row's frame or
+/// grip geometry to a delayed `.onDisappear` from an outgoing removal animation, so subsequent drags across and of
+/// those rows keep hit-testing and swapping cleanly (#279).
+@MainActor
+@Test func rapidAnimatedLiftDropCyclesPreserveStationaryRowAndGripFrames() async throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let rowA = try store.createView(NewTaskView(title: "Alpha", parent: work, color: .indigo, icon: "folder"))
+    let rowB = try store.createView(NewTaskView(title: "Beta", parent: work, color: .orange, icon: "house"))
+    let rowC = try store.createView(NewTaskView(title: "Gamma", parent: work, color: .green, icon: "leaf"))
+    let rowD = try store.createView(NewTaskView(title: "Delta", parent: work, color: .blue, icon: "star"))
+    let rows = [rowA, rowB, rowC, rowD]
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: testDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: false, hasEditMode: true)
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    let (harness, window, hosting, settle) = openDragHost(module: module, disableAnimations: false)
+    defer { window.close() }
+
+    func tickOnce() {
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    // Rapidly lift and immediately drop A, B, and C before SwiftUI's animated removal tear-down finishes.
+    for (name, id) in [("Alpha", rowA), ("Beta", rowB), ("Gamma", rowC)] {
+        let frame = try #require(harness.geometry.frames[id], "\(name) should have a resting frame before lift")
+        harness.driver.send(.began(CGPoint(x: frame.minX + 40, y: frame.midY)))
+        tickOnce()
+        harness.driver.send(.ended)
+        tickOnce()
+    }
+
+    // Let every in-flight spring animation and delayed `.onDisappear` finish completely.
+    for _ in 0..<15 {
+        try await Task.sleep(for: .milliseconds(40))
+        settle()
+    }
+
+    let grips = harness.geometry.gripFrames(in: .leftToRight)
+    for (name, id) in [("Alpha", rowA), ("Beta", rowB), ("Gamma", rowC), ("Delta", rowD)] {
+        #expect(harness.geometry.frames[id] != nil, "\(name)'s stationary frame was wiped by a delayed .onDisappear")
+        #expect(grips[id] != nil, "\(name)'s grip frame was wiped by a delayed .onDisappear")
+    }
+
+    // Lift D and drag across C, B, and A to the top of Work, then drop: every neighbor must still hit-test.
+    let frameD = try #require(harness.geometry.frames[rowD])
+    let frameA = try #require(harness.geometry.frames[rowA])
+    harness.driver.send(.began(CGPoint(x: frameD.minX + 40, y: frameD.midY)))
+    settle()
+    harness.driver.send(.changed(CGPoint(x: frameD.minX + 40, y: frameA.minY + 2)))
+    settle()
+    let swappedSlot = try #require(harness.geometry.slotFrame)
+    let frameAAfter = try #require(harness.geometry.frames[rowA])
+    #expect(swappedSlot.minY < frameAAfter.minY, "Delta should swap above Alpha after rapid lift/drop cycles")
+    harness.driver.send(.ended)
+    settle()
+    #expect(harness.sentActions.last == .rowDropped(rowD, after: work, depth: 0))
+
+    // Immediately re-lift C by its grip target and cancel cleanly.
+    let gripC = try #require(harness.geometry.gripFrames(in: .leftToRight)[rowC], "Gamma's grip should remain hittable")
+    let frameC = try #require(harness.geometry.frames[rowC], "Gamma's frame should remain hittable")
+    #expect(
+        hitsGrip(CGPoint(x: gripC.midX, y: gripC.midY), of: harness.browsing, in: harness.geometry),
+        "Gamma's grip target should remain active for immediate re-lift"
+    )
+    harness.driver.send(.began(CGPoint(x: frameC.minX + 40, y: frameC.midY)))
+    settle()
+    #expect(harness.geometry.frames[rowC] == nil, "Gamma should lift cleanly on re-lift")
+    #expect(harness.geometry.slotFrame != nil)
+    harness.driver.send(.cancelled)
+    for _ in 0..<15 {
+        try await Task.sleep(for: .milliseconds(40))
+        settle()
+    }
+    for id in rows {
+        #expect(harness.geometry.frames[id] != nil, "row \(id) should retain its stationary frame after re-lift cancel")
+        #expect(harness.geometry.gripFrames(in: .leftToRight)[id] != nil, "row \(id) should retain its grip frame")
+    }
+}
+
 /// What a view draws in a window off the screen, in its light appearance, at the window's scale, read pixel by pixel.
 @MainActor private struct Picture {
     private let width: Int

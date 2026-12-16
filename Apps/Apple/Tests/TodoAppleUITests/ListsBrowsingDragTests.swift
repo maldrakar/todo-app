@@ -210,11 +210,11 @@ private struct Tree {
     #expect(unnestRoot.drops == [.rowDropped(tree.tokens, after: tree.mobile, depth: 0)])
 }
 
-/// While the finger stays inside `slotFrame`, the open slot stays put so neighboring rows never oscillate, while
-/// horizontal movement inside the slot still updates `horizontalOffset` and `depth`.
+/// While the lifted card's visual center (`cardMidY`) stays inside `slotFrame`, the open slot stays put so neighboring
+/// rows never oscillate, while horizontal movement inside the slot still updates `horizontalOffset` and `depth`.
 @Test func overTheOpenSlotTheSlotStaysSteadyWithoutOscillating() throws {
     let tree = Tree()
-    let start = CGPoint(x: 100, y: y(4, lower: false))
+    let start = CGPoint(x: 100, y: 4 * rowHeight + rowHeight / 2)
     let initial = try #require(
         ListsBrowsingDrag.after(
             .began(start), from: nil, among: tree.entries, frames: frames(tree.entries), slotFrame: nil,
@@ -253,12 +253,12 @@ private struct Tree {
     // At index 4 (between Projects(depth 0) and Mobile(depth 1)), depth must be at least Mobile's depth (1).
     #expect(drag.depth == 1)
 
-    // Moving down into Mobile's lower half advances the slot past Mobile to index 5.
+    // Moving down past Mobile's top-quarter threshold advances the slot past Mobile to index 5.
     let mobileFrame = try #require(drawnFrames[tree.mobile])
     let pastMobile = try #require(
         ListsBrowsingDrag.after(
-            .changed(CGPoint(x: start.x, y: mobileFrame.maxY - 4)), from: drag, among: tree.entries,
-            frames: drawnFrames, slotFrame: liveSlot, indent: indentStep
+            .changed(CGPoint(x: start.x, y: (mobileFrame.minY + mobileFrame.midY) / 2)), from: drag,
+            among: tree.entries, frames: drawnFrames, slotFrame: liveSlot, indent: indentStep
         ).drag
     )
     #expect(pastMobile.slot == 5)
@@ -266,6 +266,161 @@ private struct Tree {
         .ended, from: pastMobile, among: tree.entries, frames: drawnFrames, slotFrame: liveSlot, indent: indentStep
     )
     #expect(released.drop == .rowDropped(tree.design, after: tree.mobile, depth: 1))
+}
+
+/// Slot swaps probe by the lifted card's visual center (`cardMidY`) at early quarter-row thresholds regardless of where
+/// inside the row the finger grabbed, and keep a half-row deadband after swapping so rows never oscillate.
+@Test func offCenterGrabSwapsByCardVisualCenterAtQuarterThresholds() throws {
+    let entries = (0..<5).map { entry(ViewID("row-\($0)"), 0) }
+    let baseFrames = frames(entries)
+
+    // Lift row 2 from near its top (grabOffset = 4) and from near its bottom (grabOffset = 40): both must swap upward
+    // over row 1 and downward over row 3 at the exact same cardMidY thresholds.
+    for grabOffset in [CGFloat(4), CGFloat(40)] {
+        let start = CGPoint(x: 100, y: 2 * rowHeight + grabOffset)
+        let lifted = try #require(
+            ListsBrowsingDrag.after(
+                .began(start), from: nil, among: entries, frames: baseFrames, slotFrame: nil, indent: indentStep
+            ).drag
+        )
+        #expect(lifted.slot == 2)
+        #expect(lifted.grabOffset == grabOffset)
+
+        func fingerY(forCardMidY cardMidY: CGFloat) -> CGFloat {
+            cardMidY + grabOffset - rowHeight / 2
+        }
+
+        // Drawn frames while row 2 is lifted: row-0(0), row-1(1), SLOT(2), row-3(3), row-4(4).
+        let row1 = CGRect(x: 0, y: 1 * rowHeight, width: 392, height: rowHeight)
+        let slot2 = CGRect(x: 0, y: 2 * rowHeight, width: 392, height: rowHeight)
+        let row3 = CGRect(x: 0, y: 3 * rowHeight, width: 392, height: rowHeight)
+        let activeFrames: [ViewID: CGRect] = [
+            entries[0].id: CGRect(x: 0, y: 0, width: 392, height: rowHeight),
+            entries[1].id: row1,
+            entries[3].id: row3,
+            entries[4].id: CGRect(x: 0, y: 4 * rowHeight, width: 392, height: rowHeight),
+        ]
+
+        // Moving upward over row 1: threshold is (midY + maxY) / 2 = 44 + 33 = 77.
+        let upThreshold = (row1.midY + row1.maxY) / 2
+        let notYetUp = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: upThreshold))), from: lifted,
+                among: entries, frames: activeFrames, slotFrame: slot2, indent: indentStep
+            ).drag
+        )
+        #expect(notYetUp.slot == 2, "at exact upward threshold (grabOffset=\(grabOffset)) slot should not swap yet")
+
+        let swappedUp = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: upThreshold - 1))), from: lifted,
+                among: entries, frames: activeFrames, slotFrame: slot2, indent: indentStep
+            ).drag
+        )
+        #expect(
+            swappedUp.slot == 1,
+            "1 pt past row 1's bottom quarter (grabOffset=\(grabOffset)) should swap upward before midpoint"
+        )
+
+        // After swapping upward, layout puts SLOT at index 1 ([44, 88)) and row 1 at index 2 ([88, 132)).
+        // Reversing downward stays steady across the 22 pt deadband ([77, 99)) until row 1's top quarter (99).
+        let slot1 = CGRect(x: 0, y: 1 * rowHeight, width: 392, height: rowHeight)
+        let row1AfterSwap = CGRect(x: 0, y: 2 * rowHeight, width: 392, height: rowHeight)
+        var afterUpFrames = activeFrames
+        afterUpFrames[entries[1].id] = row1AfterSwap
+        let backDownThreshold = (row1AfterSwap.minY + row1AfterSwap.midY) / 2
+        let insideDeadband = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: backDownThreshold - 1))), from: swappedUp,
+                among: entries, frames: afterUpFrames, slotFrame: slot1, indent: indentStep
+            ).drag
+        )
+        #expect(insideDeadband.slot == 1, "reversing inside the half-row deadband must not oscillate back")
+
+        let backDown = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: backDownThreshold))), from: insideDeadband,
+                among: entries, frames: afterUpFrames, slotFrame: slot1, indent: indentStep
+            ).drag
+        )
+        #expect(backDown.slot == 2, "crossing the swapped row's top quarter should swap back down")
+
+        // Moving downward over row 3: threshold is (minY + midY) / 2 = 132 + 11 = 143.
+        let downThreshold = (row3.minY + row3.midY) / 2
+        let notYetDown = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: downThreshold - 1))), from: lifted,
+                among: entries, frames: activeFrames, slotFrame: slot2, indent: indentStep
+            ).drag
+        )
+        #expect(notYetDown.slot == 2, "before row 3's top quarter (grabOffset=\(grabOffset)) slot should not swap yet")
+
+        let swappedDown = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: start.x, y: fingerY(forCardMidY: downThreshold))), from: lifted,
+                among: entries, frames: activeFrames, slotFrame: slot2, indent: indentStep
+            ).drag
+        )
+        #expect(
+            swappedDown.slot == 3,
+            "at row 3's top quarter (grabOffset=\(grabOffset)) should swap downward before midpoint"
+        )
+    }
+}
+
+/// A fast multi-row flick that skips intermediate rows jumps immediately to the side of the landed row matching its
+/// quarter-row threshold instead of staying stuck at the previous slot.
+@Test func multiRowFlickLandsAtDirectionalQuarterSlot() throws {
+    let entries = (0..<6).map { entry(ViewID("row-\($0)"), 0) }
+    let baseFrames = frames(entries)
+
+    // 1. Upward multi-row flick from row 5 (previous = 5) directly onto row 1 ([44, 88)).
+    let upStart = CGPoint(x: 100, y: 5 * rowHeight + rowHeight / 2)
+    let upLifted = try #require(
+        ListsBrowsingDrag.after(
+            .began(upStart), from: nil, among: entries, frames: baseFrames, slotFrame: nil, indent: indentStep
+        ).drag
+    )
+    let row1 = try #require(baseFrames[entries[1].id])
+    let upBottomQuarter = try #require(
+        ListsBrowsingDrag.after(
+            .changed(CGPoint(x: upStart.x, y: (row1.midY + row1.maxY) / 2 + 2)), from: upLifted,
+            among: entries, frames: baseFrames, slotFrame: baseFrames[entries[5].id], indent: indentStep
+        ).drag
+    )
+    #expect(upBottomQuarter.slot == 2, "upward flick into row 1's bottom quarter should jump to slot 2, not stay at 5")
+
+    let upPastQuarter = try #require(
+        ListsBrowsingDrag.after(
+            .changed(CGPoint(x: upStart.x, y: (row1.midY + row1.maxY) / 2 - 2)), from: upLifted,
+            among: entries, frames: baseFrames, slotFrame: baseFrames[entries[5].id], indent: indentStep
+        ).drag
+    )
+    #expect(upPastQuarter.slot == 1, "upward flick past row 1's bottom quarter should jump to slot 1")
+
+    // 2. Downward multi-row flick from row 0 (previous = 0) directly onto rest[3] (row 4, [176, 220)).
+    let downStart = CGPoint(x: 100, y: rowHeight / 2)
+    let downLifted = try #require(
+        ListsBrowsingDrag.after(
+            .began(downStart), from: nil, among: entries, frames: baseFrames, slotFrame: nil, indent: indentStep
+        ).drag
+    )
+    let row4 = try #require(baseFrames[entries[4].id])
+    let downTopQuarter = try #require(
+        ListsBrowsingDrag.after(
+            .changed(CGPoint(x: downStart.x, y: (row4.minY + row4.midY) / 2 - 2)), from: downLifted,
+            among: entries, frames: baseFrames, slotFrame: baseFrames[entries[0].id], indent: indentStep
+        ).drag
+    )
+    #expect(downTopQuarter.slot == 3, "downward flick into rest[3]'s top quarter should jump to slot 3, not stay at 0")
+
+    let downPastQuarter = try #require(
+        ListsBrowsingDrag.after(
+            .changed(CGPoint(x: downStart.x, y: (row4.minY + row4.midY) / 2 + 2)), from: downLifted,
+            among: entries, frames: baseFrames, slotFrame: baseFrames[entries[0].id], indent: indentStep
+        ).drag
+    )
+    #expect(downPastQuarter.slot == 4, "downward flick past rest[3]'s top quarter should jump to slot 4")
 }
 
 /// An area lifts with every row up to the next area out of the drawn rows, lands only before another area or at the
@@ -326,15 +481,20 @@ private struct Tree {
     let today = ViewID("today")
     let drawn = CGRect(x: 311, y: 18, width: 16, height: 8.5)
     let represented = CGRect(x: 96, y: 18, width: 16, height: 8.5)
-    geometry.gripCopies[today] = [UUID(): represented, UUID(): drawn]
+    let firstCopy = UUID()
+    let secondCopy = UUID()
+    geometry.reportGripFrame(represented, of: today, copy: firstCopy)
+    geometry.reportGripFrame(drawn, of: today, copy: secondCopy)
     #expect(geometry.gripFrames(in: .leftToRight) == [today: drawn])
 
     let mirroredDrawn = CGRect(x: 75, y: 18, width: 16, height: 8.5)
     let mirroredRepresented = CGRect(x: 290, y: 18, width: 16, height: 8.5)
-    geometry.gripCopies[today] = [UUID(): mirroredDrawn, UUID(): mirroredRepresented]
+    geometry.reportGripFrame(mirroredDrawn, of: today, copy: firstCopy)
+    geometry.reportGripFrame(mirroredRepresented, of: today, copy: secondCopy)
     #expect(geometry.gripFrames(in: .rightToLeft) == [today: mirroredDrawn])
 
-    geometry.gripCopies[today] = [:]
+    geometry.removeGripFrame(of: today, copy: firstCopy)
+    geometry.removeGripFrame(of: today, copy: secondCopy)
     #expect(geometry.gripFrames(in: .leftToRight).isEmpty, "a row whose copies all went reports no grip")
 }
 
