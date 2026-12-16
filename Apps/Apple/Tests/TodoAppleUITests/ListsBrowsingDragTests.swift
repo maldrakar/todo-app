@@ -423,6 +423,97 @@ private struct Tree {
     #expect(downPastQuarter.slot == 4, "downward flick past rest[3]'s top quarter should jump to slot 4")
 }
 
+/// Dragging a short row (44 pt) monotonically across a much taller wrapped neighbor row (160 pt, e.g. at accessibility
+/// Dynamic Type sizes) preserves a positive `liftedHeight / 2` hysteresis deadband and never oscillates slots (#279).
+@Test func draggingShortRowAcrossTallMultiLineNeighborNeverOscillates() throws {
+    let tall = ViewID("tall")
+    let short = ViewID("short")
+    let entries = [entry(tall, 0), entry(short, 0)]
+    let tallHeight: CGFloat = 160
+    let shortHeight: CGFloat = 44
+
+    let initialFrames: [ViewID: CGRect] = [
+        tall: CGRect(x: 0, y: 0, width: 392, height: tallHeight),
+        short: CGRect(x: 0, y: tallHeight, width: 392, height: shortHeight),
+    ]
+
+    func layout(for slot: Int) -> (frames: [ViewID: CGRect], slotFrame: CGRect) {
+        if slot == 0 {
+            return (
+                [tall: CGRect(x: 0, y: shortHeight, width: 392, height: tallHeight)],
+                CGRect(x: 0, y: 0, width: 392, height: shortHeight)
+            )
+        } else {
+            return (
+                [tall: CGRect(x: 0, y: 0, width: 392, height: tallHeight)],
+                CGRect(x: 0, y: tallHeight, width: 392, height: shortHeight)
+            )
+        }
+    }
+
+    // 1. Lift short centered at y = 182 (cardMidY == point.y) and sweep monotonically upward to y = -10.
+    let startY = tallHeight + shortHeight / 2
+    var drag = try #require(
+        ListsBrowsingDrag.after(
+            .began(CGPoint(x: 100, y: startY)), from: nil, among: entries, frames: initialFrames, slotFrame: nil,
+            indent: indentStep
+        ).drag
+    )
+    #expect(drag.slot == 1)
+
+    var upwardSwapY: CGFloat?
+    var y = startY
+    while y >= -10 {
+        let previousSlot = drag.slot
+        let current = layout(for: previousSlot)
+        drag = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: 100, y: y)), from: drag, among: entries, frames: current.frames,
+                slotFrame: current.slotFrame, indent: indentStep
+            ).drag
+        )
+        #expect(
+            drag.slot <= previousSlot,
+            "monotone upward sweep at y=\(y) oscillated slot back from \(previousSlot) to \(drag.slot)"
+        )
+        if previousSlot == 1 && drag.slot == 0 {
+            upwardSwapY = y
+        }
+        y -= 1
+    }
+    #expect(drag.slot == 0, "sweeping above tall row should land at slot 0")
+    let swappedUpAt = try #require(upwardSwapY, "upward sweep should cross the swap threshold")
+    // travel = max(160/4, 160/2 - 44/4) = 69, so upward threshold is 160 - 69 = 91 (triggers at 90).
+    #expect(swappedUpAt == 90, "expected upward swap at y=90 (just below 91), got \(swappedUpAt)")
+
+    // 2. Now sweep monotonically downward from y = -10 to y = 220 and verify zero oscillation and +22 pt deadband.
+    var downwardSwapY: CGFloat?
+    y = -10
+    while y <= 220 {
+        let previousSlot = drag.slot
+        let current = layout(for: previousSlot)
+        drag = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: 100, y: y)), from: drag, among: entries, frames: current.frames,
+                slotFrame: current.slotFrame, indent: indentStep
+            ).drag
+        )
+        #expect(
+            drag.slot >= previousSlot,
+            "monotone downward sweep at y=\(y) oscillated slot back from \(previousSlot) to \(drag.slot)"
+        )
+        if previousSlot == 0 && drag.slot == 1 {
+            downwardSwapY = y
+        }
+        y += 1
+    }
+    #expect(drag.slot == 1, "sweeping below tall row should land at slot 1")
+    let swappedDownAt = try #require(downwardSwapY, "downward sweep should cross the swap threshold")
+    // After swap tall sits at 44..<204, so downward threshold is 44 + 69 = 113.
+    #expect(swappedDownAt == 113, "expected downward swap at y=113, got \(swappedDownAt)")
+    #expect(swappedDownAt - swappedUpAt >= shortHeight / 2, "hysteresis deadband must be at least liftedHeight / 2")
+}
+
 /// An area lifts with every row up to the next area out of the drawn rows, lands only before another area or at the
 /// end, at depth 0, and stays where it was over the lists of another area or the root's.
 @Test func anAreaMovesItsBlockOnlyBeforeAnAreaOrToTheEnd() throws {

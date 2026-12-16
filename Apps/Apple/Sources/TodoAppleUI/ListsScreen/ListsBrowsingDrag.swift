@@ -17,10 +17,10 @@ import WestronUI
 /// that are deeper than it, or an area's row with every row up to the next area. Vertical hit-testing probes by the
 /// lifted card's visual center (`point.y - grabOffset + liftedHeight / 2`) so swaps happen at the same visual overlap
 /// regardless of where in the row the finger grabbed: while the card's center stays inside the open slot's reported
-/// `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row above the slot it swaps
-/// before that row once the card's center crosses its bottom quarter (`(frame.midY + frame.maxY) / 2`), and over a
-/// stationary row below the slot it swaps after that row once the card's center crosses its top quarter
-/// (`(frame.minY + frame.midY) / 2`). A list's depth follows the finger's sideways
+/// `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row it swaps once the card's
+/// center penetrates `travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)` from the entry edge (a
+/// quarter of the neighbor's height for equal or shorter rows, widening toward midpoint on tall multi-line rows so a
+/// `liftedHeight / 2` hysteresis deadband always prevents oscillation). A list's depth follows the finger's sideways
 /// travel, a level per step of the tree's indent, clamped between the row after the slot (or 0 at the end) and one past
 /// the row before it (or 0 when there is none or it is an area), while `horizontalOffset` tracks the finger 1:1 without
 /// clamping. An area's slot stands only right before another area or at the end of the tree, always at depth 0.
@@ -188,11 +188,11 @@ struct ListsBrowsingDrag: Equatable {
     }
 
     /// The drag once the finger is at the point. Probing uses the lifted card's visual center (`cardMidY`): over the
-    /// open slot (`slotFrame`) the slot stays put so neighboring rows never oscillate; over a stationary row above the
-    /// slot it moves before that row past its bottom quarter (`(frame.midY + frame.maxY) / 2`) and after it otherwise,
-    /// and over a stationary row below the slot it moves after that row past its top quarter
-    /// (`(frame.minY + frame.midY) / 2`) and before it otherwise; above the first row it goes to the top, and below the
-    /// last to the end.
+    /// open slot (`slotFrame`) the slot stays put so neighboring rows never oscillate; over a stationary row with
+    /// penetration depth `travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)`, a row above the slot
+    /// swaps before it once `cardMidY < frame.maxY - travel` and a row below swaps after it once
+    /// `cardMidY >= frame.minY + travel` (preserving at least a `liftedHeight / 2` deadband even across tall wrapped
+    /// rows); above the first row it goes to the top, and below the last to the end.
     private func moved(
         to point: CGPoint, among entries: [Entry], frames: [ViewID: CGRect], slotFrame: CGRect?, indent: CGFloat,
         layoutDirection: LayoutDirection
@@ -207,10 +207,11 @@ struct ListsBrowsingDrag: Equatable {
             // Over the open slot, it stays put so neighbors never oscillate.
         } else if let index = rest.firstIndex(where: { frames[$0.id].map(spans) ?? false }),
                   let frame = frames[rest[index].id] {
+            let travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)
             if index < previous {
-                slot = cardMidY < (frame.midY + frame.maxY) / 2 ? index : index + 1
+                slot = cardMidY < frame.maxY - travel ? index : index + 1
             } else {
-                slot = cardMidY >= (frame.minY + frame.midY) / 2 ? index + 1 : index
+                slot = cardMidY >= frame.minY + travel ? index + 1 : index
             }
         } else if let first = rest.first, let frame = frames[first.id], cardMidY < frame.minY {
             slot = 0
@@ -285,27 +286,42 @@ extension ListsBrowsingDrag {
         }
 
         /// Active view-instance copies of one reported frame, resolving deterministically to the newest live copy and
-        /// removing only the disappearing copy's `UUID` on `.onDisappear`.
+        /// removing only the disappearing copy's `UUID` on `.onDisappear`. Clearing advances a watermark while keeping
+        /// mounted copies' birth orders until `.onDisappear`, so a dying pre-clear copy can neither resurrect a cleared
+        /// frame nor mint a higher order than a subsequent drag's live copy.
         private struct CopySet {
-            private var copies: [UUID: CopyFrame] = [:]
+            private var birthOrder: [UUID: UInt64] = [:]
+            private var active: [UUID: CGRect] = [:]
+            private var minimumActiveOrder: UInt64 = 0
             private(set) var latest: CGRect?
 
-            var isEmpty: Bool { copies.isEmpty }
+            var isEmpty: Bool { active.isEmpty && birthOrder.isEmpty }
 
             mutating func report(_ rect: CGRect, for copy: UUID, nextOrder: () -> UInt64) {
-                let order = copies[copy]?.order ?? nextOrder()
-                copies[copy] = CopyFrame(order: order, rect: rect)
-                latest = copies.values.max { $0.order < $1.order }?.rect
+                let order = birthOrder[copy] ?? {
+                    let minted = nextOrder()
+                    birthOrder[copy] = minted
+                    return minted
+                }()
+                guard order > minimumActiveOrder else { return }
+                active[copy] = rect
+                recomputeLatest()
             }
 
             mutating func remove(_ copy: UUID) {
-                guard copies.removeValue(forKey: copy) != nil else { return }
-                latest = copies.values.max { $0.order < $1.order }?.rect
+                birthOrder.removeValue(forKey: copy)
+                guard active.removeValue(forKey: copy) != nil else { return }
+                recomputeLatest()
             }
 
-            mutating func removeAll() {
-                copies.removeAll()
+            mutating func clear(through watermark: UInt64) {
+                minimumActiveOrder = max(minimumActiveOrder, watermark)
+                active.removeAll()
                 latest = nil
+            }
+
+            private mutating func recomputeLatest() {
+                latest = active.max { (birthOrder[$0.key] ?? 0) < (birthOrder[$1.key] ?? 0) }?.value
             }
         }
 
@@ -359,7 +375,7 @@ extension ListsBrowsingDrag {
         }
 
         func clearSlotFrame() {
-            slotCopies.removeAll()
+            slotCopies.clear(through: nextOrder)
         }
 
         func reportCardFrame(_ rect: CGRect, copy: UUID) {
@@ -371,7 +387,7 @@ extension ListsBrowsingDrag {
         }
 
         func clearCardFrame() {
-            cardCopies.removeAll()
+            cardCopies.clear(through: nextOrder)
         }
 
         func reportGripFrame(_ rect: CGRect, of id: ViewID, copy: UUID) {

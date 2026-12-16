@@ -1317,6 +1317,121 @@ private struct LiveDragHostView: View {
     #expect(geometry.cardFrame == nil)
 }
 
+/// After `clearSlotFrame()` or `clearCardFrame()` ends a drag, a late geometry update from a still-mounted outgoing
+/// transition copy must neither resurrect a cleared frame nor outrank a subsequent drag's live copy (#279).
+@MainActor
+@Test func clearedSlotAndCardCopyCannotResurrectOrOutrankNewDrag() {
+    let geometry = ListsBrowsingDrag.Geometry()
+    let oldSlotCopy = UUID()
+    let newSlotCopy = UUID()
+    let oldSlot = CGRect(x: 8, y: 100, width: 376, height: 44)
+    let shiftedOldSlot = CGRect(x: 8, y: 144, width: 376, height: 44)
+    let newSlot = CGRect(x: 8, y: 188, width: 376, height: 44)
+
+    // Drag 1 mounts openSlot and ends (clearing slotFrame before outgoing removal finishes).
+    geometry.reportSlotFrame(oldSlot, copy: oldSlotCopy)
+    #expect(geometry.slotFrame == oldSlot)
+    geometry.clearSlotFrame()
+    #expect(geometry.slotFrame == nil)
+
+    // A layout shift during settle fires onGeometryChange on Drag 1's outgoing slot copy: must NOT resurrect slotFrame.
+    geometry.reportSlotFrame(shiftedOldSlot, copy: oldSlotCopy)
+    #expect(geometry.slotFrame == nil, "late report from a cleared outgoing slot copy must not resurrect slotFrame")
+
+    // Drag 2 starts and mounts a new slot copy; another late shift on Drag 1's outgoing copy must NOT outrank Drag 2.
+    geometry.reportSlotFrame(newSlot, copy: newSlotCopy)
+    #expect(geometry.slotFrame == newSlot)
+    geometry.reportSlotFrame(CGRect(x: 8, y: 160, width: 376, height: 44), copy: oldSlotCopy)
+    #expect(geometry.slotFrame == newSlot, "cleared outgoing slot copy must not outrank a new drag's live slot copy")
+    geometry.removeSlotFrame(copy: oldSlotCopy)
+    #expect(geometry.slotFrame == newSlot)
+    geometry.removeSlotFrame(copy: newSlotCopy)
+    #expect(geometry.slotFrame == nil)
+
+    // Same watermark guarantee for cardFrame after exiting edit mode (`clearCardFrame()`).
+    let oldCardCopy = UUID()
+    let newCardCopy = UUID()
+    let oldCard = CGRect(x: 8, y: 100, width: 376, height: 44)
+    let newCard = CGRect(x: 8, y: 232, width: 376, height: 44)
+    geometry.reportCardFrame(oldCard, copy: oldCardCopy)
+    geometry.clearCardFrame()
+    geometry.reportCardFrame(CGRect(x: 8, y: 120, width: 376, height: 44), copy: oldCardCopy)
+    #expect(geometry.cardFrame == nil, "late report from a cleared outgoing card copy must not resurrect cardFrame")
+    geometry.reportCardFrame(newCard, copy: newCardCopy)
+    geometry.reportCardFrame(CGRect(x: 8, y: 130, width: 376, height: 44), copy: oldCardCopy)
+    #expect(geometry.cardFrame == newCard, "cleared outgoing card copy must not outrank a new drag's live card copy")
+    geometry.removeCardFrame(copy: oldCardCopy)
+    #expect(geometry.cardFrame == newCard)
+    geometry.removeCardFrame(copy: newCardCopy)
+    #expect(geometry.cardFrame == nil)
+}
+
+@MainActor @Observable private final class PushPopHostState {
+    var path: [Int] = []
+    let browsing: TaskViewList.Model.Browsing
+    let geometry = ListsBrowsingDrag.Geometry()
+    init(browsing: TaskViewList.Model.Browsing) { self.browsing = browsing }
+}
+
+private struct PushPopHostView: View {
+    @Bindable var state: PushPopHostState
+    var body: some View {
+        NavigationStack(path: $state.path) {
+            ListsBrowsingView(browsing: state.browsing, send: { _ in }, geometry: state.geometry)
+                .navigationDestination(for: Int.self) { _ in
+                    Text("Detail")
+                }
+        }
+        .frame(width: 392, height: 700)
+        .transaction { $0.animation = nil }
+    }
+}
+
+/// Pushing a detail screen over `ListsBrowsingView` in a `NavigationStack` (firing `.onDisappear`) and popping back
+/// while the view's `@State` and geometry stay unchanged restores every row's and grip's reported frame on `.onAppear`
+/// (#279).
+@MainActor
+@Test func navigationStackPushAndPopRestoresRowAndGripFrames() throws {
+    let (module, work, projects, home, _) = try gripModule()
+    let state = PushPopHostState(browsing: module.model.browsing)
+    let window = NSWindow(
+        contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 700), styleMask: [.borderless],
+        backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    let hosting = NSHostingView(rootView: PushPopHostView(state: state))
+    window.contentView = hosting
+    window.orderFront(nil)
+    defer { window.close() }
+
+    func settle() {
+        for _ in 0..<12 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+    settle()
+
+    let initialWork = try #require(state.geometry.frames[work])
+    let initialProjects = try #require(state.geometry.frames[projects])
+    let initialHome = try #require(state.geometry.frames[home])
+    #expect(state.geometry.gripFrames(in: .leftToRight)[home] != nil)
+
+    // Push a destination over ListsBrowsingView, then pop back with identical layout.
+    state.path.append(1)
+    settle()
+    state.path.removeAll()
+    settle()
+
+    #expect(state.geometry.frames[work] == initialWork, "Work's row frame should be restored after NavigationStack pop")
+    #expect(state.geometry.frames[projects] == initialProjects, "Projects' row frame should be restored after pop")
+    #expect(state.geometry.frames[home] == initialHome, "Home's row frame should be restored after pop")
+    #expect(
+        state.geometry.gripFrames(in: .leftToRight)[home] != nil,
+        "Home's grip frame should be restored after NavigationStack pop"
+    )
+}
+
 /// Fast consecutive animated lift → drop → re-lift cycles across multiple rows never lose any stationary row's frame or
 /// grip geometry to a delayed `.onDisappear` from an outgoing removal animation, so subsequent drags across and of
 /// those rows keep hit-testing and swapping cleanly (#279).
@@ -1343,6 +1458,20 @@ private struct LiveDragHostView: View {
         hosting.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
+
+    // Immediately re-lift Alpha in place twice within 1 tick while the previous openSlot's removal transition is still
+    // in flight: `.id(dragSession)` must mount a fresh slot copy and keep `slotFrame` non-nil at the same CGRect.
+    let alphaFrame = try #require(harness.geometry.frames[rowA])
+    harness.driver.send(.began(CGPoint(x: alphaFrame.minX + 40, y: alphaFrame.midY)))
+    settle()
+    #expect(harness.geometry.slotFrame != nil)
+    harness.driver.send(.ended)
+    tickOnce()
+    harness.driver.send(.began(CGPoint(x: alphaFrame.minX + 40, y: alphaFrame.midY)))
+    settle()
+    #expect(harness.geometry.slotFrame != nil, "immediate in-place re-lift must populate a fresh slotFrame")
+    harness.driver.send(.cancelled)
+    settle()
 
     // Rapidly lift and immediately drop A, B, and C before SwiftUI's animated removal tear-down finishes.
     for (name, id) in [("Alpha", rowA), ("Beta", rowB), ("Gamma", rowC)] {

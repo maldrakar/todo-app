@@ -29,6 +29,10 @@ struct ListsBrowsingView: View {
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
     @State private var drag: ListsBrowsingDrag?
 
+    /// Monotonic drag-session counter incremented on each `.began`, keying `openSlot` and `card` so consecutive drags
+    /// always mount fresh `ReportsCopyFrame` instances even when re-lifting in place at the exact same `CGRect`.
+    @State private var dragSession: UInt64 = 0
+
     /// The post-release floating card gliding into its landed row and fading out its accent highlight.
     @State private var settling: SettlingCard?
 
@@ -228,6 +232,7 @@ struct ListsBrowsingView: View {
                     .opacity(settling?.id == item.id ? 0 : 1)
             } else if let drag {
                 openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
+                    .id(dragSession)
             }
         }
         return Group {
@@ -488,7 +493,6 @@ struct ListsBrowsingView: View {
     /// Unified presentation values for the floating card across active drag and post-release settle so the view keeps
     /// one SwiftUI identity and glides cleanly from release coordinates to the landed row.
     private struct ActiveCard {
-        let id: ViewID
         let kind: TaskViewList.Model.Browsing.Kind
         let isArea: Bool
         let depth: Int
@@ -501,7 +505,6 @@ struct ListsBrowsingView: View {
     private var activeCard: ActiveCard? {
         if let drag, let item = browsing.items.first(where: { $0.id == drag.id }) {
             return ActiveCard(
-                id: drag.id,
                 kind: item.kind,
                 isArea: drag.isArea,
                 depth: drag.liftedDepth,
@@ -513,7 +516,6 @@ struct ListsBrowsingView: View {
         }
         if let settling {
             return ActiveCard(
-                id: settling.id,
                 kind: settling.kind,
                 isArea: settling.isArea,
                 depth: settling.depth,
@@ -548,7 +550,7 @@ struct ListsBrowsingView: View {
                 .reportsCardFrame(in: Self.treeSpace, to: geometry)
                 .padding(.leading, leading)
                 .offset(x: visualDx, y: active.y)
-                .id(active.id)
+                .id(dragSession)
                 .transaction { transaction in
                     if drag != nil {
                         transaction.animation = nil
@@ -571,6 +573,7 @@ struct ListsBrowsingView: View {
         switch phase {
         case .began:
             guard let next else { return }
+            dragSession += 1
             dragSidewaysOffset = geometry.sidewaysOffset
             #if os(iOS)
             if previous == nil {
@@ -847,19 +850,27 @@ private extension View {
 }
 
 /// One copy of a view reporting its frame under its own key, which it forgets as it goes so a delayed `.onDisappear`
-/// from an outgoing transition copy never wipes a newer live copy's geometry.
+/// from an outgoing transition copy never wipes a newer live copy's geometry. Restores its last reported frame on
+/// `.onAppear` so popping back to the screen in a `NavigationStack` repopulates geometry even when frames are unchanged.
 private struct ReportsCopyFrame: ViewModifier {
     let space: String
     let report: @MainActor (CGRect, UUID) -> Void
     let remove: @MainActor (UUID) -> Void
     @State private var copy = UUID()
+    @State private var lastFrame: CGRect?
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(space))
             } action: { frame in
+                lastFrame = frame
                 report(frame, copy)
+            }
+            .onAppear {
+                if let lastFrame {
+                    report(lastFrame, copy)
+                }
             }
             .onDisappear { remove(copy) }
     }
