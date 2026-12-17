@@ -684,9 +684,7 @@ struct ListsBrowsingView: View {
                     lastBrowsingBar: lastBrowsingBar,
                     width: barWidth ?? ListsBottomBarLayout.minimumWidth,
                     editProgress: isEditing ? 1 : 0,
-                    reduceMotion: reduceMotion,
-                    send: send,
-                    sendInMotion: sendInMotion
+                    send: send
                 )
                 .frame(width: barWidth, height: .size.control.l)
                 .fixedSize(horizontal: false, vertical: true)
@@ -770,8 +768,8 @@ struct ListsBrowsingView: View {
 /// Pure frame geometry for the iPhone Lists screen's iOS 26+ bottom bar across the browsing ↔ edit transition
 /// (Option 1a: gathering rightward into `[ + ] [ ✓ ]`, #281). All controls share westron's `L` control height
 /// (`.size.control.l`) separated by `.space.withinGroup`; `editProgress` runs from `0` (browsing) to `1` (editing)
-/// and tolerates spring overshoot below `0` or above `1` without letting `search` narrow below `itemSide`.
-struct ListsBottomBarLayout: Equatable, Sendable {
+/// and tolerates spring overshoot below `0` or above `1` without letting `search` narrow below `.size.control.l`.
+struct ListsBottomBarLayout {
     let more: CGRect
     let search: CGRect
     let add: CGRect
@@ -782,16 +780,14 @@ struct ListsBottomBarLayout: Equatable, Sendable {
         CGFloat.size.control.l + .size.control.l + .space.withinGroup
     }
 
-    /// Computes the four control rects inside a bar of `width` and height `itemSide`, mirrored horizontally for
-    /// `.rightToLeft`.
+    /// Computes the four control rects inside a bar of `width` and height `.size.control.l`.
     static func frames(
         width: CGFloat,
         hasMore: Bool,
-        editProgress: Double,
-        layoutDirection: LayoutDirection = .leftToRight,
-        itemSide: CGFloat = .size.control.l,
-        gap: CGFloat = .space.withinGroup
+        editProgress: Double
     ) -> ListsBottomBarLayout {
+        let itemSide = CGFloat.size.control.l
+        let gap = CGFloat.space.withinGroup
         let barWidth = max(0, width)
         let clamped = CGFloat(min(max(editProgress, 0), 1))
         let progress = CGFloat(editProgress)
@@ -809,18 +805,7 @@ struct ListsBottomBarLayout: Equatable, Sendable {
         let add = CGRect(x: addMinX, y: 0, width: itemSide, height: itemSide)
         let done = CGRect(x: barWidth - itemSide, y: 0, width: itemSide, height: itemSide)
 
-        guard layoutDirection == .rightToLeft else {
-            return ListsBottomBarLayout(more: more, search: search, add: add, done: done)
-        }
-        func mirror(_ rect: CGRect) -> CGRect {
-            CGRect(x: barWidth - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
-        }
-        return ListsBottomBarLayout(
-            more: mirror(more),
-            search: mirror(search),
-            add: mirror(add),
-            done: mirror(done)
-        )
+        return ListsBottomBarLayout(more: more, search: search, add: add, done: done)
     }
 }
 
@@ -831,17 +816,21 @@ struct ListsBottomBarLayout: Equatable, Sendable {
 /// `editProgress` (#281).
 @available(iOS 26, *)
 private struct ListsBottomBar: View, Animatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let bar: TaskViewList.Model.Browsing.BottomBar
     let lastBrowsingBar: TaskViewList.Model.Browsing.BrowsingBar?
     let width: CGFloat
     var editProgress: Double
-    let reduceMotion: Bool
     let send: (TaskViewList.UserAction) -> Void
-    let sendInMotion: (TaskViewList.UserAction) -> Void
 
     nonisolated var animatableData: Double {
         get { editProgress }
         set { editProgress = newValue }
+    }
+
+    private func sendInMotion(_ action: TaskViewList.UserAction) {
+        withAnimation(reduceMotion ? .fade : .move) { send(action) }
     }
 
     private var isEditing: Bool {
@@ -868,15 +857,13 @@ private struct ListsBottomBar: View, Animatable {
         let frames = ListsBottomBarLayout.frames(
             width: width,
             hasMore: hasMore,
-            editProgress: editProgress,
-            layoutDirection: .leftToRight
+            editProgress: editProgress
         )
         let searchFrame = reduceMotion
             ? ListsBottomBarLayout.frames(
                 width: width,
                 hasMore: hasMore,
-                editProgress: 0,
-                layoutDirection: .leftToRight
+                editProgress: 0
             ).search
             : frames.search
         let showsSearch = !isEditing || clampedProgress < 1
