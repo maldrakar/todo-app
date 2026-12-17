@@ -1,9 +1,23 @@
 ---
 trigger: model_decision
-description: Read when hand-checking todo-mac via Accessibility/CGEvent or running/debugging local iOS simulator UI walks.
+description: Read when building or testing Apps/Apple from Linux via the ios CLI, running or debugging iOS simulator UI walks/screenshots, or hand-checking todo-mac via Accessibility/CGEvent.
 ---
 
 # macOS App Hand-Checks & Local iOS Simulator Notes
+
+## `ios` CLI Bridge (Linux Container → Mac)
+
+When running inside the Linux workspace container (`uname -s` is `Linux`) and `ios` (`/usr/local/bin/ios`) is on `PATH`, use it to run Xcode builds, tests, and simulator tasks on the connected development Mac:
+
+- `ios devices` — check the Mac connection, list available simulators, and show the selected paired physical iPhone.
+- `ios apple-test` — run `swift test` in `Apps/Apple` on the Mac (`TodoAppleUITests` and `ProjectFileTests`).
+- `ios test [Class[/testMethod]]` — run iOS simulator UI walks (`Apps/Apple/UITests`, e.g. `ios test CardWalks/testListsScreenBottomBarLayout`) on the Mac.
+- `ios build` — build the iOS app for Simulator on the Mac.
+- `ios run` — launch the app in Simulator on the Mac.
+- `ios logs` — stream/read simulator app logs from the Mac.
+- `ios screenshot [png]` — capture a PNG screenshot from Simulator on the Mac.
+
+Simulators on the Mac are a shared resource across concurrent workers, so never run two `ios test` / `ios run` / `ios device` commands concurrently.
 
 ## Local iOS Simulator Runtimes & Walks (`scripts/ui-walks.sh`)
 

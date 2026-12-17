@@ -1,9 +1,23 @@
 ---
 trigger: model_decision
-description: Read when the owner asks to build, sign, or install the iOS app onto their physical iPhone or iPad.
+description: Read when building, signing, or installing the iOS app onto the owner's physical iPhone or iPad (via the ios CLI from Linux or Xcode on macOS).
 ---
 
 # Building and Installing on the Owner's Physical iPhone / iPad
+
+## Primary Path from Linux Container: `ios` CLI Bridge
+
+When running inside the Linux workspace container (`uname -s` is `Linux`) and `ios` (`/usr/local/bin/ios`) is on `PATH`, it bridges directly to Xcode on the connected development Mac:
+
+- `ios devices` — verify the Mac connection, list available simulators, and check the selected paired physical iPhone.
+- `ios device` — sync, build, sign, install, and launch `Todo` (`dev.maldrakar.todo`) on the Mac's paired physical iPhone. Installation succeeds even when the phone is locked; auto-launch requires the iPhone screen to be unlocked.
+- `ios device --build-only` — build and sign without installing or launching.
+
+Do not run `ios device` concurrently with `ios test` or `ios run` on another worker.
+
+## Direct macOS Path (`xcodebuild` + `xcrun devicectl`)
+
+Use these steps in a native macOS shell where `ios` is not present:
 
 - **Device:** Find the connected iPhone's or iPad's UUID with `xcrun devicectl list devices` and use it as `<DEVICE_UUID>` below. An iPhone stays reachable over Wi-Fi (`localNetwork`) after it has been paired by cable once.
 - **Isolation:** Export a clean copy so no worktree is dirtied:

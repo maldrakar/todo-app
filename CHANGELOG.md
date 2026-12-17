@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- Documented the `ios` Mac-bridge CLI utility (`devices`, `device`, `apple-test`, `test`, `build`, `run`, `logs`, `screenshot`) in `.agents/rules/iphone-device-build.md` and `.agents/rules/macos-and-simulator-hand-check.md` so agents running in the Linux container discover it automatically (#283).
+
 - Unified every iOS 26+ Lists screen bottom-bar control (`More`, `Search`, `Add` in both modes, and `Done`) at westron's `L` control size (`.size.control.l`) inside native `.toolbar(placement: .bottomBar)` using a single `GlassEffectContainer(spacing: .space50)` and animated the browsing ↔ edit transition continuously on westron's `.move` spring (`.fade` under Reduce Motion) with Option 1a rightward gathering (#281): `Search` contracts/unfurls smoothly between full width and a compact `L × L` droplet with leading-aligned clipped content and immediate edit-mode accessibility removal, while `Add` keeps one view identity as it glides one slot sideways and transitions between accented and neutral Liquid Glass. Added pure `ListsBottomBarLayout` geometry tests in `ListsScreenEditTests` and uniform size-`L` / neutral edit-`Add` assertions in `CardWalks`.
 
 ### Added
