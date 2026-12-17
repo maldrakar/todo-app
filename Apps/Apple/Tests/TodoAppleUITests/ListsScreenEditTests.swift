@@ -1641,3 +1641,144 @@ private struct PushPopHostView: View {
         return lines
     }
 }
+
+// Pure layout geometry for the iOS 26+ Lists bottom bar across browsing ↔ edit mode (#281).
+
+/// At `editProgress = 0` (browsing rest), with and without `More`, in both LTR and RTL: every control shares westron's
+/// `L` height (`.size.control.l`), `More` and `Add` are square `L × L`, and `Search` spans the exact gap with
+/// `.space.withinGroup` clearance on both sides and no overlap.
+@Test func bottomBarLayoutAtBrowsingRestPlacesUniformLControlsWithAndWithoutMore() {
+    let side = CGFloat.size.control.l
+    let gap = CGFloat.space.withinGroup
+    let width: CGFloat = 362
+
+    for hasMore in [true, false] {
+        let ltr = ListsBottomBarLayout.frames(
+            width: width, hasMore: hasMore, editProgress: 0, layoutDirection: .leftToRight
+        )
+        #expect(ltr.more.size == CGSize(width: side, height: side))
+        #expect(ltr.add.size == CGSize(width: side, height: side))
+        #expect(ltr.done.size == CGSize(width: side, height: side))
+        #expect(ltr.search.height == side)
+        #expect(abs(ltr.add.maxX - width) < 0.001)
+        #expect(abs((ltr.add.minX - ltr.search.maxX) - gap) < 0.001)
+        if hasMore {
+            #expect(abs(ltr.more.minX) < 0.001)
+            #expect(abs((ltr.search.minX - ltr.more.maxX) - gap) < 0.001)
+            #expect(ltr.more.maxX < ltr.search.minX)
+        } else {
+            #expect(abs(ltr.search.minX) < 0.001)
+        }
+        #expect(ltr.search.maxX < ltr.add.minX)
+
+        let rtl = ListsBottomBarLayout.frames(
+            width: width, hasMore: hasMore, editProgress: 0, layoutDirection: .rightToLeft
+        )
+        #expect(rtl.more.size == CGSize(width: side, height: side))
+        #expect(rtl.add.size == CGSize(width: side, height: side))
+        #expect(rtl.search.height == side)
+        #expect(abs(rtl.add.minX) < 0.001)
+        #expect(abs((rtl.search.minX - rtl.add.maxX) - gap) < 0.001)
+        if hasMore {
+            #expect(abs(rtl.more.maxX - width) < 0.001)
+            #expect(abs((rtl.more.minX - rtl.search.maxX) - gap) < 0.001)
+            #expect(rtl.search.maxX < rtl.more.minX)
+        } else {
+            #expect(abs(rtl.search.maxX - width) < 0.001)
+        }
+        #expect(rtl.add.maxX < rtl.search.minX)
+    }
+}
+
+/// At `editProgress = 0.5` (mid-transition), `Search` contracts strictly between its full browsing width and `L`, its
+/// leading edge moves rightward in LTR (and leftward in RTL) while keeping `.space.withinGroup` clearance from `Add`,
+/// and `Add` keeps exact `L × L` size halfway between its browsing and edit positions.
+@Test func bottomBarLayoutAtMidTransitionContractsSearchRightwardAndGlidesAdd() {
+    let side = CGFloat.size.control.l
+    let gap = CGFloat.space.withinGroup
+    let width: CGFloat = 362
+
+    for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+        let browsing = ListsBottomBarLayout.frames(
+            width: width, hasMore: true, editProgress: 0, layoutDirection: direction
+        )
+        let mid = ListsBottomBarLayout.frames(
+            width: width, hasMore: true, editProgress: 0.5, layoutDirection: direction
+        )
+        let editing = ListsBottomBarLayout.frames(
+            width: width, hasMore: true, editProgress: 1, layoutDirection: direction
+        )
+
+        #expect(mid.search.height == side)
+        #expect(mid.search.width > side && mid.search.width < browsing.search.width)
+        #expect(mid.add.size == CGSize(width: side, height: side))
+        #expect(abs(mid.add.minX - (browsing.add.minX + editing.add.minX) / 2) < 0.001)
+
+        if direction == .leftToRight {
+            #expect(mid.search.minX > browsing.search.minX)
+            #expect(mid.search.maxX <= mid.add.minX - gap + 0.001)
+        } else {
+            #expect(mid.search.maxX < browsing.search.maxX)
+            #expect(mid.search.minX >= mid.add.maxX + gap - 0.001)
+        }
+    }
+}
+
+/// At `editProgress = 1` (editing rest), `Add` and `Done` are both `L × L`, separated by `.space.withinGroup`, in the
+/// trailing half of the bar, and `Search` has contracted down to an `L × L` droplet.
+@Test func bottomBarLayoutAtEditingRestPlacesAddAndDoneInTrailingHalf() {
+    let side = CGFloat.size.control.l
+    let gap = CGFloat.space.withinGroup
+    let width: CGFloat = 362
+
+    let ltr = ListsBottomBarLayout.frames(
+        width: width, hasMore: true, editProgress: 1, layoutDirection: .leftToRight
+    )
+    #expect(ltr.add.size == CGSize(width: side, height: side))
+    #expect(ltr.done.size == CGSize(width: side, height: side))
+    #expect(ltr.search.size == CGSize(width: side, height: side))
+    #expect(abs(ltr.done.maxX - width) < 0.001)
+    #expect(abs((ltr.done.minX - ltr.add.maxX) - gap) < 0.001)
+    #expect(ltr.add.minX > width / 2)
+
+    let rtl = ListsBottomBarLayout.frames(
+        width: width, hasMore: true, editProgress: 1, layoutDirection: .rightToLeft
+    )
+    #expect(rtl.add.size == CGSize(width: side, height: side))
+    #expect(rtl.done.size == CGSize(width: side, height: side))
+    #expect(rtl.search.size == CGSize(width: side, height: side))
+    #expect(abs(rtl.done.minX) < 0.001)
+    #expect(abs((rtl.add.minX - rtl.done.maxX) - gap) < 0.001)
+    #expect(rtl.add.maxX < width / 2)
+}
+
+/// Spring overshoot (`-0.08` and `1.08`) and degenerate widths never let `Search` narrow below `L`, overlap `Add`, or
+/// produce non-finite rects.
+@Test func bottomBarLayoutClampsSearchWidthUnderSpringOvershootAndNarrowWidths() {
+    let side = CGFloat.size.control.l
+    let gap = CGFloat.space.withinGroup
+    let width: CGFloat = 362
+
+    for progress in [-0.08, 1.08] {
+        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+            let frames = ListsBottomBarLayout.frames(
+                width: width, hasMore: true, editProgress: progress, layoutDirection: direction
+            )
+            #expect(frames.search.width >= side)
+            #expect(frames.search.height == side)
+            #expect(frames.add.size == CGSize(width: side, height: side))
+            if direction == .leftToRight {
+                #expect(frames.search.maxX <= frames.add.minX - gap + 0.001)
+            } else {
+                #expect(frames.search.minX >= frames.add.maxX + gap - 0.001)
+            }
+        }
+    }
+
+    for narrowWidth in [CGFloat(0), ListsBottomBarLayout.minimumWidth] {
+        let frames = ListsBottomBarLayout.frames(width: narrowWidth, hasMore: true, editProgress: 0.5)
+        #expect(frames.search.width >= side)
+        #expect(frames.search.height == side)
+        #expect(frames.add.minX.isFinite && frames.search.minX.isFinite)
+    }
+}

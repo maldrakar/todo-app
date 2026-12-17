@@ -181,12 +181,24 @@ final class CardWalks: Walk {
         XCTAssertTrue(add.waitForExistence(timeout: 2), "Lists screen shows no Add button")
         XCTAssertTrue(more.waitForExistence(timeout: 2), "Lists screen shows no More button")
         XCTAssertGreaterThanOrEqual(
-            add.frame.height, 44,
-            "Add button height \(add.frame.height) is below the 44pt minimum target (More height is \(more.frame.height))"
+            add.frame.height, 48,
+            "Add button height \(add.frame.height) is below westron size L (More height is \(more.frame.height))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            more.frame.height, 48,
+            "More button height \(more.frame.height) is below westron size L (Add height is \(add.frame.height))"
+        )
+        XCTAssertEqual(
+            add.frame.height, more.frame.height, accuracy: 3,
+            "Add (\(add.frame.size)) and More (\(more.frame.size)) heights do not match"
         )
         XCTAssertEqual(
             add.frame.width, add.frame.height, accuracy: 3,
             "Add button \(add.frame.size) is not circular"
+        )
+        XCTAssertEqual(
+            more.frame.width, more.frame.height, accuracy: 3,
+            "More button \(more.frame.size) is not circular"
         )
         let addRGB = try backgroundRGB(of: add, named: "Add")
         let moreRGB = try backgroundRGB(of: more, named: "More")
@@ -356,10 +368,36 @@ final class CardWalks: Walk {
             "Add is not aligned with Done (\(phase)): \(frames)", file: file, line: line
         )
         if #available(iOS 26, *) {
+            XCTAssertGreaterThanOrEqual(
+                done.frame.height, 48,
+                "Done height \(done.frame.height) is below westron size L (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                add.frame.height, done.frame.height, accuracy: 3,
+                "Add and Done heights do not match (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                add.frame.width, done.frame.width, accuracy: 3,
+                "Add and Done widths do not match (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                add.frame.width, add.frame.height, accuracy: 3,
+                "Edit Add \(add.frame.size) is not circular (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                done.frame.width, done.frame.height, accuracy: 3,
+                "Done \(done.frame.size) is not circular (\(phase)): \(frames)", file: file, line: line
+            )
             let doneRGB = try backgroundRGB(of: done, named: "Done")
             XCTAssertGreaterThan(
                 Int(doneRGB.b) - Int(doneRGB.r), 40,
                 "Done's background is not the accent (\(phase)), sampled rgb=\(doneRGB): \(frames)", file: file, line: line
+            )
+            let addRGB = try backgroundRGB(of: add, named: "Add")
+            XCTAssertLessThan(
+                abs(Int(addRGB.b) - Int(addRGB.r)), 25,
+                "Edit Add's background is not neutral glass (\(phase)), sampled rgb=\(addRGB): \(frames)",
+                file: file, line: line
             )
         }
     }
@@ -418,6 +456,20 @@ final class CardWalks: Walk {
             search.frame.width, screenWidth * 0.5,
             "Search does not span the majority of the bar width (\(phase)): \(frames)", file: file, line: line
         )
+        if #available(iOS 26, *) {
+            XCTAssertGreaterThanOrEqual(
+                add.frame.height, 48,
+                "Add height \(add.frame.height) is below westron size L (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                more.frame.height, add.frame.height, accuracy: 3,
+                "More and Add heights do not match (\(phase)): \(frames)", file: file, line: line
+            )
+            XCTAssertEqual(
+                search.frame.height, add.frame.height, accuracy: 3,
+                "Search and Add heights do not match (\(phase)): \(frames)", file: file, line: line
+            )
+        }
         return frames
     }
 
