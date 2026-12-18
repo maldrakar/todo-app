@@ -813,6 +813,7 @@ private struct ListsBottomBar: View {
                 trailingPrimaryButton
             }
             .frame(maxWidth: .infinity, minHeight: .size.control.l, maxHeight: .size.control.l)
+            .foregroundStyle(.text.primary)
         }
         .animation(barAnimation, value: isEditing)
     }
