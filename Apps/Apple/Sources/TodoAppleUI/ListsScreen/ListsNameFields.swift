@@ -104,21 +104,12 @@ struct ListsListNameRow: View {
 /// ring around it.
 struct ListsAreaNameLine: View {
     private let field: TaskViewList.Model.Browsing.Field
-    private let animateFromRow: Bool
-    private let onFieldSizeChange: ((CGSize) -> Void)?
     private let send: (TaskViewList.UserAction) -> Void
 
     @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
 
-    init(
-        _ field: TaskViewList.Model.Browsing.Field,
-        animateFromRow: Bool = false,
-        onFieldSizeChange: ((CGSize) -> Void)? = nil,
-        send: @escaping (TaskViewList.UserAction) -> Void
-    ) {
+    init(_ field: TaskViewList.Model.Browsing.Field, send: @escaping (TaskViewList.UserAction) -> Void) {
         self.field = field
-        self.animateFromRow = animateFromRow
-        self.onFieldSizeChange = onFieldSizeChange
         self.send = send
     }
 
@@ -126,12 +117,9 @@ struct ListsAreaNameLine: View {
         ListsRowSpacingReader { spacing in
             HStack(alignment: .center, spacing: .space150) {
                 ListsHuggingWidth {
-                    ListsNameField(field, style: .inline(animateFromRow: animateFromRow), send: send)
+                    ListsNameField(field, style: .inline, send: send)
                         .textRole(.heading.overline)
                         .foregroundStyle(.text.secondary)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                            onFieldSizeChange?(size)
-                        }
                 }
                 .frame(minWidth: .size.target.minimum, alignment: .leading)
                 .layoutPriority(1)
@@ -171,19 +159,6 @@ struct ListsFramedFieldFocusRing: View {
         Capsule(style: .continuous)
             .strokeBorder(.border.focus, lineWidth: .stroke.focus)
             .padding(-.stroke.focus)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Focus ring around an inline area name field (`space.100` across, `space.50` up and down, `radius.control` corners),
-/// shared by live and departing states (#287).
-struct ListsInlineFieldFocusRing: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: .radius.control, style: .continuous)
-            .strokeBorder(.border.focus, lineWidth: .stroke.focus)
-            .padding(.horizontal, -.space100)
-            .padding(.vertical, -.space50)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -244,16 +219,20 @@ private struct ListsHuggingWidth: Layout {
 /// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
 /// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
 /// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. When
-/// entering from an existing row (`animateFromRow == true`), the framed surface blooms its capsule and focus ring on
-/// `.fade` while gliding its text from `0` to `.space150` on `.toggle` (no horizontal travel under Reduce Motion; #287).
+/// entering from an existing list row (`animateFromRow == true`), the piloted framed surface matches `WestronUI`'s
+/// `.framed` size `.m` metrics (`.space250` horizontal padding, no single-line vertical padding, `.size.control.m`
+/// minimum height, `.size.target.minimum` vertical hit area, disabled opacity) while blooming its capsule and focus
+/// ring on `.fade` and gliding its text from `0` to `.space250` on `.toggle` (no horizontal travel under Reduce Motion;
+/// #287). Inline area fields use `WestronUI`'s `.textFieldStyle(.inline)` directly.
 private struct ListsNameField: View {
     enum Style {
         case framed(animateFromRow: Bool)
-        case inline(animateFromRow: Bool)
+        case inline
 
         var animateFromRow: Bool {
             switch self {
-            case .framed(let animate), .inline(let animate): animate
+            case .framed(let animate): animate
+            case .inline: false
             }
         }
     }
@@ -264,7 +243,8 @@ private struct ListsNameField: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space150
+    @Environment(\.isEnabled) private var isEnabled
+    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space250
 
     /// Whether the caret is in this field, which only the view can know.
     @FocusState private var isFocused: Bool
@@ -276,6 +256,9 @@ private struct ListsNameField: View {
 
     /// Whether the entry transition from an existing row has reached its resting open-field pose.
     @State private var hasEntered: Bool
+
+    /// Drawn capsule height measured so the vertical hit area expands to `.size.target.minimum` without changing layout.
+    @State private var drawnHeight: CGFloat = 0
 
     /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
     @State private var typed: TypedText
@@ -296,6 +279,10 @@ private struct ListsNameField: View {
         hasEntered && isFocused
     }
 
+    private var hitAreaExtra: CGFloat {
+        max(0, (.size.target.minimum - drawnHeight) / 2)
+    }
+
     var body: some View {
         let textField = TextField(
             field.accessibilityLabel,
@@ -304,7 +291,6 @@ private struct ListsNameField: View {
             }),
             prompt: Text(field.placeholder)
         )
-        .textFieldStyle(.plain)
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         .onSubmit {
@@ -343,19 +329,24 @@ private struct ListsNameField: View {
         case .framed:
             framedSurface(textField)
         case .inline:
-            inlineSurface(textField)
+            textField
+                .textFieldStyle(.inline)
         }
     }
 
-    private func framedSurface(_ textField: some View) -> some View {
+    @ViewBuilder private func framedSurface(_ textField: some View) -> some View {
+        #if os(watchOS)
         textField
+            .textFieldStyle(.framed)
+        #else
+        textField
+            .textFieldStyle(.plain)
             .textRole(.body.regular)
             .foregroundStyle(.text.primary)
             .padding(.leading, (hasEntered || reduceMotion) ? fieldHorizontalPadding : 0)
             .animation(reduceMotion ? nil : .toggle, value: hasEntered)
             .padding(.trailing, fieldHorizontalPadding)
-            .padding(.vertical, .space50)
-            .frame(maxWidth: .infinity, minHeight: .size.control.m, alignment: .leading)
+            .frame(minHeight: .size.control.m)
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 ListsFramedFieldCapsule(isIncreasedContrast: contrast == .increased)
@@ -367,17 +358,12 @@ private struct ListsNameField: View {
                     .opacity(showsFocusRing ? 1 : 0)
                     .animation(.fade, value: showsFocusRing)
             }
-            .contentShape(Capsule(style: .continuous))
-            .onTapGesture { isFocused = true }
-    }
-
-    private func inlineSurface(_ textField: some View) -> some View {
-        textField
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay {
-                ListsInlineFieldFocusRing()
-                    .opacity(showsFocusRing ? 1 : 0)
-                    .animation(.fade, value: showsFocusRing)
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawnHeight = $0 }
+            .padding(.vertical, hitAreaExtra)
+            .contentShape(.interaction, Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { isFocused = true })
+            .padding(.vertical, -hitAreaExtra)
+            .opacity(isEnabled ? 1 : .opacity.disabled)
+        #endif
     }
 }

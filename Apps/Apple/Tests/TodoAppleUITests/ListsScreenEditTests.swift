@@ -174,15 +174,19 @@ extension TypingInAWindow {
             return false
         }, "committed area label is live immediately on exit")
 
-        // 4. `animateFromRow: true` and `animateFromRow: false` place `IconTile` at the exact same leading X.
+        // 4. `ListsListNameRow(animateFromRow: true)` matches `WestronUI.ListRow`'s `IconTile` leading X, and its
+        //    resting text field matches `WestronUI`'s `.textFieldStyle(.framed)` leading text X (`.space250` parity).
         await screen.send(.renameMenuItemChosen(BuiltInTaskViews.today))
         let listField = try #require(screen.model.browsing.items.lazy.compactMap { item -> TaskViewList.Model.Browsing.ListField? in
             if item.id == BuiltInTaskViews.today, case .listField(let field) = item.kind { return field }
             return nil
         }.first)
-        func renderTileX(animateFromRow: Bool) throws -> Int {
+        func renderTileX(of view: some View) throws -> Int {
             let pic = try Picture(
-                rendering: ListsListNameRow(listField, animateFromRow: animateFromRow, send: { _ in })
+                rendering: view
+                    .listRowPinsTrailing()
+                    .disclosureAlignsLeaves()
+                    .disclosureGroupStyle(.chevron)
                     .frame(width: 376, alignment: .leading)
                     .padding(.vertical, 8)
                     .background(.background.canvas)
@@ -192,11 +196,61 @@ extension TypingInAWindow {
             )
             return try #require(pic.leadingChromaticX(y: 4..<56))
         }
-        let openTileX = try renderTileX(animateFromRow: false)
-        let animatedTileX = try renderTileX(animateFromRow: true)
+        let listRowTileX = try renderTileX(of: WestronUI.ListRow(level: listField.level, action: {}) {
+            Text("renamed")
+        } leading: {
+            IconTile(listField.icon).category(listField.category)
+        })
+        let animatedFieldTileX = try renderTileX(of: ListsListNameRow(listField, animateFromRow: true, send: { _ in }))
         #expect(
-            abs(animatedTileX - openTileX) <= 1,
-            "animateFromRow shifted IconTile X from \(openTileX) to \(animatedTileX)"
+            abs(animatedFieldTileX - listRowTileX) <= 1,
+            "ListsListNameRow(animateFromRow: true) IconTile X (\(animatedFieldTileX)) drifted from ListRow (\(listRowTileX))"
+        )
+
+        func hostedTextFieldMinX(of view: some View) throws -> CGFloat {
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: 392, height: 80), styleMask: [.borderless],
+                backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view.frame(width: 392))
+            window.orderFront(nil)
+            defer { window.close() }
+            for _ in 0..<10 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            var stack: [NSView] = window.contentView.map { [$0] } ?? []
+            while let view = stack.popLast() {
+                if let field = view as? NSTextField, field.isEditable {
+                    return field.convert(field.bounds, to: nil).minX
+                }
+                stack.append(contentsOf: view.subviews)
+            }
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let westronReferenceRow = ListsRowSpacingReader { spacing in
+            HStack(alignment: .firstTextBaseline, spacing: spacing.gap) {
+                IconTile(listField.icon)
+                    .category(listField.category)
+                    .textRole(.body.regular)
+                TextField(
+                    listField.field.accessibilityLabel,
+                    text: .constant(listField.field.text),
+                    prompt: Text(listField.field.placeholder)
+                )
+                .textFieldStyle(.framed)
+                .frame(minWidth: .size.target.minimum)
+            }
+            .padding(.leading, spacing.padding + CGFloat(listField.level) * spacing.indent)
+            .padding(.trailing, spacing.padding)
+            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+        }
+        let pilotTextX = try hostedTextFieldMinX(of: ListsListNameRow(listField, send: { _ in }))
+        let westronTextX = try hostedTextFieldMinX(of: westronReferenceRow)
+        #expect(
+            abs(pilotTextX - westronTextX) <= 1,
+            "resting ListsListNameRow text minX (\(pilotTextX)) drifted from WestronUI .framed (\(westronTextX))"
         )
     }
 }

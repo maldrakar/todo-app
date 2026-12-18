@@ -139,17 +139,22 @@ struct ListsBrowsingView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onAppear { revealInitial(browsing.renaming, with: scroller) }
+                .onAppear { reveal(browsing.renaming, with: scroller) }
                 .onChange(of: browsing.renaming) { _, id in
                     guard let id else {
                         revealedRenaming = nil
                         return
                     }
-                    revealInitial(id, with: scroller)
+                    reveal(id, with: scroller)
                 }
-                .onChange(of: viewport) {
-                    if let id = browsing.renaming, revealedRenaming != id {
-                        revealInitial(id, with: scroller)
+                .onChange(of: viewport) { oldViewport, newViewport in
+                    guard let id = browsing.renaming, newViewport.height > 0 else { return }
+                    let needsInitialReveal = revealedRenaming != id
+                    let heightShrank = oldViewport.height > 0 && newViewport.height < oldViewport.height
+                    let widthChangedWhileWide =
+                        newViewport.width != oldViewport.width && (naturalRowWidths[id] ?? 0) > newViewport.width
+                    if needsInitialReveal || heightShrank || widthChangedWhileWide {
+                        reveal(id, with: scroller)
                     }
                 }
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
@@ -166,12 +171,14 @@ struct ListsBrowsingView: View {
     /// row, to the middle of the screen, which a row of the lazy stack not yet made is scrolled to as well, the field
     /// made as it comes into sight. A field's row is as wide as the screen, and its field near its leading edge, so the
     /// scroll brings that edge to the tree's leading edge, and a field on a row already on screen with that edge in
-    /// sight, one a row's menu opened, stays where it is. Where a deep level pushes the field past the screen's edge,
-    /// its row is as wide as its indent and its field need, wider than the screen, and the scroll brings the row's
-    /// trailing edge, the field's end, into sight, again as the row is laid out and as it grows with what is typed. A
-    /// scroll to the row with no anchor slid a tree wider than the screen sideways to its end, since such a row is never
-    /// wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
-    private func revealInitial(_ id: ViewID?, with scroller: ScrollViewProxy) {
+    /// sight, one a row's menu opened, stays where it is (also when the keyboard shrinks `viewport.height` while the
+    /// row remains uncovered; if the keyboard covers a lower-half row, `shows` turns false and reveals it). Where a
+    /// deep level pushes the field past the screen's edge, its row is as wide as its indent and its field need, wider
+    /// than the screen, and the scroll brings the row's trailing edge, the field's end, into sight, again as the row is
+    /// laid out and as it grows with what is typed. A scroll to the row with no anchor slid a tree wider than the
+    /// screen sideways to its end, since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator,
+    /// 2026-10-29).
+    private func reveal(_ id: ViewID?, with scroller: ScrollViewProxy) {
         guard let id, viewport.height > 0 else { return }
         revealedRenaming = id
         let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
@@ -1212,7 +1219,7 @@ private struct ListsBrowsingListItem: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space150
+    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space250
 
     /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
     /// their field pose while existing rows animate into the capsule from their resting text alignment.
@@ -1378,8 +1385,8 @@ private struct ListsBrowsingListItem: View {
 }
 
 /// Persistent per-area row across `.area`, `.areaRow`, and `.areaField`: keeps `WestronUI.Rule` continuous without
-/// blinking the row out, fading the inline focus chrome in on `.fade` and out on `.leave` while edit mode's trailing
-/// grip fades in cleanly on `.fade` (#287).
+/// blinking the row out, using genuine `WestronUI` `.textFieldStyle(.inline)` for editing while fading edit mode's
+/// trailing grip in cleanly on `.fade` on exit (#287).
 private struct ListsBrowsingAreaItem: View {
     enum Kind {
         case rule(TaskViewList.Model.Browsing.AreaRule)
@@ -1401,13 +1408,7 @@ private struct ListsBrowsingAreaItem: View {
     private let geometry: ListsBrowsingDrag.Geometry
     private let send: (TaskViewList.UserAction) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var sawRow: Bool
     @State private var isExitPoseActive: Bool
-    @State private var showDepartingFocusRing: Bool
-    @State private var exitToken: UInt64 = 0
-    @State private var measuredFieldSize: CGSize = .zero
 
     init(
         id: ViewID,
@@ -1429,9 +1430,7 @@ private struct ListsBrowsingAreaItem: View {
         self.treeSpace = treeSpace
         self.geometry = geometry
         self.send = send
-        _sawRow = State(initialValue: !kind.isField)
         _isExitPoseActive = State(initialValue: kind.isField)
-        _showDepartingFocusRing = State(initialValue: kind.isField)
     }
 
     var body: some View {
@@ -1439,51 +1438,24 @@ private struct ListsBrowsingAreaItem: View {
             switch kind {
             case .rule(let rule):
                 areaRule(rule)
-                    .overlay(alignment: .leading) { departingFocusRing }
                     .transition(.identity)
             case .row(let row):
                 areaRow(row)
-                    .overlay(alignment: .leading) { departingFocusRing }
                     .transition(.identity)
             case .field(let field):
-                ListsAreaNameLine(
-                    field,
-                    animateFromRow: sawRow,
-                    onFieldSizeChange: { measuredFieldSize = $0 },
-                    send: send
-                )
-                .frame(width: screenRowWidth, alignment: .leading)
-                .transition(.identity)
+                ListsAreaNameLine(field, send: send)
+                    .frame(width: screenRowWidth, alignment: .leading)
+                    .transition(.identity)
             }
         }
         .onChange(of: kind.isField) { wasField, isField in
             if isField {
-                exitToken += 1
                 isExitPoseActive = true
-                showDepartingFocusRing = true
             } else if wasField {
-                sawRow = true
-                let token = exitToken + 1
-                exitToken = token
-                var transaction = Transaction(animation: reduceMotion ? .fade : .leave)
-                transaction.addAnimationCompletion {
-                    if exitToken == token {
-                        showDepartingFocusRing = false
-                    }
-                }
-                withTransaction(transaction) {
+                withAnimation(.fade) {
                     isExitPoseActive = false
                 }
             }
-        }
-    }
-
-    @ViewBuilder private var departingFocusRing: some View {
-        if showDepartingFocusRing, measuredFieldSize.width > 0, measuredFieldSize.height > 0 {
-            ListsInlineFieldFocusRing()
-                .frame(width: measuredFieldSize.width, height: measuredFieldSize.height)
-                .padding(.leading, spacing.padding)
-                .opacity(isExitPoseActive ? 1 : 0)
         }
     }
 
