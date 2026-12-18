@@ -26,6 +26,10 @@ struct ListsBrowsingView: View {
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
 
+    /// The last `browsing.renaming` id scrolled into sight, so software keyboard viewport resizes on iOS do not
+    /// re-fire competing `.move` `scrollTo` animations against UIKit's native keyboard-avoidance scroll (#287).
+    @State private var revealedRenaming: ViewID?
+
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
     @State private var drag: ListsBrowsingDrag?
 
@@ -84,7 +88,10 @@ struct ListsBrowsingView: View {
                 settleTask?.cancel()
                 settleTask = nil
             }
-            .background(.background.canvas)
+            .background {
+                Color(.background.canvas)
+                    .ignoresSafeArea()
+            }
             .foregroundStyle(.text.primary)
             .textRole(.body.regular)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -105,10 +112,16 @@ struct ListsBrowsingView: View {
     }
 
     /// Structural state of the tree that drives westron motion — changes on mode switch, reorder, insert/delete,
-    /// collapse/expand, field open/close, and refusal display, never on keystrokes inside an open field.
+    /// collapse/expand, and refusal display, never on inline rename open/close or keystrokes inside an open field
+    /// (#287).
     private struct TreeMotion: Equatable {
-        let entries: [ListsBrowsingDrag.Entry]
-        let renaming: ViewID?
+        struct Row: Equatable {
+            let id: ViewID
+            let depth: Int
+            let isArea: Bool
+        }
+
+        let rows: [Row]
         let isEditing: Bool
         let hasFieldError: Bool
     }
@@ -126,11 +139,24 @@ struct ListsBrowsingView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onAppear { reveal(browsing.renaming, with: scroller) }
-                .onChange(of: browsing.renaming) { _, id in reveal(id, with: scroller) }
-                .onChange(of: viewport) { reveal(browsing.renaming, with: scroller) }
+                .onAppear { revealInitial(browsing.renaming, with: scroller) }
+                .onChange(of: browsing.renaming) { _, id in
+                    guard let id else {
+                        revealedRenaming = nil
+                        return
+                    }
+                    revealInitial(id, with: scroller)
+                }
+                .onChange(of: viewport) {
+                    if let id = browsing.renaming, revealedRenaming != id {
+                        revealInitial(id, with: scroller)
+                    }
+                }
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
-                    reveal(browsing.renaming, with: scroller)
+                    if let id = browsing.renaming, viewport.height > 0, (naturalRowWidths[id] ?? 0) > viewport.width {
+                        revealedRenaming = id
+                        scrollToRenaming(id, isWide: true, with: scroller)
+                    }
                 }
             }
         }
@@ -145,11 +171,16 @@ struct ListsBrowsingView: View {
     /// trailing edge, the field's end, into sight, again as the row is laid out and as it grows with what is typed. A
     /// scroll to the row with no anchor slid a tree wider than the screen sideways to its end, since such a row is never
     /// wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
-    private func reveal(_ id: ViewID?, with scroller: ScrollViewProxy) {
+    private func revealInitial(_ id: ViewID?, with scroller: ScrollViewProxy) {
         guard let id, viewport.height > 0 else { return }
-        let isWide = naturalRowWidths[id] ?? 0 > viewport.width
+        revealedRenaming = id
+        let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
         if !isWide, let frame = geometry.frames[id],
            geometry.shows(frame, in: viewport.height, layoutDirection: layoutDirection) { return }
+        scrollToRenaming(id, isWide: isWide, with: scroller)
+    }
+
+    private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
         #if os(iOS)
         withAnimation(reduceMotion ? nil : .move) {
             scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: isWide ? .trailing : .leading)
@@ -220,14 +251,13 @@ struct ListsBrowsingView: View {
             drag?.drawn(browsing.items, among: entries)
             ?? browsing.items.map { ListsBrowsingDrag.Drawn(id: .row($0.id), row: $0) }
         let treeMotion = TreeMotion(
-            entries: entries,
-            renaming: browsing.renaming,
+            rows: entries.map { TreeMotion.Row(id: $0.id, depth: $0.depth, isArea: $0.isArea) },
             isEditing: isEditing,
             hasFieldError: ListsBrowsingDrag.hasFieldError(in: browsing.items)
         )
         let rows = ForEach(drawn) { drawnItem in
             if let item = drawnItem.row {
-                self.item(item, widens: widens, screenRowWidth: screenRowWidth)
+                self.item(item, widens: widens, screenRowWidth: screenRowWidth, spacing: spacing)
                     .opacity(settling?.id == item.id ? 0 : 1)
             } else if let drag {
                 openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
@@ -319,45 +349,66 @@ struct ListsBrowsingView: View {
             .transition(.identity)
     }
 
-    /// One row of the tree, through the one switch over its kinds, every case drawn and none by `default`
-    /// (`docs/style.md`, "Views"). Each row reports its frame as it is drawn, inside the gap above an area, so that the
-    /// drag lifts a row only from the row itself and holds its card where the finger took it. A name field's row is as
-    /// wide as the screen, a list's wider only where its indent and its field need it.
+    /// Persistent row dispatch over the tree's `Kind` enum (every case mapped exhaustively with no `default`;
+    /// `docs/style.md`, "Views"), grouping `.list`/`.listField` into one persistent SwiftUI branch and
+    /// `.area`/`.areaRow`/`.areaField` into one persistent SwiftUI branch per `item.id` so inline rename transitions
+    /// keep per-row identity and never flash blank canvas (#287).
+    private enum RowSlot {
+        case list(ListsBrowsingListItem.Kind)
+        case area(ListsBrowsingAreaItem.Kind)
+
+        init(_ kind: TaskViewList.Model.Browsing.Kind) {
+            switch kind {
+            case .area(let rule): self = .area(.rule(rule))
+            case .areaRow(let row): self = .area(.row(row))
+            case .areaField(let field): self = .area(.field(field))
+            case .list(let list): self = .list(.row(list))
+            case .listField(let list): self = .list(.field(list))
+            }
+        }
+    }
+
+    /// One row of the tree. Each row reports its frame as it is drawn, inside the gap above an area, so that the drag
+    /// lifts a row only from the row itself and holds its card where the finger took it. A name field's row is as wide
+    /// as the screen, a list's wider only where its indent and its field need it.
     @ViewBuilder private func item(
-        _ item: TaskViewList.Model.Browsing.Item, widens: Bool, screenRowWidth: CGFloat?
+        _ item: TaskViewList.Model.Browsing.Item,
+        widens: Bool,
+        screenRowWidth: CGFloat?,
+        spacing: ListsRowSpacing
     ) -> some View {
         let rowTransition: AnyTransition = browsing.dragsRows ? .identity : .opacity
-        switch item.kind {
-        case .area(let rule):
-            areaRule(rule)
-                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
-                .padding(.top, .space.betweenGroups)
-                .transition(rowTransition)
-        case .areaRow(let row):
-            areaRow(row, id: item.id)
-                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
-                .padding(.top, .space.betweenGroups)
-                .transition(rowTransition)
+        switch RowSlot(item.kind) {
+        case .area(let area):
+            ListsBrowsingAreaItem(
+                id: item.id,
+                kind: area,
+                screenRowWidth: screenRowWidth,
+                areaPaddingVertical: areaPaddingVertical,
+                spacing: spacing,
+                isDragging: drag != nil,
+                treeSpace: Self.treeSpace,
+                geometry: geometry,
+                send: send
+            )
+            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
+            .padding(.top, .space.betweenGroups)
+            .transition(rowTransition)
         case .list(let list):
-            NaturalMinWidth(enabled: widens) {
-                listRow(list, id: item.id)
+            NaturalMinWidth(enabled: widens, minimum: list.isField ? screenRowWidth : nil) {
+                ListsBrowsingListItem(
+                    id: item.id,
+                    kind: list,
+                    spacing: spacing,
+                    isDragging: drag != nil,
+                    treeSpace: Self.treeSpace,
+                    geometry: geometry,
+                    send: send
+                )
                 naturalWidthProbe(of: item.id)
             }
             .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
             .transition(rowTransition)
-        case .listField(let list):
-            NaturalMinWidth(enabled: widens, minimum: screenRowWidth) {
-                ListsListNameRow(list, send: send)
-                naturalWidthProbe(of: item.id)
-            }
-            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
-            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-        case .areaField(let field):
-            ListsAreaNameLine(field, send: send)
-                .frame(width: screenRowWidth, alignment: .leading)
-                .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
-                .padding(.top, .space.betweenGroups)
-                .transition(.asymmetric(insertion: .opacity, removal: .identity))
         }
     }
 
@@ -378,101 +429,6 @@ struct ListsBrowsingView: View {
                     naturalRowWidths.removeValue(forKey: id)
                 }
             }
-    }
-
-    private func areaRule(_ rule: TaskViewList.Model.Browsing.AreaRule) -> some View {
-        ListsRowSpacingReader { spacing in
-            Group {
-                if let label = rule.label {
-                    WestronUI.Rule(label)
-                } else {
-                    WestronUI.Rule()
-                }
-            }
-            .padding(.horizontal, spacing.padding)
-            .padding(.vertical, areaPaddingVertical)
-            .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
-            .contentShape(Rectangle())
-            .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
-        }
-    }
-
-    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the decorative grip
-    /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
-    /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
-    /// stub.
-    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow, id: ViewID) -> some View {
-        WestronUI.ListRow(level: 0, action: {
-            guard drag == nil else { return }
-            send(row.selectAction)
-        }) {
-            WestronUI.Rule(row.label)
-        } trailing: {
-            WestronUI.Icon(.grip)
-                .foregroundStyle(.icon.tertiary)
-                .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
-        }
-        .listRowPinsTrailing(false)
-    }
-
-    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
-        #if !os(watchOS)
-        if let toggleAction = list.toggleAction {
-            DisclosureGroup(
-                isExpanded: Binding(
-                    get: { list.isExpanded },
-                    set: { expanded in
-                        if expanded != list.isExpanded {
-                            send(toggleAction)
-                        }
-                    }
-                )
-            ) {
-                EmptyView()
-            } label: {
-                row(list, id: id)
-            }
-        } else {
-            row(list, id: id)
-        }
-        #else
-        row(list, id: id)
-        #endif
-    }
-
-    private func row(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
-        rowContent(list, id: id)
-            .selected(list.isSelected)
-            .modifier(BrowsingContextMenu(menu: list.menu, send: send))
-    }
-
-    private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem, id: ViewID) -> some View {
-        WestronUI.ListRow(level: list.level, action: {
-            guard drag == nil else { return }
-            send(list.selectAction)
-        }) {
-            Text(list.title)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-        } leading: {
-            IconTile(list.icon)
-                .category(list.category)
-        } trailing: {
-            ZStack {
-                if let count = list.count {
-                    Text(count)
-                        .textRole(.subheadline.regular)
-                        .foregroundStyle(.text.secondary)
-                        .transition(.opacity)
-                } else if list.showsGrip {
-                    WestronUI.Icon(.grip)
-                        .foregroundStyle(.icon.tertiary)
-                        .reportsGripFrame(of: id, in: Self.treeSpace, to: geometry)
-                        .transition(.opacity)
-                }
-            }
-            .animation(.fade, value: list.showsGrip)
-            .animation(.fade, value: list.count)
-        }
     }
 
     // MARK: The drag
@@ -1228,5 +1184,341 @@ private struct BrowsingStatusLine: View {
 
     private func announce() {
         AccessibilityNotification.Announcement(sentence).post()
+    }
+}
+
+/// Persistent per-list row across `.list` and `.listField`: keeps `IconTile` and ancestor guides rock-solid at
+/// `opacity = 1.0`, triggers Variant 1's capsule bloom + text glide when an existing row opens its field, and on exit
+/// mounts `WestronUI.ListRow` live immediately while gliding the committed title back to its resting column and fading
+/// out a non-interactive departing capsule and focus ring on `.leave` (#287).
+private struct ListsBrowsingListItem: View {
+    enum Kind {
+        case row(TaskViewList.Model.Browsing.ListItem)
+        case field(TaskViewList.Model.Browsing.ListField)
+
+        var isField: Bool {
+            if case .field = self { true } else { false }
+        }
+    }
+
+    private let id: ViewID
+    private let kind: Kind
+    private let spacing: ListsRowSpacing
+    private let isDragging: Bool
+    private let treeSpace: String
+    private let geometry: ListsBrowsingDrag.Geometry
+    private let send: (TaskViewList.UserAction) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space150
+
+    /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
+    /// their field pose while existing rows animate into the capsule from their resting text alignment.
+    @State private var sawRow: Bool
+
+    /// Held `true` while in `.field` so frame 0 of `.row` begins at the field's text alignment and full departing
+    /// capsule opacity, then animated to `false` on `.leave` (or `.fade` under Reduce Motion).
+    @State private var isExitPoseActive: Bool
+
+    /// Keeps the non-interactive departing capsule and focus ring mounted only until the exit animation completes.
+    @State private var showDepartingCapsule: Bool
+
+    /// Monotonic token guarding exit completion so rapid re-entries never clobber live state.
+    @State private var exitToken: UInt64 = 0
+
+    /// Measured `IconTile` width used to align the departing capsule to the exact field column.
+    @State private var measuredTileWidth: CGFloat = 0
+
+    init(
+        id: ViewID,
+        kind: Kind,
+        spacing: ListsRowSpacing,
+        isDragging: Bool,
+        treeSpace: String,
+        geometry: ListsBrowsingDrag.Geometry,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
+        self.id = id
+        self.kind = kind
+        self.spacing = spacing
+        self.isDragging = isDragging
+        self.treeSpace = treeSpace
+        self.geometry = geometry
+        self.send = send
+        _sawRow = State(initialValue: !kind.isField)
+        _isExitPoseActive = State(initialValue: kind.isField)
+        _showDepartingCapsule = State(initialValue: kind.isField)
+    }
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .row(let list):
+                listRow(list)
+                    .background {
+                        if showDepartingCapsule, measuredTileWidth > 0 {
+                            ListsFramedFieldCapsule(isIncreasedContrast: contrast == .increased)
+                                .frame(maxWidth: .infinity, minHeight: .size.control.m, maxHeight: .size.control.m)
+                                .padding(.leading, departingFieldLeading(level: list.level))
+                                .padding(.trailing, spacing.padding)
+                                .opacity(isExitPoseActive ? 1 : 0)
+                        }
+                    }
+                    .overlay {
+                        if showDepartingCapsule, measuredTileWidth > 0 {
+                            ListsFramedFieldFocusRing()
+                                .frame(maxWidth: .infinity, minHeight: .size.control.m, maxHeight: .size.control.m)
+                                .padding(.leading, departingFieldLeading(level: list.level))
+                                .padding(.trailing, spacing.padding)
+                                .opacity(isExitPoseActive ? 1 : 0)
+                        }
+                    }
+                    .transition(.identity)
+            case .field(let list):
+                ListsListNameRow(
+                    list,
+                    animateFromRow: sawRow,
+                    onTileWidthChange: { measuredTileWidth = $0 },
+                    send: send
+                )
+                .transition(.identity)
+            }
+        }
+        .onChange(of: kind.isField) { wasField, isField in
+            if isField {
+                exitToken += 1
+                isExitPoseActive = true
+                showDepartingCapsule = true
+            } else if wasField {
+                sawRow = true
+                let token = exitToken + 1
+                exitToken = token
+                var transaction = Transaction(animation: reduceMotion ? .fade : .leave)
+                transaction.addAnimationCompletion {
+                    if exitToken == token {
+                        showDepartingCapsule = false
+                    }
+                }
+                withTransaction(transaction) {
+                    isExitPoseActive = false
+                }
+            }
+        }
+    }
+
+    private func departingFieldLeading(level: Int) -> CGFloat {
+        spacing.padding + CGFloat(level) * spacing.indent + measuredTileWidth + spacing.gap
+    }
+
+    @ViewBuilder private func listRow(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        #if !os(watchOS)
+        if let toggleAction = list.toggleAction {
+            DisclosureGroup(
+                isExpanded: Binding(
+                    get: { list.isExpanded },
+                    set: { expanded in
+                        if expanded != list.isExpanded {
+                            send(toggleAction)
+                        }
+                    }
+                )
+            ) {
+                EmptyView()
+            } label: {
+                row(list)
+            }
+        } else {
+            row(list)
+        }
+        #else
+        row(list)
+        #endif
+    }
+
+    private func row(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        rowContent(list)
+            .selected(list.isSelected)
+            .modifier(BrowsingContextMenu(menu: list.menu, send: send))
+    }
+
+    private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
+        WestronUI.ListRow(level: list.level, action: {
+            guard !isDragging else { return }
+            send(list.selectAction)
+        }) {
+            Text(list.title)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .padding(.leading, (!reduceMotion && isExitPoseActive) ? fieldHorizontalPadding : 0)
+        } leading: {
+            IconTile(list.icon)
+                .category(list.category)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measuredTileWidth = $0 }
+        } trailing: {
+            ZStack {
+                if let count = list.count {
+                    Text(count)
+                        .textRole(.subheadline.regular)
+                        .foregroundStyle(.text.secondary)
+                        .transition(.opacity)
+                } else if list.showsGrip {
+                    WestronUI.Icon(.grip)
+                        .foregroundStyle(.icon.tertiary)
+                        .reportsGripFrame(of: id, in: treeSpace, to: geometry)
+                        .transition(.opacity)
+                }
+            }
+            .opacity(isExitPoseActive ? 0 : 1)
+            .animation(.fade, value: isExitPoseActive)
+            .animation(.fade, value: list.showsGrip)
+            .animation(.fade, value: list.count)
+        }
+    }
+}
+
+/// Persistent per-area row across `.area`, `.areaRow`, and `.areaField`: keeps `WestronUI.Rule` continuous without
+/// blinking the row out, fading the inline focus chrome in on `.fade` and out on `.leave` while edit mode's trailing
+/// grip fades in cleanly on `.fade` (#287).
+private struct ListsBrowsingAreaItem: View {
+    enum Kind {
+        case rule(TaskViewList.Model.Browsing.AreaRule)
+        case row(TaskViewList.Model.Browsing.AreaRow)
+        case field(TaskViewList.Model.Browsing.Field)
+
+        var isField: Bool {
+            if case .field = self { true } else { false }
+        }
+    }
+
+    private let id: ViewID
+    private let kind: Kind
+    private let screenRowWidth: CGFloat?
+    private let areaPaddingVertical: CGFloat
+    private let spacing: ListsRowSpacing
+    private let isDragging: Bool
+    private let treeSpace: String
+    private let geometry: ListsBrowsingDrag.Geometry
+    private let send: (TaskViewList.UserAction) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var sawRow: Bool
+    @State private var isExitPoseActive: Bool
+    @State private var showDepartingFocusRing: Bool
+    @State private var exitToken: UInt64 = 0
+    @State private var measuredFieldSize: CGSize = .zero
+
+    init(
+        id: ViewID,
+        kind: Kind,
+        screenRowWidth: CGFloat?,
+        areaPaddingVertical: CGFloat,
+        spacing: ListsRowSpacing,
+        isDragging: Bool,
+        treeSpace: String,
+        geometry: ListsBrowsingDrag.Geometry,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
+        self.id = id
+        self.kind = kind
+        self.screenRowWidth = screenRowWidth
+        self.areaPaddingVertical = areaPaddingVertical
+        self.spacing = spacing
+        self.isDragging = isDragging
+        self.treeSpace = treeSpace
+        self.geometry = geometry
+        self.send = send
+        _sawRow = State(initialValue: !kind.isField)
+        _isExitPoseActive = State(initialValue: kind.isField)
+        _showDepartingFocusRing = State(initialValue: kind.isField)
+    }
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .rule(let rule):
+                areaRule(rule)
+                    .overlay(alignment: .leading) { departingFocusRing }
+                    .transition(.identity)
+            case .row(let row):
+                areaRow(row)
+                    .overlay(alignment: .leading) { departingFocusRing }
+                    .transition(.identity)
+            case .field(let field):
+                ListsAreaNameLine(
+                    field,
+                    animateFromRow: sawRow,
+                    onFieldSizeChange: { measuredFieldSize = $0 },
+                    send: send
+                )
+                .frame(width: screenRowWidth, alignment: .leading)
+                .transition(.identity)
+            }
+        }
+        .onChange(of: kind.isField) { wasField, isField in
+            if isField {
+                exitToken += 1
+                isExitPoseActive = true
+                showDepartingFocusRing = true
+            } else if wasField {
+                sawRow = true
+                let token = exitToken + 1
+                exitToken = token
+                var transaction = Transaction(animation: reduceMotion ? .fade : .leave)
+                transaction.addAnimationCompletion {
+                    if exitToken == token {
+                        showDepartingFocusRing = false
+                    }
+                }
+                withTransaction(transaction) {
+                    isExitPoseActive = false
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var departingFocusRing: some View {
+        if showDepartingFocusRing, measuredFieldSize.width > 0, measuredFieldSize.height > 0 {
+            ListsInlineFieldFocusRing()
+                .frame(width: measuredFieldSize.width, height: measuredFieldSize.height)
+                .padding(.leading, spacing.padding)
+                .opacity(isExitPoseActive ? 1 : 0)
+        }
+    }
+
+    private func areaRule(_ rule: TaskViewList.Model.Browsing.AreaRule) -> some View {
+        Group {
+            if let label = rule.label {
+                WestronUI.Rule(label)
+            } else {
+                WestronUI.Rule()
+            }
+        }
+        .padding(.horizontal, spacing.padding)
+        .padding(.vertical, areaPaddingVertical)
+        .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
+        .contentShape(Rectangle())
+        .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
+    }
+
+    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the decorative grip
+    /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
+    /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
+    /// stub.
+    private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow) -> some View {
+        WestronUI.ListRow(level: 0, action: {
+            guard !isDragging else { return }
+            send(row.selectAction)
+        }) {
+            WestronUI.Rule(row.label)
+        } trailing: {
+            WestronUI.Icon(.grip)
+                .foregroundStyle(.icon.tertiary)
+                .opacity(isExitPoseActive ? 0 : 1)
+                .animation(.fade, value: isExitPoseActive)
+                .reportsGripFrame(of: id, in: treeSpace, to: geometry)
+        }
+        .listRowPinsTrailing(false)
     }
 }

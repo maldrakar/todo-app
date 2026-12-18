@@ -549,9 +549,64 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
 }
 
+/// Shrinking the viewport height while a renaming row has already been revealed (as when the iOS software keyboard
+/// slides up) does not re-fire `reveal` scroll animations, while cancelling and creating a new list at the end of a
+/// long tree still scrolls the new field into sight (#287).
+@MainActor
+@Test func listsBrowsingViewDoesNotReScrollRevealedRenameOnViewportHeightShrink() throws {
+    let store = try makeBrowsingStore()
+    for index in 1...25 {
+        _ = try store.createView(NewTaskView(title: "List \(index)"))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 600)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    // Open rename on an existing visible row, then scroll away slightly and shrink viewport height (keyboard show).
+    harness.send(.renameMenuItemChosen(BuiltInTaskViews.inbox))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    #expect(abs(scrollView.documentVisibleRect.minY - 120) <= 1, "scroll view held setup offset")
+
+    harness.resize(height: 360)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        abs(scrollView.documentVisibleRect.minY - 120) <= 1,
+        "viewport height shrink re-scrolled revealed rename from 120 to \(scrollView.documentVisibleRect.minY)"
+    )
+    #expect(harness.textField(placeholder: "List name") != nil, "renamed field stayed open across height resize")
+
+    // Cancel and add a new list at the end of the long tree: reveal resets and scrolls to the bottom row.
+    harness.send(.titleFieldCancelled)
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    harness.send(.newListMenuItemChosen(in: nil))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        scrollView.documentVisibleRect.minY > 0,
+        "new list at the end of a long tree did not scroll into sight: y = \(scrollView.documentVisibleRect.minY)"
+    )
+    #expect(harness.textField(placeholder: "List name") != nil)
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
-    private let height: CGFloat
+    private(set) var height: CGFloat
     private(set) var width: CGFloat
     private(set) var dynamicTypeSize: DynamicTypeSize
     private(set) var fontWidth: Font.Width
@@ -590,6 +645,11 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 
     func resize(width: CGFloat) {
         self.width = width
+        window.setContentSize(NSSize(width: width, height: height))
+    }
+
+    func resize(height: CGFloat) {
+        self.height = height
         window.setContentSize(NSSize(width: width, height: height))
     }
 

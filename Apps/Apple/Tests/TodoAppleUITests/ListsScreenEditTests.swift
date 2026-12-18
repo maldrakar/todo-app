@@ -122,6 +122,83 @@ extension TypingInAWindow {
         let withRefusal = height(refused)
         #expect(withRefusal >= plain + 10, "the refusal did not grow the row under the field: \(plain) → \(withRefusal)")
     }
+
+    /// Renaming an existing list and area through persistent row identity (`.list` → `.listField` → `.list`, repeated
+    /// re-entry with empty-name refusal and cancel, and `.area` → `.areaField` → `.area`) commits immediately on exit,
+    /// retains `TypedText` (#250) and refusal focus (#248), and keeps `IconTile` X alignment across `animateFromRow`
+    /// states (#287).
+    @Test func existingRowRenameEnterAndExitTransitionsPreserveAlignmentRefusalAndTypedText() async throws {
+        let screen = try ListsScreenWindow(area: "Work")
+        defer { screen.close() }
+
+        // 1. Existing list rename while browsing: .list → .listField → .list on submit.
+        await screen.send(.renameMenuItemChosen(BuiltInTaskViews.today))
+        let firstField = try #require(screen.textField(placeholder: "List name"), "context rename opened the field")
+        #expect(screen.fieldHasTheCaret(firstField), "the field opened focused")
+        #expect(firstField.stringValue == "Today")
+        for (code, letter) in [(UInt16(15), "r"), (14, "e"), (45, "n"), (0, "a"), (46, "m"), (14, "e"), (2, "d")] {
+            await screen.key(code, letter)
+        }
+        await screen.key(36, "\r")
+        #expect(screen.model.renaming == nil)
+        #expect(screen.textField(placeholder: "List name") == nil, "the field closed cleanly on submit")
+        #expect(screen.title(of: BuiltInTaskViews.today) == "renamed", "committed title is live immediately on exit")
+
+        // 2. Repeated re-entry on the same persistent row: empty-name refusal stays focused, Esc cancels cleanly.
+        await screen.send(.renameMenuItemChosen(BuiltInTaskViews.today))
+        let secondField = try #require(screen.textField(placeholder: "List name"), "re-entering rename opened the field")
+        #expect(screen.fieldHasTheCaret(secondField), "re-entered field took focus")
+        await screen.key(51, "\u{7F}")
+        await screen.key(36, "\r")
+        #expect(screen.model.renaming == BuiltInTaskViews.today, "empty name kept the field open")
+        let refusedField = try #require(screen.textField(placeholder: "List name"))
+        #expect(screen.fieldHasTheCaret(refusedField), "refusal kept the caret in the field")
+        await screen.key(53, "\u{1B}")
+        #expect(screen.model.renaming == nil)
+        #expect(screen.textField(placeholder: "List name") == nil)
+        #expect(screen.title(of: BuiltInTaskViews.today) == "renamed", "Esc restored the prior title")
+
+        // 3. Existing area rename while browsing: .area → .areaField → .area on submit.
+        await screen.send(.renameMenuItemChosen(screen.area))
+        let areaField = try #require(screen.textField(placeholder: "AREA"), "area rename opened the inline field")
+        #expect(screen.fieldHasTheCaret(areaField))
+        #expect(areaField.stringValue == "Work")
+        for (code, letter) in [(UInt16(4), "h"), (31, "o"), (46, "m"), (14, "e")] {
+            await screen.key(code, letter)
+        }
+        await screen.key(36, "\r")
+        #expect(screen.model.renaming == nil)
+        #expect(screen.textField(placeholder: "AREA") == nil)
+        #expect(screen.model.browsing.items.contains { item in
+            if item.id == screen.area, case .area(let rule) = item.kind { return rule.label == "HOME" }
+            return false
+        }, "committed area label is live immediately on exit")
+
+        // 4. `animateFromRow: true` and `animateFromRow: false` place `IconTile` at the exact same leading X.
+        await screen.send(.renameMenuItemChosen(BuiltInTaskViews.today))
+        let listField = try #require(screen.model.browsing.items.lazy.compactMap { item -> TaskViewList.Model.Browsing.ListField? in
+            if item.id == BuiltInTaskViews.today, case .listField(let field) = item.kind { return field }
+            return nil
+        }.first)
+        func renderTileX(animateFromRow: Bool) throws -> Int {
+            let pic = try Picture(
+                rendering: ListsListNameRow(listField, animateFromRow: animateFromRow, send: { _ in })
+                    .frame(width: 376, alignment: .leading)
+                    .padding(.vertical, 8)
+                    .background(.background.canvas)
+                    .environment(\.colorScheme, .light),
+                width: 376,
+                height: 60
+            )
+            return try #require(pic.leadingChromaticX(y: 4..<56))
+        }
+        let openTileX = try renderTileX(animateFromRow: false)
+        let animatedTileX = try renderTileX(animateFromRow: true)
+        #expect(
+            abs(animatedTileX - openTileX) <= 1,
+            "animateFromRow shifted IconTile X from \(openTileX) to \(animatedTileX)"
+        )
+    }
 }
 
 /// The narrow window's Lists screen over a real module with a phone's edit mode, in an off-screen window.

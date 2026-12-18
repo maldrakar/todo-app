@@ -14,6 +14,8 @@ import WestronUI
 /// own.
 struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
+    private let animateFromRow: Bool
+    private let onTileWidthChange: ((CGFloat) -> Void)?
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,8 +35,15 @@ struct ListsListNameRow: View {
         #endif
     }
 
-    init(_ list: TaskViewList.Model.Browsing.ListField, send: @escaping (TaskViewList.UserAction) -> Void) {
+    init(
+        _ list: TaskViewList.Model.Browsing.ListField,
+        animateFromRow: Bool = false,
+        onTileWidthChange: ((CGFloat) -> Void)? = nil,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
         self.list = list
+        self.animateFromRow = animateFromRow
+        self.onTileWidthChange = onTileWidthChange
         self.send = send
     }
 
@@ -44,9 +53,12 @@ struct ListsListNameRow: View {
                 IconTile(list.icon)
                     .category(list.category)
                     .textRole(.body.regular)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        tileWidth = width
+                        onTileWidthChange?(width)
+                    }
                 VStack(alignment: .leading, spacing: .space50) {
-                    ListsNameField(list.field, variant: .framed, send: send)
+                    ListsNameField(list.field, style: .framed(animateFromRow: animateFromRow), send: send)
                         .frame(minWidth: .size.target.minimum)
                     if let error = list.error {
                         Text(error)
@@ -92,12 +104,21 @@ struct ListsListNameRow: View {
 /// ring around it.
 struct ListsAreaNameLine: View {
     private let field: TaskViewList.Model.Browsing.Field
+    private let animateFromRow: Bool
+    private let onFieldSizeChange: ((CGSize) -> Void)?
     private let send: (TaskViewList.UserAction) -> Void
 
     @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
 
-    init(_ field: TaskViewList.Model.Browsing.Field, send: @escaping (TaskViewList.UserAction) -> Void) {
+    init(
+        _ field: TaskViewList.Model.Browsing.Field,
+        animateFromRow: Bool = false,
+        onFieldSizeChange: ((CGSize) -> Void)? = nil,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
         self.field = field
+        self.animateFromRow = animateFromRow
+        self.onFieldSizeChange = onFieldSizeChange
         self.send = send
     }
 
@@ -105,9 +126,12 @@ struct ListsAreaNameLine: View {
         ListsRowSpacingReader { spacing in
             HStack(alignment: .center, spacing: .space150) {
                 ListsHuggingWidth {
-                    ListsNameField(field, variant: .inline, send: send)
+                    ListsNameField(field, style: .inline(animateFromRow: animateFromRow), send: send)
                         .textRole(.heading.overline)
                         .foregroundStyle(.text.secondary)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            onFieldSizeChange?(size)
+                        }
                 }
                 .frame(minWidth: .size.target.minimum, alignment: .leading)
                 .layoutPriority(1)
@@ -118,6 +142,50 @@ struct ListsAreaNameLine: View {
             .padding(.vertical, paddingVertical)
             .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
         }
+    }
+}
+
+/// The quiet capsule fill and high-contrast border of a framed single-line name field, shared by the live field and its
+/// departing exit pose so enter and exit chrome match pixel-for-pixel (#287).
+struct ListsFramedFieldCapsule: View {
+    let isIncreasedContrast: Bool
+
+    var body: some View {
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(.background.muted)
+            if isIncreasedContrast {
+                Capsule(style: .continuous)
+                    .strokeBorder(.border.strong, lineWidth: .stroke.thin)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Concentric focus ring outside a framed single-line name field's capsule edge, shared by live and departing states
+/// (#287).
+struct ListsFramedFieldFocusRing: View {
+    var body: some View {
+        Capsule(style: .continuous)
+            .strokeBorder(.border.focus, lineWidth: .stroke.focus)
+            .padding(-.stroke.focus)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Focus ring around an inline area name field (`space.100` across, `space.50` up and down, `radius.control` corners),
+/// shared by live and departing states (#287).
+struct ListsInlineFieldFocusRing: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: .radius.control, style: .continuous)
+            .strokeBorder(.border.focus, lineWidth: .stroke.focus)
+            .padding(.horizontal, -.space100)
+            .padding(.vertical, -.space50)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -175,13 +243,28 @@ private struct ListsHuggingWidth: Layout {
 /// The name field itself, a view of its own so that each field watches its own focus, as `TitleField` does for the
 /// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
 /// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
-/// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Each row
-/// that opens a field makes a field of its own, with its own state and focus, since the tree draws a field in place of
-/// the row and not inside it.
+/// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. When
+/// entering from an existing row (`animateFromRow == true`), the framed surface blooms its capsule and focus ring on
+/// `.fade` while gliding its text from `0` to `.space150` on `.toggle` (no horizontal travel under Reduce Motion; #287).
 private struct ListsNameField: View {
+    enum Style {
+        case framed(animateFromRow: Bool)
+        case inline(animateFromRow: Bool)
+
+        var animateFromRow: Bool {
+            switch self {
+            case .framed(let animate), .inline(let animate): animate
+            }
+        }
+    }
+
     private let field: TaskViewList.Model.Browsing.Field
-    private let variant: TextFieldVariant
+    private let style: Style
     private let send: (TaskViewList.UserAction) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .body) private var fieldHorizontalPadding: CGFloat = .space150
 
     /// Whether the caret is in this field, which only the view can know.
     @FocusState private var isFocused: Bool
@@ -191,28 +274,37 @@ private struct ListsNameField: View {
     /// (#248).
     @State private var isOpen = true
 
+    /// Whether the entry transition from an existing row has reached its resting open-field pose.
+    @State private var hasEntered: Bool
+
     /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
     @State private var typed: TypedText
 
     init(
-        _ field: TaskViewList.Model.Browsing.Field, variant: TextFieldVariant,
+        _ field: TaskViewList.Model.Browsing.Field,
+        style: Style,
         send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.field = field
-        self.variant = variant
+        self.style = style
         self.send = send
+        _hasEntered = State(initialValue: !style.animateFromRow)
         _typed = State(initialValue: TypedText(field.text))
     }
 
+    private var showsFocusRing: Bool {
+        hasEntered && isFocused
+    }
+
     var body: some View {
-        TextField(
+        let textField = TextField(
             field.accessibilityLabel,
             text: Binding(get: { typed.text }, set: { text in
                 if typed.typed(text, goesUp: isFocused) { send(.titleFieldChanged(text)) }
             }),
             prompt: Text(field.placeholder)
         )
-        .textFieldStyle(variant)
+        .textFieldStyle(.plain)
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         .onSubmit {
@@ -228,6 +320,9 @@ private struct ListsNameField: View {
         .onAppear {
             isOpen = true
             isFocused = true
+            if !hasEntered {
+                hasEntered = true
+            }
         }
         .onDisappear { isOpen = false }
         .onChange(of: isFocused) { _, focused in
@@ -243,5 +338,46 @@ private struct ListsNameField: View {
             typed.settled()
         }
         .onChange(of: field.text) { _, text in typed.modelHolds(text) }
+
+        switch style {
+        case .framed:
+            framedSurface(textField)
+        case .inline:
+            inlineSurface(textField)
+        }
+    }
+
+    private func framedSurface(_ textField: some View) -> some View {
+        textField
+            .textRole(.body.regular)
+            .foregroundStyle(.text.primary)
+            .padding(.leading, (hasEntered || reduceMotion) ? fieldHorizontalPadding : 0)
+            .animation(reduceMotion ? nil : .toggle, value: hasEntered)
+            .padding(.trailing, fieldHorizontalPadding)
+            .padding(.vertical, .space50)
+            .frame(maxWidth: .infinity, minHeight: .size.control.m, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                ListsFramedFieldCapsule(isIncreasedContrast: contrast == .increased)
+                    .opacity(hasEntered ? 1 : 0)
+                    .animation(.fade, value: hasEntered)
+            }
+            .overlay {
+                ListsFramedFieldFocusRing()
+                    .opacity(showsFocusRing ? 1 : 0)
+                    .animation(.fade, value: showsFocusRing)
+            }
+            .contentShape(Capsule(style: .continuous))
+            .onTapGesture { isFocused = true }
+    }
+
+    private func inlineSurface(_ textField: some View) -> some View {
+        textField
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay {
+                ListsInlineFieldFocusRing()
+                    .opacity(showsFocusRing ? 1 : 0)
+                    .animation(.fade, value: showsFocusRing)
+            }
     }
 }
