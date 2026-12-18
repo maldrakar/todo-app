@@ -300,10 +300,22 @@ final class CardWalks: Walk {
             try assertSearchLabelInsideCapsule(search: search, more: more, add: add, frames: frames)
         }
 
-        // The round trip without a relaunch: edit mode's bar, then Done back to the browsing bar as it was (#275).
-        try enterEditMode(more: more)
+        // Three back-to-back raw-coordinate round trips without a relaunch: scrolled entry over the leading "Edit"
+        // label, center-tapped re-entry, and a rapid post-Done re-entry while the return spring tail is still
+        // settling (#275, #285).
+        try enterEditMode(more: more, xRatio: 0.25)
         try assertEditingBarLayout(more: more, search: search, phase: "edit mode entered from the scrolled tree")
-        app.buttons["Done"].firstMatch.tap()
+        tapWindowCoordinate(of: app.buttons["Done"].firstMatch)
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "More did not reappear after Done")
+        settle(0.6)
+        try enterEditMode(more: more, xRatio: 0.5)
+        try assertEditingBarLayout(more: more, search: search, phase: "second round-trip into edit mode")
+        tapWindowCoordinate(of: app.buttons["Done"].firstMatch)
+        XCTAssertTrue(more.waitForExistence(timeout: 2), "More did not reappear after second Done")
+        settle(0.25)
+        try enterEditMode(more: more, xRatio: 0.25)
+        try assertEditingBarLayout(more: more, search: search, phase: "rapid re-entry into edit mode")
+        tapWindowCoordinate(of: app.buttons["Done"].firstMatch)
         settle(0.8)
         let backFrames = assertBrowsingBarLayout(more: more, search: search, add: add, phase: "back from edit mode")
         if #available(iOS 26, *) {
@@ -313,12 +325,36 @@ final class CardWalks: Walk {
         }
     }
 
-    /// More, then Edit, and the time edit mode's bar takes to come in.
-    private func enterEditMode(more: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
-        more.tap()
+    /// Taps an element through raw window coordinate synthesis (finger-style HID touch) rather than AX targeting.
+    private func tapWindowCoordinate(
+        of element: XCUIElement,
+        xRatio: CGFloat = 0.5,
+        yRatio: CGFloat = 0.5
+    ) {
+        let frame = element.frame
+        app.windows.firstMatch
+            .coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.minX + frame.width * xRatio, dy: frame.minY + frame.height * yRatio))
+            .tap()
+    }
+
+    /// More, then Edit via a single raw window-coordinate tap, asserting Done appears immediately without retry.
+    private func enterEditMode(
+        more: XCUIElement,
+        xRatio: CGFloat = 0.3,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        tapWindowCoordinate(of: more)
         let edit = app.buttons["Edit"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 2), "More menu offers no Edit item", file: file, line: line)
-        edit.tap()
+        tapWindowCoordinate(of: edit, xRatio: xRatio)
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(
+            done.waitForExistence(timeout: 2),
+            "single raw-coordinate tap on Edit (xRatio=\(xRatio)) did not enter edit mode",
+            file: file, line: line
+        )
         settle(0.8)
     }
 
@@ -392,6 +428,12 @@ final class CardWalks: Walk {
             XCTAssertGreaterThan(
                 Int(doneRGB.b) - Int(doneRGB.r), 40,
                 "Done's background is not the accent (\(phase)), sampled rgb=\(doneRGB): \(frames)", file: file, line: line
+            )
+            let doneGlyph = try centerBrightPixelStats(of: done, named: "Done")
+            XCTAssertGreaterThan(
+                doneGlyph.brightCount, 0,
+                "Done shows no bright onAccent checkmark glyph inside the blue circle (\(phase)), max rgb=\(doneGlyph.brightest): \(frames)",
+                file: file, line: line
             )
             let addRGB = try backgroundRGB(of: add, named: "Add")
             XCTAssertLessThan(
@@ -916,6 +958,58 @@ final class CardWalks: Walk {
         let last = try XCTUnwrap(inked.last, file: file, line: line)
         XCTContext.runActivity(named: "Grip of \(row.frame): ink from \(first) to \(last)") { _ in }
         return CGPoint(x: (first + last) / 2, y: row.frame.midY)
+    }
+
+    /// Counts bright `onAccent` foreground pixels (`r > 180 && g > 180 && b > 180`) in the inner 40%×40% center box of
+    /// an element's screenshot, along with the brightest sampled RGB for failure diagnostics.
+    private func centerBrightPixelStats(
+        of element: XCUIElement,
+        named label: String
+    ) throws -> (brightCount: Int, brightest: (r: UInt8, g: UInt8, b: UInt8)) {
+        let image = element.screenshot().image
+        let cgImage = try XCTUnwrap(image.cgImage, "\(label) screenshot has no CGImage")
+        let insetX = Int(CGFloat(cgImage.width) * 0.3)
+        let insetY = Int(CGFloat(cgImage.height) * 0.3)
+        let boxWidth = max(1, cgImage.width - insetX * 2)
+        let boxHeight = max(1, cgImage.height - insetY * 2)
+        let cropRect = CGRect(x: insetX, y: insetY, width: boxWidth, height: boxHeight)
+        let centerImage = try XCTUnwrap(
+            cgImage.cropping(to: cropRect), "could not crop center region from \(label) screenshot"
+        )
+        var rgba = [UInt8](repeating: 0, count: boxWidth * boxHeight * 4)
+        let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let baseAddress = buffer.baseAddress,
+                  let context = CGContext(
+                      data: baseAddress,
+                      width: boxWidth,
+                      height: boxHeight,
+                      bitsPerComponent: 8,
+                      bytesPerRow: boxWidth * 4,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else {
+                return false
+            }
+            context.draw(centerImage, in: CGRect(x: 0, y: 0, width: boxWidth, height: boxHeight))
+            return true
+        }
+        XCTAssertTrue(drew, "could not sample center region from \(label) screenshot")
+        var brightCount = 0
+        var brightest: (r: UInt8, g: UInt8, b: UInt8) = (0, 0, 0)
+        var brightestSum = -1
+        for offset in stride(from: 0, to: rgba.count, by: 4) {
+            let r = rgba[offset], g = rgba[offset + 1], b = rgba[offset + 2]
+            let sum = Int(r) + Int(g) + Int(b)
+            if sum > brightestSum {
+                brightestSum = sum
+                brightest = (r, g, b)
+            }
+            if r > 180 && g > 180 && b > 180 {
+                brightCount += 1
+            }
+        }
+        return (brightCount, brightest)
     }
 
     /// Samples an interior background pixel away from the centered glyph of a toolbar button's screenshot as 8-bit RGB.

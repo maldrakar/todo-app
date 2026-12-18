@@ -45,11 +45,6 @@ struct ListsBrowsingView: View {
     /// The geometry the rows last reported, which the drag reads.
     @State private var geometry: ListsBrowsingDrag.Geometry
 
-    #if os(iOS)
-    /// The most recent browsing bar, retained so the Search capsule can smoothly contract while exiting browsing mode.
-    @State private var lastBrowsingBar: TaskViewList.Model.Browsing.BrowsingBar?
-    #endif
-
     /// Optional test driver that feeds drag phases on macOS host where UIKit's gesture recognizer is absent.
     private let driver: ListsBrowsingDrag.PhaseDriver?
 
@@ -65,13 +60,6 @@ struct ListsBrowsingView: View {
         self.browsing = browsing
         self.send = send
         _geometry = State(initialValue: geometry)
-        #if os(iOS)
-        if case .browsing(let bar) = browsing.bar {
-            _lastBrowsingBar = State(initialValue: bar)
-        } else {
-            _lastBrowsingBar = State(initialValue: nil)
-        }
-        #endif
         self.driver = driver
     }
 
@@ -107,15 +95,9 @@ struct ListsBrowsingView: View {
                 }
             }
             #if os(iOS)
-            .onChange(of: browsing.bar) { _, bar in
-                if case .browsing(let browsingBar) = bar {
-                    lastBrowsingBar = browsingBar
-                }
-            }
             .toolbar { bottomToolbar }
             .modifier(HiddenBottomBarBackground())
             #endif
-            .animation(reduceMotion ? .fade : .move, value: isEditing)
     }
 
     private var isEditing: Bool {
@@ -671,24 +653,19 @@ struct ListsBrowsingView: View {
         return viewport.width > margin ? viewport.width - margin : nil
     }
 
-    /// The bar of both modes as one sequence, so "+" stays the same item across the switch: while browsing More, Search
-    /// and the accented "+"; in edit mode the neutral "+" and the accented Done right of it at the trailing edge
-    /// (Variant 1 of the prototype as the owner moved Done, #275). On iOS 26+, every control renders at westron's `L`
-    /// control size (`.size.control.l`) inside a single `GlassEffectContainer` that animates the browsing ↔ edit
-    /// transition continuously (Option 1a: gathering rightward into `[ + ] [ ✓ ]`, #281).
+    /// The bar of both modes: while browsing More, Search and the accented "+"; in edit mode the neutral "+" and the
+    /// accented Done right of it at the trailing edge (Variant 1 of the prototype as the owner moved Done, #275). On
+    /// iOS 26+, every control renders at westron's `L` control size (`.size.control.l`) inside a `GlassEffectContainer`
+    /// using native Liquid Glass morphing across browsing ↔ edit mode (#285).
     @ToolbarContentBuilder private var bottomToolbar: some ToolbarContent {
         if #available(iOS 26, *) {
             ToolbarItem(placement: .bottomBar) {
                 ListsBottomBar(
                     bar: browsing.bar,
-                    lastBrowsingBar: lastBrowsingBar,
-                    width: barWidth ?? ListsBottomBarLayout.minimumWidth,
-                    editProgress: isEditing ? 1 : 0,
                     send: send
                 )
                 .frame(width: barWidth, height: .size.control.l)
                 .fixedSize(horizontal: false, vertical: true)
-                .animation(reduceMotion ? .fade : .move, value: isEditing)
             }
             .sharedBackgroundVisibility(.hidden)
         } else {
@@ -696,7 +673,7 @@ struct ListsBrowsingView: View {
                 switch browsing.bar {
                 case .browsing(let bar):
                     if let more = bar.more {
-                        legacyToolbarMenu(more, send: sendInMotion)
+                        legacyToolbarMenu(more, send: legacySendInMotion)
                     }
                     legacySearchItem(bar.search)
                     legacyToolbarMenu(bar.add, send: send)
@@ -709,15 +686,15 @@ struct ListsBrowsingView: View {
         }
     }
 
-    /// Sends an action of a bar control that switches the mode, More's menu or Done, inside westron's motion, so the
-    /// bar's items and the rows move together as edit mode comes or goes.
-    private func sendInMotion(_ action: TaskViewList.UserAction) {
+    /// Sends an action of a pre-iOS 26 bar control that switches the mode, More's menu or Done, inside westron's
+    /// motion, so the bar's items and the rows move together as edit mode comes or goes.
+    private func legacySendInMotion(_ action: TaskViewList.UserAction) {
         withAnimation(reduceMotion ? .fade : .move) { send(action) }
     }
 
     /// Edit mode's Done on iOS 17–18.
     private func legacyDoneButton(_ done: TaskViewList.Model.Browsing.ToolbarButton) -> some View {
-        Button { sendInMotion(done.action) } label: {
+        Button { legacySendInMotion(done.action) } label: {
             Label(done.label, icon: done.icon)
         }
         .tint(.background.accent)
@@ -765,143 +742,107 @@ struct ListsBrowsingView: View {
     #endif
 }
 
-/// Pure frame geometry for the iPhone Lists screen's iOS 26+ bottom bar across the browsing ↔ edit transition
-/// (Option 1a: gathering rightward into `[ + ] [ ✓ ]`, #281). All controls share westron's `L` control height
-/// (`.size.control.l`) separated by `.space.withinGroup`; `editProgress` runs from `0` (browsing) to `1` (editing)
-/// and tolerates spring overshoot below `0` or above `1` without letting `search` narrow below `.size.control.l`.
-struct ListsBottomBarLayout {
-    let more: CGRect
-    let search: CGRect
-    let add: CGRect
-    let done: CGRect
-
-    /// The fallback bar width before the screen reports its viewport width: two `L` controls separated by one gap.
-    static var minimumWidth: CGFloat {
-        CGFloat.size.control.l + .size.control.l + .space.withinGroup
-    }
-
-    /// Computes the four control rects inside a bar of `width` and height `.size.control.l`.
-    static func frames(
-        width: CGFloat,
-        hasMore: Bool,
-        editProgress: Double
-    ) -> ListsBottomBarLayout {
-        let itemSide = CGFloat.size.control.l
-        let gap = CGFloat.space.withinGroup
-        let barWidth = max(0, width)
-        let clamped = CGFloat(min(max(editProgress, 0), 1))
-        let progress = CGFloat(editProgress)
-        let leadingStart = hasMore ? itemSide + gap : 0
-        let browsingTrailing = barWidth - itemSide - gap
-        let fullSearchWidth = max(itemSide, browsingTrailing - leadingStart)
-
-        let addMinX = (barWidth - itemSide) - progress * (itemSide + gap)
-        let searchWidth = fullSearchWidth - (fullSearchWidth - itemSide) * clamped
-        let searchTrailing = addMinX - gap
-        let searchMinX = searchTrailing - searchWidth
-
-        let more = CGRect(x: 0, y: 0, width: itemSide, height: itemSide)
-        let search = CGRect(x: searchMinX, y: 0, width: searchWidth, height: itemSide)
-        let add = CGRect(x: addMinX, y: 0, width: itemSide, height: itemSide)
-        let done = CGRect(x: barWidth - itemSide, y: 0, width: itemSide, height: itemSide)
-
-        return ListsBottomBarLayout(more: more, search: search, add: add, done: done)
-    }
-}
-
 #if os(iOS)
 /// The iOS 26+ Lists bottom bar inside native `.toolbar(placement: .bottomBar)`: unifies `More`, `Search`, `Add`, and
 /// `Done` at westron's `L` control size inside a single `GlassEffectContainer(spacing: .space50)` (keeping resting
-/// `.space.withinGroup` gaps distinct glass shapes) and animates the browsing ↔ edit transition continuously via
-/// `editProgress` (#281).
+/// `.space.withinGroup` gaps distinct glass shapes) and morphs across browsing ↔ edit mode with iOS 26's native
+/// `.glassEffectID` and `.glassEffectTransition` APIs (#285).
 @available(iOS 26, *)
-private struct ListsBottomBar: View, Animatable {
+private struct ListsBottomBar: View {
+    private enum GlassID {
+        static let leadingMore = "leadingMore"
+        static let morphSearchToAdd = "morphSearchToAdd"
+        static let trailingPrimary = "trailingPrimary"
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glassNamespace
 
     let bar: TaskViewList.Model.Browsing.BottomBar
-    let lastBrowsingBar: TaskViewList.Model.Browsing.BrowsingBar?
-    let width: CGFloat
-    var editProgress: Double
     let send: (TaskViewList.UserAction) -> Void
-
-    nonisolated var animatableData: Double {
-        get { editProgress }
-        set { editProgress = newValue }
-    }
-
-    private func sendInMotion(_ action: TaskViewList.UserAction) {
-        withAnimation(reduceMotion ? .fade : .move) { send(action) }
-    }
 
     private var isEditing: Bool {
         if case .editing = bar { true } else { false }
     }
 
-    private var barAdd: TaskViewList.Model.Browsing.ToolbarMenu {
-        switch bar {
-        case .browsing(let browsingBar): browsingBar.add
-        case .editing(let editingBar): editingBar.add
-        }
+    private var barAnimation: Animation {
+        reduceMotion ? .fade : .bouncy(duration: Westron.Transition.toggle.duration)
     }
 
-    private var activeBrowsingBar: TaskViewList.Model.Browsing.BrowsingBar? {
-        if case .browsing(let browsingBar) = bar {
-            return browsingBar
-        }
-        return lastBrowsingBar
+    private var morphGlassTransition: GlassEffectTransition {
+        reduceMotion ? .materialize : .matchedGeometry
+    }
+
+    private var slotContentTransition: AnyTransition {
+        reduceMotion ? .opacity : AnyTransition(.blurReplace)
+    }
+
+    private var inPlaceContentTransition: AnyTransition {
+        reduceMotion ? .opacity : AnyTransition(.scale.combined(with: .blurReplace))
+    }
+
+    private func sendInMotion(_ action: TaskViewList.UserAction) {
+        withAnimation(barAnimation) { send(action) }
     }
 
     var body: some View {
-        let clampedProgress = min(max(editProgress, 0), 1)
-        let hasMore = activeBrowsingBar?.more != nil
-        let frames = ListsBottomBarLayout.frames(
-            width: width,
-            hasMore: hasMore,
-            editProgress: editProgress
-        )
-        let searchFrame = reduceMotion
-            ? ListsBottomBarLayout.frames(
-                width: width,
-                hasMore: hasMore,
-                editProgress: 0
-            ).search
-            : frames.search
-        let showsSearch = !isEditing || clampedProgress < 1
-        let searchOpacity = 1 - clampedProgress
-
         GlassEffectContainer(spacing: .space50) {
-            ListsBottomBarRowLayout(width: width, frames: frames, searchFrame: searchFrame) {
-                if case .browsing(let browsingBar) = bar, let more = browsingBar.more {
-                    barMenu(more, send: sendInMotion)
-                        .layoutValue(key: ListsBottomBarRowLayout.Slot.self, value: .more)
+            HStack(spacing: .space.withinGroup) {
+                switch bar {
+                case .browsing(let browsingBar):
+                    if let more = browsingBar.more {
+                        barMenu(more, send: sendInMotion)
+                            .transition(slotContentTransition)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .glassEffectID(GlassID.leadingMore, in: glassNamespace)
+                            .glassEffectTransition(.materialize)
+                    }
+                    searchCapsule(browsingBar.search)
+                        .transition(slotContentTransition)
+                        .glassEffect(.regular, in: Capsule())
+                        .glassEffectID(GlassID.morphSearchToAdd, in: glassNamespace)
+                        .glassEffectTransition(morphGlassTransition)
+                case .editing(let editingBar):
+                    Spacer(minLength: 0)
+                    barMenu(editingBar.add, send: send)
+                        .transition(slotContentTransition)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffectID(GlassID.morphSearchToAdd, in: glassNamespace)
+                        .glassEffectTransition(morphGlassTransition)
                 }
-                if let search = activeBrowsingBar?.search, showsSearch {
-                    searchCapsule(search, frame: searchFrame, opacity: searchOpacity, isEditing: isEditing)
-                        .transition(.identity)
-                        .layoutValue(key: ListsBottomBarRowLayout.Slot.self, value: .search)
-                }
-                barMenu(barAdd, send: send)
-                    .layoutValue(key: ListsBottomBarRowLayout.Slot.self, value: .add)
-                if case .editing(let editingBar) = bar {
-                    barDone(editingBar.done)
-                        .layoutValue(key: ListsBottomBarRowLayout.Slot.self, value: .done)
-                }
+                trailingPrimaryButton
             }
+            .frame(maxWidth: .infinity, minHeight: .size.control.l, maxHeight: .size.control.l)
+            .foregroundStyle(.text.primary)
         }
+        .animation(barAnimation, value: isEditing)
     }
 
-    private func barCircleLabel(icon: Westron.Icon, isPrimary: Bool) -> some View {
+    @ViewBuilder private var trailingPrimaryButton: some View {
+        Group {
+            switch bar {
+            case .browsing(let browsingBar):
+                barMenu(browsingBar.add, send: send)
+                    .transition(inPlaceContentTransition)
+            case .editing(let editingBar):
+                barDone(editingBar.done)
+                    .transition(inPlaceContentTransition)
+            }
+        }
+        .frame(width: .size.control.l, height: .size.control.l)
+        .foregroundStyle(.text.onAccent)
+        .glassEffect(
+            .regular.tint(Color(.background.accent)).interactive(),
+            in: Capsule()
+        )
+        .glassEffectID(GlassID.trailingPrimary, in: glassNamespace)
+    }
+
+    private func barIconLabel(icon: Westron.Icon) -> some View {
         WestronUI.Icon(icon)
             .textRole(.body.strong)
-            .foregroundStyle(isPrimary ? .text.onAccent : .text.primary)
             .frame(width: .size.control.l, height: .size.control.l)
-            .contentShape(Circle())
-            .glassEffect(
-                isPrimary
-                    ? .regular.tint(Color(.background.accent)).interactive()
-                    : .regular.interactive(),
-                in: Circle()
-            )
+            .contentShape(Capsule())
     }
 
     private func barMenu(
@@ -911,7 +852,7 @@ private struct ListsBottomBar: View, Animatable {
         Menu {
             BrowsingMenuItems(menu: menu.menu, send: send)
         } label: {
-            barCircleLabel(icon: menu.icon, isPrimary: menu.variant == .primary)
+            barIconLabel(icon: menu.icon)
         }
         .menuOrder(.fixed)
         .menuStyle(.button)
@@ -921,18 +862,13 @@ private struct ListsBottomBar: View, Animatable {
 
     private func barDone(_ done: TaskViewList.Model.Browsing.ToolbarButton) -> some View {
         Button { sendInMotion(done.action) } label: {
-            barCircleLabel(icon: done.icon, isPrimary: true)
+            barIconLabel(icon: done.icon)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(done.label)
     }
 
-    private func searchCapsule(
-        _ search: TaskViewList.Model.Browsing.SearchItem,
-        frame: CGRect,
-        opacity: Double,
-        isEditing: Bool
-    ) -> some View {
+    private func searchCapsule(_ search: TaskViewList.Model.Browsing.SearchItem) -> some View {
         HStack(spacing: .space100) {
             WestronUI.Icon(search.icon)
             Text(search.placeholder)
@@ -942,50 +878,18 @@ private struct ListsBottomBar: View, Animatable {
         .textRole(.body.regular)
         .foregroundStyle(.text.secondary)
         .padding(.horizontal, .space150)
-        .frame(width: frame.width, height: frame.height, alignment: .leading)
+        .frame(
+            minWidth: .size.control.l,
+            maxWidth: .infinity,
+            minHeight: .size.control.l,
+            maxHeight: .size.control.l,
+            alignment: .leading
+        )
         .clipShape(Capsule())
-        .glassEffect(.regular, in: Capsule())
         .contentShape(Capsule())
-        .opacity(opacity)
-        .allowsHitTesting(!isEditing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isEditing ? "" : search.placeholder)
-        .accessibilityAddTraits(isEditing ? [] : .isSearchField)
-        .accessibilityHidden(isEditing)
-    }
-}
-
-/// Places the iOS 26+ bottom-bar controls at their exact layout frames inside `GlassEffectContainer`; SwiftUI mirrors
-/// the placed coordinates automatically in right-to-left layouts.
-@available(iOS 26, *)
-private struct ListsBottomBarRowLayout: Layout {
-    enum Slot: LayoutValueKey {
-        case more, search, add, done
-        static let defaultValue = Slot.add
-    }
-
-    let width: CGFloat
-    let frames: ListsBottomBarLayout
-    let searchFrame: CGRect
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        CGSize(width: width, height: .size.control.l)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for subview in subviews {
-            let rect: CGRect = switch subview[Slot.self] {
-            case .more: frames.more
-            case .search: searchFrame
-            case .add: frames.add
-            case .done: frames.done
-            }
-            subview.place(
-                at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: rect.width, height: rect.height)
-            )
-        }
+        .accessibilityLabel(search.placeholder)
+        .accessibilityAddTraits(.isSearchField)
     }
 }
 #endif
