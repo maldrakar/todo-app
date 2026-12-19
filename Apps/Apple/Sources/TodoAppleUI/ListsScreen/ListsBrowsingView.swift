@@ -7,6 +7,27 @@ import WestronUI
 import UIKit
 #endif
 
+/// Opt-in layout and body-evaluation counter attached via environment in scroll performance tests (`nil` in production
+/// so production cost is a single `nil` check).
+@MainActor
+final class ListsScrollProbe {
+    var browsingBodyEvaluations = 0
+    var rowBodyEvaluations = 0
+    var naturalMinWidthMeasurements = 0
+    var gripFrameWrites = 0
+
+    func reset() {
+        browsingBodyEvaluations = 0
+        rowBodyEvaluations = 0
+        naturalMinWidthMeasurements = 0
+        gripFrameWrites = 0
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var listsScrollProbe: ListsScrollProbe? = nil
+}
+
 /// The Lists screen on a narrow window, built from `WestronUI` after the approved prototype (`iphone-browsing.html`):
 /// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()` (and `.listRowNavigation()` on
 /// list rows), `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`,
@@ -23,6 +44,7 @@ struct ListsBrowsingView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    @Environment(\.listsScrollProbe) private var scrollProbe
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
@@ -84,7 +106,13 @@ struct ListsBrowsingView: View {
     }
 
     var body: some View {
-        content
+        let _ = scrollProbe.map { probe in
+            probe.browsingBodyEvaluations += 1
+            if geometry.scrollProbe !== probe {
+                geometry.scrollProbe = probe
+            }
+        }
+        return content
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
             .onChange(of: browsing.items) { oldItems, newItems in
                 let visibleIDs = Set(newItems.map(\.id))
@@ -339,6 +367,26 @@ struct ListsBrowsingView: View {
                 browsing.items.map { .row($0) }
             }
         let followerIDs = ListsDisclosureCurtain.followerRowIDs(in: drawn)
+        var pinnedGrips: [ViewID: Int] = [:]
+        if widens {
+            for entry in drawn {
+                switch entry {
+                case .row(let item):
+                    if case .list(let list) = item.kind, list.showsGrip {
+                        pinnedGrips[item.id] = list.level
+                    }
+                case .curtain(_, let curtainItems, let isExpanding) where isExpanding:
+                    for child in curtainItems {
+                        if case .list(let list) = child.kind, list.showsGrip {
+                            pinnedGrips[child.id] = list.level
+                        }
+                    }
+                case .curtain, .slot:
+                    break
+                }
+            }
+        }
+        geometry.setPinnedGrips(pinnedGrips, spacing: pinnedGrips.isEmpty ? nil : spacing)
         let treeMotion = TreeMotion(
             rows: entries.map { TreeMotion.Row(id: $0.id, depth: $0.depth, isArea: $0.isArea) },
             isEditing: isEditing,
@@ -419,6 +467,7 @@ struct ListsBrowsingView: View {
         .onGeometryChange(for: TreeScrollGeometry.self) { proxy in
             TreeScrollGeometry(size: proxy.size, visible: proxy.bounds(of: .scrollView))
         } action: { [geometry] scroll in
+            geometry.visibleBounds = scroll.visible
             if let visible = scroll.visible {
                 geometry.sidewaysOffset = layoutDirection == .rightToLeft
                     ? max(0, scroll.size.width - visible.maxX)
@@ -436,6 +485,26 @@ struct ListsBrowsingView: View {
                 scrollInsetHeight = height
             }
             #endif
+        }
+        .background {
+            if !pinnedGrips.isEmpty {
+                // Single tree-wide size probe for pinned list rows (zero per-row geometry observers during scroll).
+                HStack(spacing: 0) {
+                    IconTile(.list)
+                        .textRole(.body.regular)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { [geometry] width in
+                            geometry.pinnedGripLeadingWidth = width
+                        }
+                    WestronUI.Icon(.grip)
+                        .textRole(.body.regular)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { [geometry] size in
+                            geometry.pinnedGripSize = size
+                        }
+                }
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
         .onChange(of: driver?.sequence ?? 0) {
             if let phases = driver?.drain() {
@@ -533,7 +602,11 @@ struct ListsBrowsingView: View {
             .padding(.top, .space.betweenGroups)
             .transition(.identity)
         case .list(let list):
-            NaturalMinWidth(enabled: widens && !isOutgoing, minimum: list.isField ? screenRowWidth : nil) {
+            NaturalMinWidth(
+                enabled: widens && !isOutgoing,
+                minimum: list.isField ? screenRowWidth : nil,
+                probe: scrollProbe
+            ) {
                 ListsBrowsingListItem(
                     id: item.id,
                     kind: list,
@@ -1182,26 +1255,31 @@ private extension View {
 /// from an outgoing transition copy never wipes a newer live copy's geometry. Restores its last reported frame on
 /// `.onAppear` so popping back to the screen in a `NavigationStack` repopulates geometry even when frames are unchanged.
 private struct ReportsCopyFrame: ViewModifier {
+    @MainActor
+    private final class CopyState {
+        let id = UUID()
+        var lastFrame: CGRect?
+    }
+
     let space: String
     let report: @MainActor (CGRect, UUID) -> Void
     let remove: @MainActor (UUID) -> Void
-    @State private var copy = UUID()
-    @State private var lastFrame: CGRect?
+    @State private var copy = CopyState()
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(space))
             } action: { frame in
-                lastFrame = frame
-                report(frame, copy)
+                copy.lastFrame = frame
+                report(frame, copy.id)
             }
             .onAppear {
-                if let lastFrame {
-                    report(lastFrame, copy)
+                if let lastFrame = copy.lastFrame {
+                    report(lastFrame, copy.id)
                 }
             }
-            .onDisappear { remove(copy) }
+            .onDisappear { remove(copy.id) }
     }
 }
 
@@ -1297,31 +1375,96 @@ private struct HiddenBottomBarBackground: ViewModifier {
 /// At accessibility text sizes (`enabled == false`), passes the stack's proposal through unchanged so titles wrap
 /// to the viewport width and sizes the probe to zero.
 private struct NaturalMinWidth: Layout {
-    let enabled: Bool
-    var minimum: CGFloat?
-
-    func makeCache(subviews: Subviews) -> CGFloat? { nil }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        guard enabled else {
-            cache = 0
-            return child.sizeThatFits(proposal)
-        }
-        let ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
-        cache = ideal.width
-        let width = max(minimum ?? proposal.width ?? 0, ideal.width)
-        return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    struct Cache {
+        var idealHeight: CGFloat?
+        var idealSize: CGSize?
+        var fittedEnabled: Bool?
+        var fittedProposal: ProposedViewSize?
+        var fittedSize: CGSize?
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) {
+    let enabled: Bool
+    var minimum: CGFloat?
+    let probe: ListsScrollProbe?
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    private func recordMeasurement() {
+        if let probe {
+            MainActor.assumeIsolated { probe.naturalMinWidthMeasurements += 1 }
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        guard enabled else {
+            cache.idealSize = nil
+            cache.idealHeight = nil
+            if cache.fittedEnabled == false, cache.fittedProposal == proposal, let size = cache.fittedSize {
+                return size
+            }
+            recordMeasurement()
+            let size = child.sizeThatFits(proposal)
+            cache.fittedEnabled = false
+            cache.fittedProposal = proposal
+            cache.fittedSize = size
+            return size
+        }
+        let ideal: CGSize
+        if let cached = cache.idealSize, cache.idealHeight == proposal.height {
+            ideal = cached
+        } else {
+            recordMeasurement()
+            ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+            cache.idealSize = ideal
+            cache.idealHeight = proposal.height
+        }
+        let targetWidth = max(minimum ?? proposal.width ?? 0, ideal.width)
+        let target = ProposedViewSize(width: targetWidth, height: proposal.height)
+        if targetWidth == ideal.width {
+            cache.fittedEnabled = true
+            cache.fittedProposal = target
+            cache.fittedSize = ideal
+            return ideal
+        }
+        if cache.fittedEnabled == true, cache.fittedProposal == target, let size = cache.fittedSize {
+            return size
+        }
+        recordMeasurement()
+        let size = child.sizeThatFits(target)
+        cache.fittedEnabled = true
+        cache.fittedProposal = target
+        cache.fittedSize = size
+        return size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let child = subviews.first else { return }
         child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
-        guard let probe = subviews.dropFirst().first else { return }
-        let probeWidth = enabled
-            ? (cache ?? child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height)).width)
-            : 0
-        probe.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: probeWidth, height: 0))
+        guard let probeSubview = subviews.dropFirst().first else { return }
+        let probeWidth: CGFloat
+        if enabled {
+            if let cached = cache.idealSize, cache.idealHeight == proposal.height {
+                probeWidth = cached.width
+            } else {
+                recordMeasurement()
+                let ideal = child.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+                probeWidth = ideal.width
+                cache.idealSize = ideal
+                cache.idealHeight = proposal.height
+            }
+        } else {
+            probeWidth = 0
+        }
+        probeSubview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: probeWidth, height: 0)
+        )
     }
 }
 
@@ -1498,6 +1641,7 @@ private struct ListsBrowsingListItem: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
+    @Environment(\.listsScrollProbe) private var scrollProbe
     #if !os(watchOS)
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
@@ -1536,7 +1680,8 @@ private struct ListsBrowsingListItem: View {
     }
 
     var body: some View {
-        Group {
+        let _ = scrollProbe.map { $0.rowBodyEvaluations += 1 }
+        return Group {
             switch kind {
             case .row(let list):
                 listRow(list)
@@ -1612,7 +1757,12 @@ private struct ListsBrowsingListItem: View {
                 } else if list.showsGrip {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
-                        .reportsGripFrame(of: id, in: treeSpace, to: geometry, enabled: reportsGeometry)
+                        .reportsGripFrame(
+                            of: id,
+                            in: treeSpace,
+                            to: geometry,
+                            enabled: reportsGeometry && dynamicTypeSize.isAccessibilitySize
+                        )
                         .transition(.opacity)
                 }
             }
@@ -1654,6 +1804,7 @@ private struct ListsBrowsingAreaItem: View {
     private let geometry: ListsBrowsingDrag.Geometry
     private let send: (TaskViewList.UserAction) -> Void
 
+    @Environment(\.listsScrollProbe) private var scrollProbe
     @State private var isExitPoseActive: Bool
 
     init(
@@ -1682,7 +1833,8 @@ private struct ListsBrowsingAreaItem: View {
     }
 
     var body: some View {
-        Group {
+        let _ = scrollProbe.map { $0.rowBodyEvaluations += 1 }
+        return Group {
             switch kind {
             case .rule(let rule):
                 areaRule(rule)
@@ -2200,13 +2352,27 @@ private struct SubtreeFollowerModifier: ViewModifier, Animatable {
 }
 
 private struct SubtreeCurtainLayout: Layout {
+    struct Cache {
+        var width: CGFloat?
+        var rowHeights: [CGFloat] = []
+        var maxWidth: CGFloat = 0
+    }
+
     let progress: CGFloat
     let isExpanded: Bool
     let reduceMotion: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    private func measure(width: CGFloat?, subviews: Subviews, cache: inout Cache) {
+        if cache.rowHeights.count == subviews.count, cache.width == width {
+            return
+        }
+        let childProposal = ProposedViewSize(width: width, height: nil)
         var rowHeights: [CGFloat] = []
         rowHeights.reserveCapacity(subviews.count)
         var maxWidth: CGFloat = 0
@@ -2217,26 +2383,29 @@ private struct SubtreeCurtainLayout: Layout {
                 maxWidth = size.width
             }
         }
+        cache.width = width
+        cache.rowHeights = rowHeights
+        cache.maxWidth = maxWidth
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        measure(width: proposal.width, subviews: subviews, cache: &cache)
         let metrics = ListsDisclosureCurtain.layoutMetrics(
-            rowHeights: rowHeights,
+            rowHeights: cache.rowHeights,
             progress: progress,
             isExpanded: isExpanded,
             reduceMotion: reduceMotion
         )
-        let width = isExpanded ? maxWidth : (proposal.width ?? maxWidth)
+        let width = isExpanded ? cache.maxWidth : (proposal.width ?? cache.maxWidth)
         return CGSize(width: width, height: metrics.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !subviews.isEmpty else { return }
-        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
-        var rowHeights: [CGFloat] = []
-        rowHeights.reserveCapacity(subviews.count)
-        for subview in subviews {
-            rowHeights.append(subview.sizeThatFits(childProposal).height)
-        }
+        measure(width: bounds.width, subviews: subviews, cache: &cache)
         let metrics = ListsDisclosureCurtain.layoutMetrics(
-            rowHeights: rowHeights,
+            rowHeights: cache.rowHeights,
             progress: progress,
             isExpanded: isExpanded,
             reduceMotion: reduceMotion
@@ -2245,7 +2414,7 @@ private struct SubtreeCurtainLayout: Layout {
             subviews[index].place(
                 at: CGPoint(x: bounds.minX, y: bounds.minY + metrics.rowOffsetsY[index]),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(width: bounds.width, height: rowHeights[index])
+                proposal: ProposedViewSize(width: bounds.width, height: cache.rowHeights[index])
             )
         }
     }

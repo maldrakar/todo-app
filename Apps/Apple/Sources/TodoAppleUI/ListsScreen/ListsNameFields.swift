@@ -132,14 +132,17 @@ struct ListsAreaNameLine: View {
     }
 }
 
-/// `ListRow`'s horizontal metrics, `container.paddingHorizontal`, `container.indent` per level and `container.gap`, as
-/// the row scales them with the body text: no further than `xxxLarge`, so that at the accessibility text sizes a row the
-/// Lists screen draws of its own, a name field's, stands in the column of the `ListRow`s around it, and the drag counts
-/// the finger's sideways travel in the rows' own indent.
-struct ListsRowSpacing {
+/// `ListRow`'s horizontal metrics, `container.paddingHorizontal`, `container.indent` per level, `container.gap`,
+/// `container.trailingGap`, and `Disclosure`'s chevron cell width, as the row scales them with the body text: no
+/// further than `xxxLarge`, so that at the accessibility text sizes a row the Lists screen draws of its own, a name
+/// field's, stands in the column of the `ListRow`s around it, the drag counts the finger's sideways travel in the
+/// rows' own indent, and pinned grip hit-testing matches `ListRow` without per-row scroll geometry observers.
+struct ListsRowSpacing: Equatable {
     let padding: CGFloat
     let indent: CGFloat
     let gap: CGFloat
+    let trailingGap: CGFloat
+    let disclosureCellWidth: CGFloat
 }
 
 /// Hands its content `ListsRowSpacing`, read under the text size capped at `xxxLarge`, as westron's `ListRow` reads its
@@ -161,10 +164,23 @@ private struct ListsCappedRowSpacing<Content: View>: View {
     @ScaledMetric(relativeTo: .body) private var padding: CGFloat = .space150
     @ScaledMetric(relativeTo: .body) private var indent: CGFloat = .space300
     @ScaledMetric(relativeTo: .body) private var gap: CGFloat = .space150
+    @ScaledMetric(relativeTo: .body) private var trailingGap: CGFloat = .space100
+    @ScaledMetric(relativeTo: .body) private var disclosureIndicatorDiameter: CGFloat = .size.control.s
 
     var body: some View {
-        content(ListsRowSpacing(padding: padding, indent: indent, gap: gap))
-            .environment(\.dynamicTypeSize, size)
+        #if os(watchOS)
+        let cellWidth: CGFloat = 0
+        #else
+        let cellWidth = max(CGFloat.size.target.minimum, disclosureIndicatorDiameter)
+        #endif
+        content(ListsRowSpacing(
+            padding: padding,
+            indent: indent,
+            gap: gap,
+            trailingGap: trailingGap,
+            disclosureCellWidth: cellWidth
+        ))
+        .environment(\.dynamicTypeSize, size)
     }
 }
 
