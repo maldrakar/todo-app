@@ -1801,6 +1801,303 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
 }
 
+/// `ListsInsertedRow` detects newly created `.listField` and `.areaField` rows absent from prior mounted items,
+/// ignores initial mount, existing-row renames, non-field insertions, and drags, conserves total scroll height across
+/// `[0, 1]` via `revealedHeight + scrollCompensationHeight`, clamps opacity on spring overshoot, and drops vertical
+/// travel under Reduce Motion.
+@MainActor
+@Test func listsInsertedRowDetectsNewFieldsSkipsExistingAndInitialAndComputesMotionMetrics() throws {
+    let store = try makeBrowsingStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    let initialItems = module.model.browsing.items
+    let initialIDs = Set(initialItems.map(\.id))
+
+    // 1. Existing row rename (list & area) must NOT trigger row-insertion reveal.
+    _ = module.send(.action(.renameMenuItemChosen(projects)))
+    let renamingListItems = module.model.browsing.items
+    #expect(
+        ListsInsertedRow.detect(
+            in: renamingListItems, previouslyMountedIDs: initialIDs, isDragging: false, nextGeneration: nextGen
+        ) == nil,
+        "renaming an existing list must not trigger row-insertion reveal"
+    )
+    // Initial mount with an already-open field must also NOT trigger row-insertion reveal.
+    #expect(
+        ListsInsertedRow.detect(
+            in: renamingListItems,
+            previouslyMountedIDs: Set(renamingListItems.map(\.id)),
+            isDragging: false,
+            nextGeneration: nextGen
+        ) == nil,
+        "initial mount with an open field must not trigger row-insertion reveal"
+    )
+    _ = module.send(.action(.titleFieldCancelled))
+
+    _ = module.send(.action(.renameMenuItemChosen(work)))
+    #expect(
+        ListsInsertedRow.detect(
+            in: module.model.browsing.items,
+            previouslyMountedIDs: initialIDs,
+            isDragging: false,
+            nextGeneration: nextGen
+        ) == nil,
+        "renaming an existing area must not trigger row-insertion reveal"
+    )
+    _ = module.send(.action(.titleFieldCancelled))
+
+    // 2. Creating a new list triggers ListsInsertedRow (isArea == false), suppressed while dragging.
+    let beforeNewListIDs = Set(module.model.browsing.items.map(\.id))
+    _ = module.send(.action(.newListMenuItemChosen(in: projects)))
+    let afterNewListItems = module.model.browsing.items
+    let newListID = try #require(module.model.browsing.renaming)
+    let insertedList = try #require(
+        ListsInsertedRow.detect(
+            in: afterNewListItems,
+            previouslyMountedIDs: beforeNewListIDs,
+            isDragging: false,
+            nextGeneration: nextGen
+        ),
+        "newly created .listField did not trigger ListsInsertedRow"
+    )
+    #expect(insertedList.id == newListID)
+    #expect(!insertedList.isArea)
+    #expect(
+        ListsInsertedRow.detect(
+            in: afterNewListItems,
+            previouslyMountedIDs: beforeNewListIDs,
+            isDragging: true,
+            nextGeneration: nextGen
+        ) == nil,
+        "active drag must suppress insertion reveal"
+    )
+    _ = module.send(.action(.titleFieldSubmitted))
+
+    // 3. Creating a new area triggers ListsInsertedRow (isArea == true).
+    let beforeNewAreaIDs = Set(module.model.browsing.items.map(\.id))
+    _ = module.send(.action(.newAreaMenuItemChosen))
+    let afterNewAreaItems = module.model.browsing.items
+    let newAreaID = try #require(module.model.browsing.renaming)
+    let insertedArea = try #require(
+        ListsInsertedRow.detect(
+            in: afterNewAreaItems,
+            previouslyMountedIDs: beforeNewAreaIDs,
+            isDragging: false,
+            nextGeneration: nextGen
+        ),
+        "newly created .areaField did not trigger ListsInsertedRow"
+    )
+    #expect(insertedArea.id == newAreaID)
+    #expect(insertedArea.isArea)
+    #expect(insertedArea.generation > insertedList.generation)
+    _ = module.send(.action(.titleFieldSubmitted))
+
+    // 4. Non-field newly appearing items (e.g. from external sync or reveal) do not trigger insertion reveal.
+    let syncedID = try store.createView(NewTaskView(title: "Synced list"))
+    let refreshedModule = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let itemsWithSynced = refreshedModule.model.browsing.items
+    #expect(itemsWithSynced.contains { $0.id == syncedID })
+    #expect(
+        ListsInsertedRow.detect(
+            in: itemsWithSynced,
+            previouslyMountedIDs: Set(afterNewAreaItems.map(\.id)),
+            isDragging: false,
+            nextGeneration: nextGen
+        ) == nil,
+        "non-field inserted .list row must not trigger active-field insertion reveal"
+    )
+
+    // 5. Opacity, revealed height, scroll height conservation, animation tokens, and Reduce Motion.
+    #expect(ListsInsertedRow.opacity(progress: -0.05) == 0)
+    #expect(ListsInsertedRow.opacity(progress: 0) == 0)
+    #expect(ListsInsertedRow.opacity(progress: 0.5) == 0.5)
+    #expect(ListsInsertedRow.opacity(progress: 1) == 1)
+    #expect(ListsInsertedRow.opacity(progress: 1.05) == 1)
+
+    let natural: CGFloat = 48
+    for sample in [CGFloat(0), 0.25, 0.5, 0.75, 1] {
+        let revealed = ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: sample, reduceMotion: false)
+        let spacer = ListsInsertedRow.scrollCompensationHeight(
+            naturalHeight: natural, progress: sample, reduceMotion: false
+        )
+        #expect(abs((revealed + spacer) - natural) < 0.0001, "scroll height conservation failed at progress=\(sample)")
+    }
+    #expect(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: -0.05, reduceMotion: false) == 0)
+    #expect(
+        abs(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: 1.02, reduceMotion: false) - 48.96)
+            < 0.001
+    )
+    #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: 1.02, reduceMotion: false) == 0)
+
+    // Reduce Motion keeps full natural height with zero vertical travel and zero compensation spacer.
+    for sample in [CGFloat(0), 0.5, 1, 1.05] {
+        #expect(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: sample, reduceMotion: true) == natural)
+        #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: sample, reduceMotion: true) == 0)
+    }
+
+    #expect(ListsInsertedRow.revealAnimation(reduceMotion: false) == .enter)
+    #expect(ListsInsertedRow.revealAnimation(reduceMotion: true) == .fade)
+    #expect(abs(ListsInsertedRow.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
+    #expect(abs(ListsInsertedRow.fallbackSettleDuration(reduceMotion: true) - 0.2) < 0.001)
+}
+
+/// Inserting a new list or area in `ListsBrowsingView` starts Frame 0 at height 0 under normal motion (holding lower
+/// siblings in place while immediately reporting the full natural target frame and mounting the editable field with
+/// unbroken identity across animation settle), jumps Frame 0 directly to full height under Reduce Motion, leaves
+/// existing-row renames unaffected, and reveals a newly inserted lower row cleanly when the viewport shrinks for a
+/// keyboard without under-scrolling.
+@MainActor
+@Test func listsBrowsingViewAnimatesNewListAndAreaInsertionWithReduceMotionAndFullHeightKeyboardReveal() throws {
+    // Part A: Frame 0 unfold, unbroken field identity across settle, Reduce Motion, existing rename, and New area.
+    let store = try makeBrowsingStore()
+    let project = try store.createView(NewTaskView(title: "Project", color: .indigo, icon: "folder"))
+    let core = try store.createView(NewTaskView(title: "Core", parent: project, color: .blue, icon: "list"))
+    let spare = try store.createView(NewTaskView(title: "Spare", color: .orange, icon: "house"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let spareBeforeInsert = try #require(geometry.frames[spare], "Spare reported initial frame")
+
+    // 1. Insert new list inside expanded Project: Frame 0 holds Spare in place while field mounts & reports full height.
+    harness.send(.newListMenuItemChosen(in: project))
+    let firstNewID = try #require(harness.model.browsing.renaming, "New list opened rename field")
+    harness.layoutImmediate()
+
+    let spareOnFrame0 = try #require(geometry.frames[spare], "Spare missing on Frame 0")
+    #expect(
+        abs(spareOnFrame0.minY - spareBeforeInsert.minY) <= 2,
+        "interior New list skipped Frame 0 unfold: Spare jumped from \(spareBeforeInsert.minY) to \(spareOnFrame0.minY)"
+    )
+    let frame0NewRow = try #require(geometry.frames[firstNewID], "newly inserted row reported no frame on Frame 0")
+    #expect(
+        frame0NewRow.height >= .size.target.minimum - 1,
+        "newly inserted row under-reported its natural frame height on Frame 0: \(frame0NewRow.height)"
+    )
+    let fieldOnFrame0 = try #require(harness.textField(placeholder: "List name"), "field did not mount on Frame 0")
+    let initialFieldIdentity = ObjectIdentifier(fieldOnFrame0)
+
+    // Pump past the full 0.35s + 0.5s settle window: Spare moves down by the new row's height and the same field stays mounted.
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let spareAfterSettle = try #require(geometry.frames[spare])
+    #expect(
+        spareAfterSettle.minY >= spareBeforeInsert.minY + frame0NewRow.height - 2,
+        "Spare did not settle below newly inserted row: \(spareBeforeInsert.minY) -> \(spareAfterSettle.minY)"
+    )
+    let fieldAfterSettle = try #require(harness.textField(placeholder: "List name"), "field vanished after settle")
+    #expect(
+        ObjectIdentifier(fieldAfterSettle) == initialFieldIdentity,
+        "inserted row's NSTextField was torn down and recreated when reveal animation settled"
+    )
+    harness.send(.titleFieldSubmitted)
+    for _ in 0..<6 {
+        harness.pump()
+    }
+
+    // 2. Existing row rename must NOT collapse/re-unfold lower siblings on Frame 0.
+    let spareBeforeRename = try #require(geometry.frames[spare])
+    harness.send(.renameMenuItemChosen(core))
+    harness.layoutImmediate()
+    let spareOnRenameFrame0 = try #require(geometry.frames[spare])
+    #expect(
+        spareOnRenameFrame0.minY >= spareBeforeRename.minY - 2,
+        "existing row rename collapsed lower sibling on Frame 0: \(spareBeforeRename.minY) -> \(spareOnRenameFrame0.minY)"
+    )
+    harness.send(.titleFieldCancelled)
+    for _ in 0..<6 {
+        harness.pump()
+    }
+
+    // 3. Reduce Motion: inserting a new list jumps Frame 0 immediately to full height (zero vertical travel).
+    let spareBeforeReduced = try #require(geometry.frames[spare])
+    harness.setReduceMotion(true)
+    harness.pump()
+    harness.send(.newListMenuItemChosen(in: project))
+    let reducedNewID = try #require(harness.model.browsing.renaming)
+    harness.layoutImmediate()
+    let reducedNewFrame = try #require(geometry.frames[reducedNewID])
+    let spareReducedFrame0 = try #require(geometry.frames[spare])
+    #expect(
+        spareReducedFrame0.minY >= spareBeforeReduced.minY + reducedNewFrame.height - 2,
+        "Reduce Motion did not jump Frame 0 directly to full height: Spare at \(spareReducedFrame0.minY) vs \(spareBeforeReduced.minY)"
+    )
+    harness.send(.titleFieldSubmitted)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    // 4. New area under normal motion: unfolds cleanly and reports its frame.
+    harness.setReduceMotion(false)
+    harness.pump()
+    harness.send(.newAreaMenuItemChosen)
+    let newAreaID = try #require(harness.model.browsing.renaming)
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(harness.textField(placeholder: "AREA") != nil, "new area field stayed mounted after settle")
+    #expect(geometry.frames[newAreaID] != nil, "new area reported its frame")
+    harness.send(.titleFieldSubmitted)
+
+    // Part B: Lower-row insertion + keyboard viewport shrink reveals the full natural row height without under-scrolling.
+    let lowerStore = try makeBrowsingStore()
+    for index in 1...14 {
+        _ = try lowerStore.createView(NewTaskView(title: "Row \(index)"))
+    }
+    let lowerModule = try TaskViewList(
+        store: lowerStore, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let lowerGeometry = ListsBrowsingDrag.Geometry()
+    let lowerHarness = ListsScreenScrollHarness(module: lowerModule, width: 392, height: 700, geometry: lowerGeometry)
+    defer { lowerHarness.close() }
+    for _ in 0..<10 {
+        lowerHarness.pump()
+    }
+    let lowerScroll = try #require(lowerHarness.enclosingScrollView(), "lower tree mounted an NSScrollView")
+    #expect(lowerScroll.documentVisibleRect.minY <= 1, "lower tree starts at top")
+
+    // Add a new list at the bottom (y ≈ 560, visible in 700 pt, covered once viewport shrinks to 350 pt) and shrink
+    // mid-unfold (as when the software keyboard rises over a newly added lower row).
+    lowerHarness.send(.newListMenuItemChosen(in: nil))
+    let insertedBottomID = try #require(lowerHarness.model.browsing.renaming)
+    lowerHarness.pump()
+    lowerHarness.resize(height: 350)
+    for _ in 0..<20 {
+        lowerHarness.pump()
+    }
+    #expect(
+        lowerScroll.documentVisibleRect.minY > 0,
+        "lower-row insertion + keyboard shrink did not scroll down: y = \(lowerScroll.documentVisibleRect.minY), frame = \(String(describing: lowerGeometry.frames[insertedBottomID])), doc = \(String(describing: lowerScroll.documentView?.frame))"
+    )
+    let lowerField = try #require(lowerHarness.textField(placeholder: "List name"), "bottom inserted field missing")
+    let lowerFieldFrame = lowerField.convert(lowerField.bounds, to: nil)
+    #expect(
+        lowerFieldFrame.minY >= -1 && lowerFieldFrame.maxY <= 350 + 1,
+        "lower-row inserted field \(lowerFieldFrame) was under-scrolled outside the 350 pt shrunk viewport"
+    )
+    #expect(lowerGeometry.frames[insertedBottomID] != nil)
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private(set) var height: CGFloat

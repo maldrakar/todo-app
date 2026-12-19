@@ -294,6 +294,29 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
         minimumTarget: .size.target.minimum
     )
     #expect(canDragDeepestGrip, "immediate grip drag failed on deepest level-12 row at x = 200: \(deepestGripAt200)")
+
+    // 5. After inserting and committing a new list, steady-state scrolling returns to zero body/row/width/grip churn.
+    harness.send(.doneButtonTapped)
+    harness.scroll(to: NSPoint(x: 0, y: 0), in: scrollView)
+    harness.send(.newListMenuItemChosen(in: nil))
+    harness.send(.titleFieldChanged("Inserted"))
+    harness.send(.titleFieldSubmitted)
+    // Wait past the insertion reveal settle window so completion clears active insertion state.
+    for _ in 0..<20 {
+        harness.pump(0.05)
+    }
+    harness.scroll(to: NSPoint(x: 0, y: 0), in: scrollView)
+    harness.stabilize()
+    harness.probe.reset()
+    for step in 1...20 {
+        harness.scroll(to: NSPoint(x: CGFloat(step) * 14, y: CGFloat(step) * 18), in: scrollView)
+    }
+    logSnapshot("5. Post-insertion steady-state diagonal 20 steps")
+    #expect(scrollView.documentVisibleRect.minX >= 240 && scrollView.documentVisibleRect.minY >= 300)
+    #expect(harness.probe.browsingBodyEvaluations == 0, "post-insertion scroll evaluated ListsBrowsingView.body")
+    #expect(harness.probe.rowBodyEvaluations == 0, "post-insertion scroll evaluated row bodies")
+    #expect(harness.probe.gripFrameWrites == 0, "post-insertion scroll wrote grip frames")
+    #expect(harness.probe.naturalMinWidthMeasurements == 0, "post-insertion scroll re-measured NaturalMinWidth")
 }
 
 private final class FrameRecorder: @unchecked Sendable {
