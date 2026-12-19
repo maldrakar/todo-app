@@ -818,7 +818,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(outgoing.map(\.id) == [core, design, icons])
 
     // Display entries place the collapsing curtain directly beneath Projects and before Archive, with no duplicates.
-    let collapsedEntries = collapsing.displayEntries(in: collapsedItems)
+    let collapsedEntries = collapsing.drawn(in: collapsedItems)
     let projectsIndex = try #require(collapsedEntries.firstIndex { $0.id == .row(projects) })
     let curtainIndex = try #require(collapsedEntries.firstIndex { $0.id == .curtain(projects) })
     let archiveIndex = try #require(collapsedEntries.firstIndex { $0.id == .row(archive) })
@@ -857,7 +857,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(expanding.parentID == projects)
     #expect(expanding.isExpanding)
     #expect(expanding.generation > keptCollapsing.generation)
-    let expandedEntries = expanding.displayEntries(in: reExpandedItems)
+    let expandedEntries = expanding.drawn(in: reExpandedItems)
     let expandedCurtainIndex = try #require(expandedEntries.firstIndex { $0.id == .curtain(projects) })
     if case .curtain(let parentID, let items, let isExpanding) = expandedEntries[expandedCurtainIndex] {
         #expect(parentID == projects)
@@ -1022,6 +1022,116 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(coreBack.minY >= projectCollapsed.maxY - 1)
     #expect(designBack.minY >= coreBack.maxY - 1)
     #expect(spareBack.minY >= designBack.maxY - 1)
+}
+
+/// Unfolding a collapsed parent via `New list` (which expands the parent and opens the new child's `.listField` in the
+/// same `browsing.items` update) or starting inline rename on a descendant while an expand curtain is in flight must
+/// NOT trap the live rename field inside `SubtreeCurtain`, so `ScrollViewProxy.scrollTo(.row(id))` targets it from
+/// frame 1 and the focused `TextField` is never torn down when a curtain settles (#289).
+@MainActor
+@Test func listsDisclosureCurtainNeverWrapsActiveRenameFieldOnCollapsedNewListOrMidFlightRename() throws {
+    let store = try makeBrowsingStore()
+    for index in 1...15 {
+        _ = try store.createView(NewTaskView(title: "Spacer \(index)"))
+    }
+    let project = try store.createView(NewTaskView(title: "Project", color: .indigo, icon: "folder"))
+    let core = try store.createView(NewTaskView(title: "Core", parent: project, color: .blue, icon: "list"))
+    _ = try store.createView(NewTaskView(title: "Design", parent: project, color: .violet, icon: "wrench"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    // 1. Unit check: collapsing Project, then choosing New List inside collapsed Project unfolds Project + opens
+    //    the new child's .listField in one update — reconcile and hasValidExpandedSlice must both decline a curtain.
+    let expandedBefore = module.model.browsing.items
+    _ = module.send(.action(.disclosureTapped(project)))
+    let collapsedItems = module.model.browsing.items
+    _ = module.send(.action(.newListMenuItemChosen(in: project)))
+    let unfoldedWithNewField = module.model.browsing.items
+    let newChildID = try #require(module.model.browsing.renaming, "New list inside collapsed Project opened a field")
+
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: collapsedItems, to: unfoldedWithNewField, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "unfolding a collapsed parent with an open .listField must not mount a curtain around the field"
+    )
+    #expect(
+        !ListsDisclosureCurtain.hasValidExpandedSlice(for: project, in: unfoldedWithNewField, maxItems: 100),
+        "hasValidExpandedSlice must reject slices containing an active .listField"
+    )
+
+    // 2. Unit check: starting inline rename on a descendant while an expand curtain is in flight settles the curtain.
+    _ = module.send(.action(.titleFieldCancelled))
+    let expandedClean = module.model.browsing.items
+    let inFlightExpand = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: collapsedItems, to: expandedClean, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    _ = module.send(.action(.renameMenuItemChosen(core)))
+    let renamingDescendant = module.model.browsing.items
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: expandedClean, to: renamingDescendant, currentCurtain: inFlightExpand, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "opening inline rename on a row inside an expanding curtain must settle the curtain immediately"
+    )
+
+    // 3. Unit check: collapsing a branch that currently holds an active field must not mount an outgoing field copy.
+    #expect(
+        ListsDisclosureCurtain.beginInteractiveToggle(
+            of: project, expanding: false, in: renamingDescendant, maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "collapsing a branch containing an active field must not retain a focused field copy in a curtain"
+    )
+    #expect(expandedClean.count == expandedBefore.count + 1)
+
+    // 4. Host window check: New list inside collapsed Project scrolls the field into view and keeps the exact same
+    //    NSTextField mounted across the full curtain settle duration (0.7 s) without teardown or lost focus.
+    _ = module.send(.action(.titleFieldCancelled))
+    _ = module.send(.action(.disclosureTapped(project)))
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 400, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<8 {
+        harness.pump()
+    }
+
+    harness.send(.newListMenuItemChosen(in: project))
+    let createdID = try #require(harness.model.browsing.renaming, "New list opened a rename field in host window")
+    #expect(createdID != newChildID)
+    for _ in 0..<4 {
+        harness.pump()
+    }
+    let fieldBeforeSettle = try #require(harness.textField(placeholder: "List name"), "new child field mounted")
+    let initialFieldID = ObjectIdentifier(fieldBeforeSettle)
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    #expect(
+        scrollView.documentVisibleRect.minY > 0,
+        "new child field inside collapsed parent did not scroll into view: y = \(scrollView.documentVisibleRect.minY)"
+    )
+
+    // Pump past the full 0.35s + 0.2s curtain settle window and verify the TextField was never torn down.
+    for _ in 0..<14 {
+        harness.pump()
+    }
+    #expect(harness.model.browsing.renaming == createdID, "new child rename closed prematurely after curtain window")
+    let fieldAfterSettle = try #require(harness.textField(placeholder: "List name"), "new child field disappeared")
+    #expect(
+        ObjectIdentifier(fieldAfterSettle) == initialFieldID,
+        "new child NSTextField was torn down and recreated mid-typing"
+    )
+    #expect(geometry.frames[createdID] != nil, "new child field reported its frame at top-level identity")
 }
 
 @MainActor @Observable private final class ListsScreenScrollHarness {
