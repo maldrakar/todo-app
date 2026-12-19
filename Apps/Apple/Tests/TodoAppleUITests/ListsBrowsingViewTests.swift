@@ -913,12 +913,13 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "slice larger than maxItems must stay flat instead of mounting an eager curtain"
     )
 
-    // 7. Curtain layout metrics and opacity: drawer pull-out (0...1, flush up to 8 rows, capped above 8), elastic
-    //    accordion overshoot (> 1, span clamped to 3...4 rows), collapse undershoot (< 0), empty slice, and Reduce
-    //    Motion fallback.
+    // 7. Curtain layout metrics and opacity: half-first-row top-down drawer glide (0...1), solid opacity whenever
+    //    `progress > 0` under normal motion (linear under Reduce Motion), elastic accordion overshoot (> 1, span
+    //    clamped to 3...4 rows), collapse undershoot (< 0), empty slice, and Reduce Motion fallback.
     #expect(ListsDisclosureCurtain.opacity(progress: -0.05, reduceMotion: false) == 0)
     #expect(ListsDisclosureCurtain.opacity(progress: 0, reduceMotion: false) == 0)
-    #expect(ListsDisclosureCurtain.opacity(progress: 0.25, reduceMotion: false) == 0.5)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.001, reduceMotion: false) == 1)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.25, reduceMotion: false) == 1)
     #expect(ListsDisclosureCurtain.opacity(progress: 0.5, reduceMotion: false) == 1)
     #expect(ListsDisclosureCurtain.opacity(progress: 1.05, reduceMotion: false) == 1)
     #expect(ListsDisclosureCurtain.opacity(progress: 0, reduceMotion: true) == 0)
@@ -939,34 +940,39 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     let closed = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: threeRows, progress: 0, isExpanded: false, reduceMotion: false
     )
-    #expect(closed == .init(height: 0, rowOffsetsY: [-144, -96, -48]))
+    #expect(closed == .init(height: 0, rowOffsetsY: [-24, 24, 72]))
 
     let quarter = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: threeRows, progress: 0.25, isExpanded: true, reduceMotion: false
     )
-    #expect(quarter == .init(height: 36, rowOffsetsY: [-108, -60, -12]))
-    #expect(abs((quarter.rowOffsetsY[2] + threeRows[2]) - quarter.height) < 0.01)
+    #expect(quarter == .init(height: 36, rowOffsetsY: [-18, 30, 78]))
+    #expect(quarter.rowOffsetsY[0] <= 0 && quarter.rowOffsetsY[0] >= -threeRows[0] / 2)
+    #expect(quarter.rowOffsetsY[2] + threeRows[2] >= quarter.height)
 
     let mid = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: threeRows, progress: 0.5, isExpanded: true, reduceMotion: false
     )
-    #expect(mid == .init(height: 72, rowOffsetsY: [-72, -24, 24]))
-    #expect(abs((mid.rowOffsetsY[2] + threeRows[2]) - mid.height) < 0.01, "bottom child stays flush with curtain height")
+    #expect(mid == .init(height: 72, rowOffsetsY: [-12, 36, 84]))
+    #expect(mid.rowOffsetsY[1] >= threeRows[0] / 2, "deeper rows never clip above y = 0")
     #expect(abs((mid.rowOffsetsY[1] - mid.rowOffsetsY[0]) - threeRows[0]) < 0.01, "adjacent rows never overlap")
     #expect(abs((mid.rowOffsetsY[2] - mid.rowOffsetsY[1]) - threeRows[1]) < 0.01, "adjacent rows never overlap")
+    #expect(mid.rowOffsetsY[2] + threeRows[2] >= mid.height, "rows cover the full curtain height with zero gap")
 
     let undershoot = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: threeRows, progress: -0.05, isExpanded: false, reduceMotion: false
     )
-    #expect(undershoot == .init(height: 0, rowOffsetsY: [-144, -96, -48]))
+    #expect(undershoot == .init(height: 0, rowOffsetsY: [-24, 24, 72]))
 
     let sixRows: [CGFloat] = [48, 48, 48, 48, 48, 48]
     let sixMid = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: sixRows, progress: 0.5, isExpanded: true, reduceMotion: false
     )
     #expect(abs(sixMid.height - 144) < 0.01)
-    #expect(sixMid.rowOffsetsY == [-144, -96, -48, 0, 48, 96], "6-row folder pulls out whole with zero bottom slicing")
-    #expect(abs((sixMid.rowOffsetsY[5] + sixRows[5]) - sixMid.height) < 0.01)
+    #expect(
+        sixMid.rowOffsetsY == [-12, 36, 84, 132, 180, 228],
+        "6-row folder glides top-down by firstHeight / 2 so row 0 emerges first and rows 1...5 never clip at y = 0"
+    )
+    #expect(sixMid.rowOffsetsY[5] + sixRows[5] >= sixMid.height)
 
     let tenRows = Array(repeating: CGFloat(48), count: 10)
     let tenMid = ListsDisclosureCurtain.layoutMetrics(
@@ -974,8 +980,8 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
     #expect(abs(tenMid.height - 240) < 0.01)
     #expect(
-        tenMid.rowOffsetsY == [-192, -144, -96, -48, 0, 48, 96, 144, 192, 240],
-        "pullTravel caps at 8 * firstHeight for >8-row folders without row overlap"
+        tenMid.rowOffsetsY == [-12, 36, 84, 132, 180, 228, 276, 324, 372, 420],
+        "pullTravel stays capped at firstHeight / 2 for tall folders without row overlap or top-seam clipping"
     )
 
     // 7b. Contiguous elastic row vertical padding at overshoot (`progress > 1`): zero at `progress <= 1`, under Reduce
@@ -1235,6 +1241,247 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(geometry.frames[upcoming] == nil, "Upcoming leaked a frame after mid-flight re-collapse")
     let areaAfterReCollapse = try #require(geometry.frames[area])
     #expect(abs(areaAfterReCollapse.minY - areaCollapsed.minY) <= 2)
+}
+
+/// Deep 6-level hierarchy reproducing the owner's nested-branch & lower-sibling disclosure recording (#289):
+/// `Today` (L0) → `Trash` (L1) → `Logbook` (L2) → `Upcoming` (L3) →
+///   - `Inbox` (L4), containing `[New list 1 (L5), New list 2 (L5), Hhb (L5, expanded) → [Ghvv (L6), New list 3 (L6)]]`
+///   - `Рори` (L4, expanded lower sibling), containing `[Habana (L5), Wow (L5)]`
+///   - Area `JEJSJSBS`
+/// Verifies (a) strict top-down hierarchical reveal/tuck with zero orphan L6 guide lines above `Hhb`, contiguous
+/// `[0, height]` tiling, and solid `opacity == 1.0` across all `progress > 0`, and (b) switching curtains directly from
+/// active `Рори` collapse/expand into `Inbox` expand/collapse/expand under an outer `withAnimation(.move)` mounts
+/// `Inbox`'s curtain cleanly at Frame 0 (`progress == 0`, `height == 0`) without leaking `.move` or drifting followers.
+@MainActor
+@Test func listsDisclosureCurtainNestedSubBranchAboveExpandedLowerSiblingPreservesHierarchyAndCurtainSwitch() throws {
+    let store = try makeBrowsingStore()
+    let today = try store.createView(NewTaskView(title: "Today", color: .blue, icon: "star"))
+    let trash = try store.createView(NewTaskView(title: "Trash", parent: today, color: .indigo, icon: "trash"))
+    let logbook = try store.createView(NewTaskView(title: "Logbook", parent: trash, color: .green, icon: "book"))
+    let upcoming = try store.createView(NewTaskView(title: "Upcoming", parent: logbook, color: .orange, icon: "calendar"))
+    let inbox = try store.createView(NewTaskView(title: "Inbox", parent: upcoming, color: .blue, icon: "tray"))
+    let newList1 = try store.createView(NewTaskView(title: "New list 1", parent: inbox, color: .blue, icon: "list"))
+    let newList2 = try store.createView(NewTaskView(title: "New list 2", parent: inbox, color: .blue, icon: "list"))
+    let hhb = try store.createView(NewTaskView(title: "Hhb", parent: inbox, color: .blue, icon: "folder"))
+    let ghvv = try store.createView(NewTaskView(title: "Ghvv", parent: hhb, color: .blue, icon: "list"))
+    let newList3 = try store.createView(NewTaskView(title: "New list 3", parent: hhb, color: .blue, icon: "list"))
+    let rori = try store.createView(NewTaskView(title: "Рори", parent: upcoming, color: .violet, icon: "folder"))
+    let habana = try store.createView(NewTaskView(title: "Habana", parent: rori, color: .violet, icon: "list"))
+    let wow = try store.createView(NewTaskView(title: "Wow", parent: rori, color: .violet, icon: "list"))
+    let area = try store.createView(NewTaskView(title: "JEJSJSBS", kind: .area))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let allExpandedItems = module.model.browsing.items
+    // Collapse Inbox while leaving its nested sub-branch Hhb expanded and lower sibling Рори expanded.
+    _ = module.send(.action(.disclosureTapped(inbox)))
+    let inboxCollapsedItems = module.model.browsing.items
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    // (a) Verify curtain slice structure and geometry/opacity invariants across all progress samples in (0, 1].
+    let expandCurtain = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: inboxCollapsedItems, to: allExpandedItems, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    let drawn = expandCurtain.drawn(in: allExpandedItems)
+    let curtainEntry = try #require(drawn.first { $0.id == .curtain(inbox) })
+    guard case .curtain(_, let curtainItems, let isExpanding) = curtainEntry else {
+        Issue.record("expected .curtain entry for Inbox")
+        return
+    }
+    #expect(isExpanding)
+    #expect(curtainItems.map(\.id) == [newList1, newList2, hhb, ghvv, newList3])
+    let curtainLevels: [Int] = curtainItems.compactMap { item in
+        if case .list(let list) = item.kind { return list.level }
+        return nil
+    }
+    #expect(curtainLevels == [5, 5, 5, 6, 6])
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: drawn) == Set([rori, habana, wow, area]))
+
+    let rowHeight: CGFloat = 48
+    let rowHeights = Array(repeating: rowHeight, count: curtainItems.count)
+    let progressSamples: [CGFloat] = [0.05, 0.20, 0.40, 0.55, 0.80, 1.0]
+    for progress in progressSamples {
+        #expect(
+            ListsDisclosureCurtain.opacity(progress: progress, reduceMotion: false) == 1.0,
+            "curtain must stay at full opacity 1.0 at progress=\(progress) so ancestor guide lines never dim"
+        )
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights, progress: progress, isExpanded: true, reduceMotion: false
+        )
+        #expect(metrics.rowOffsetsY.count == rowHeights.count)
+        // Contiguous tiling of [0, height] with zero gaps and zero overlaps.
+        #expect(metrics.rowOffsetsY[0] <= 0 && metrics.rowOffsetsY[0] >= -rowHeight / 2 - 0.0001)
+        for index in 0..<(rowHeights.count - 1) {
+            let delta = metrics.rowOffsetsY[index + 1] - metrics.rowOffsetsY[index]
+            #expect(abs(delta - rowHeights[index]) < 0.0001, "adjacent rows must stay contiguous at progress=\(progress)")
+        }
+        let lastMaxY = metrics.rowOffsetsY[rowHeights.count - 1] + rowHeights[rowHeights.count - 1]
+        #expect(lastMaxY >= metrics.height - 0.0001, "curtain rows must tile [0, height] at progress=\(progress)")
+        for index in 1..<rowHeights.count {
+            #expect(
+                metrics.rowOffsetsY[index] >= rowHeight / 2 - 0.0001,
+                "row \(index) clipped above y = 0 at progress=\(progress): minY=\(metrics.rowOffsetsY[index])"
+            )
+        }
+        if progress == 0.20 {
+            // Only Inbox's direct L5 children (indices 0, 1) intersect [0, height]; Hhb (2) and L6 children (3, 4)
+            // stay strictly below the bottom seam.
+            #expect(metrics.rowOffsetsY[0] < metrics.height && metrics.rowOffsetsY[0] + rowHeight > 0)
+            #expect(metrics.rowOffsetsY[1] < metrics.height && metrics.rowOffsetsY[1] + rowHeight > 0)
+            for deeperIndex in [2, 3, 4] {
+                #expect(
+                    metrics.rowOffsetsY[deeperIndex] >= metrics.height - 0.0001,
+                    "row \(deeperIndex) appeared out of order at progress=0.20: minY=\(metrics.rowOffsetsY[deeperIndex]), height=\(metrics.height)"
+                )
+            }
+        }
+        // Whenever an L6 grandchild (Ghvv at 3 or New list 3 at 4) is visible inside [0, height], its L5 parent Hhb
+        // (index 2) above it must never be clipped above y = 0 (strictly > -firstHeight / 2, in fact >= firstHeight / 2).
+        for l6Index in [3, 4] where metrics.rowOffsetsY[l6Index] < metrics.height - 0.0001 {
+            #expect(
+                metrics.rowOffsetsY[2] > -rowHeight / 2,
+                "Hhb was clipped above y = 0 while L6 row \(l6Index) was visible at progress=\(progress)"
+            )
+            #expect(metrics.rowOffsetsY[2] >= rowHeight / 2 - 0.0001)
+        }
+    }
+
+    // Sub-case: Row 0 itself is an expanded sub-branch (`[Hhb (L5), Ghvv (L6)]`): Row 1 only enters `[0, height]`
+    // once Row 0's bottom edge is at `>= 2/3 * firstHeight` (`>= 32 pt`), keeping Row 0's IconTile visible above it.
+    let nestedFirstRows: [CGFloat] = [rowHeight, rowHeight]
+    for step in 1...100 {
+        let progress = CGFloat(step) / 100
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: nestedFirstRows, progress: progress, isExpanded: true, reduceMotion: false
+        )
+        if metrics.rowOffsetsY[1] < metrics.height - 0.0001 {
+            let row0Bottom = metrics.rowOffsetsY[0] + rowHeight
+            #expect(
+                row0Bottom >= (rowHeight * 2 / 3) - 0.0001,
+                "Row 1 entered while Row 0 bottom was only \(row0Bottom) pt at progress=\(progress)"
+            )
+        }
+    }
+
+    // (b) Live host window: Рори collapse -> Рори expand -> immediately Inbox expand (while Рори's curtain is still
+    //     active) -> Inbox collapse -> Inbox expand via real chevron clicks inside an outer `withAnimation(.move)`.
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 900, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let inboxCollapsedFrame = try #require(geometry.frames[inbox], "Inbox reported no frame")
+    let roriInitialFrame = try #require(geometry.frames[rori], "Рори reported no frame")
+    let habanaInitialFrame = try #require(geometry.frames[habana], "Habana reported no frame")
+    let wowInitialFrame = try #require(geometry.frames[wow], "Wow reported no frame")
+    let areaInitialFrame = try #require(geometry.frames[area], "JEJSJSBS reported no frame")
+    #expect(harness.isExpanded(of: inbox) == false)
+    #expect(harness.isExpanded(of: rori) == true)
+    #expect(abs(roriInitialFrame.minY - inboxCollapsedFrame.maxY) <= 2)
+    #expect(habanaInitialFrame.minY >= roriInitialFrame.maxY - 1)
+    #expect(wowInitialFrame.minY >= habanaInitialFrame.maxY - 1)
+    #expect(areaInitialFrame.minY > wowInitialFrame.maxY)
+
+    // 1. Click Рори collapse -> Frame 0 clears Habana & Wow immediately, pump briefly mid-flight.
+    withAnimation(.move) {
+        harness.clickDisclosure(of: roriInitialFrame)
+    }
+    #expect(harness.isExpanded(of: rori) == false, "clicking Рори chevron did not collapse")
+    harness.layoutImmediate()
+    #expect(geometry.frames[habana] == nil, "collapsing Habana leaked a frame on Frame 0")
+    #expect(geometry.frames[wow] == nil, "collapsing Wow leaked a frame on Frame 0")
+    harness.pump()
+    harness.pump()
+
+    // 2. Click Рори expand while still mid-collapse, pump once so Рори's expand curtain is actively running.
+    let roriMidFrame = try #require(geometry.frames[rori])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: roriMidFrame)
+    }
+    #expect(harness.isExpanded(of: rori) == true, "clicking Рори chevron did not re-expand")
+    harness.pump()
+
+    // 3. Immediately click Inbox expand while Рори's curtain is still active inside an outer `withAnimation(.move)`:
+    //    Inbox's curtain must mount cleanly at Frame 0 (progress == 0, height == 0 -> Рори stays right under Inbox)
+    //    without leaking `.move`, then settle with all 5 Inbox descendants + Рори/Habana/Wow/JEJSJSBS in order.
+    let inboxBeforeSwitch = try #require(geometry.frames[inbox])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxBeforeSwitch)
+    }
+    #expect(harness.isExpanded(of: inbox) == true, "clicking Inbox chevron while Рори curtain active did not expand")
+    harness.layoutImmediate()
+    let roriExpandFrame0 = try #require(geometry.frames[rori], "Рори frame missing on Inbox expand Frame 0")
+    #expect(
+        abs(roriExpandFrame0.minY - inboxBeforeSwitch.maxY) <= 2,
+        "Inbox expand skipped Frame 0 (height == 0) when switching from active Рори curtain: Рори jumped to \(roriExpandFrame0.minY) vs Inbox maxY \(inboxBeforeSwitch.maxY)"
+    )
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let inboxSettledExpanded = try #require(geometry.frames[inbox])
+    let orderedAfterExpand = [newList1, newList2, hhb, ghvv, newList3, rori, habana, wow, area]
+    var previousMaxY = inboxSettledExpanded.maxY
+    for rowID in orderedAfterExpand {
+        let frame = try #require(geometry.frames[rowID], "missing frame for row \(rowID) after Inbox expand settled")
+        #expect(frame.minY >= previousMaxY - 1, "row \(rowID) out of vertical order: \(frame.minY) < \(previousMaxY)")
+        previousMaxY = frame.maxY
+    }
+    let roriExpandedFrame = try #require(geometry.frames[rori])
+    let areaExpandedFrame = try #require(geometry.frames[area])
+    #expect(roriExpandedFrame.minY > roriInitialFrame.minY + 100, "Рори did not shift down below Inbox's 5 descendants")
+
+    // 4. Click Inbox collapse inside an outer `withAnimation(.move)` -> Frame 0 clears all 5 outgoing descendants,
+    //    and settling restores Рори directly beneath Inbox with Habana, Wow, JEJSJSBS intact.
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxSettledExpanded)
+    }
+    #expect(harness.isExpanded(of: inbox) == false, "clicking Inbox chevron did not collapse")
+    harness.layoutImmediate()
+    for outgoingID in [newList1, newList2, hhb, ghvv, newList3] {
+        #expect(geometry.frames[outgoingID] == nil, "outgoing descendant \(outgoingID) leaked a frame on Frame 0")
+    }
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let roriAfterCollapse = try #require(geometry.frames[rori])
+    let habanaAfterCollapse = try #require(geometry.frames[habana])
+    let wowAfterCollapse = try #require(geometry.frames[wow])
+    let areaAfterCollapse = try #require(geometry.frames[area])
+    #expect(abs(roriAfterCollapse.minY - inboxCollapsedFrame.maxY) <= 2)
+    #expect(abs(habanaAfterCollapse.minY - roriAfterCollapse.maxY) <= 1)
+    #expect(abs(wowAfterCollapse.minY - habanaAfterCollapse.maxY) <= 1)
+    #expect(abs(areaAfterCollapse.minY - areaInitialFrame.minY) <= 2)
+
+    // 5. Click Inbox expand again inside an outer `withAnimation(.move)` -> Frame 0 holds Рори at collapsed Y, then
+    //    settles back to the exact expanded frames.
+    let inboxBeforeReExpand = try #require(geometry.frames[inbox])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxBeforeReExpand)
+    }
+    #expect(harness.isExpanded(of: inbox) == true)
+    harness.layoutImmediate()
+    let roriReExpandFrame0 = try #require(geometry.frames[rori])
+    #expect(
+        abs(roriReExpandFrame0.minY - inboxBeforeReExpand.maxY) <= 2,
+        "Inbox re-expand skipped Frame 0: Рори jumped from \(inboxBeforeReExpand.maxY) to \(roriReExpandFrame0.minY)"
+    )
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let roriAfterReExpand = try #require(geometry.frames[rori])
+    let areaAfterReExpand = try #require(geometry.frames[area])
+    #expect(abs(roriAfterReExpand.minY - roriExpandedFrame.minY) <= 2)
+    #expect(abs(areaAfterReExpand.minY - areaExpandedFrame.minY) <= 2)
 }
 
 /// Unfolding a collapsed parent via `New list` (which expands the parent and opens the new child's `.listField` in the

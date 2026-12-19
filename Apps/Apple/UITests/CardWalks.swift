@@ -768,6 +768,159 @@ final class CardWalks: Walk {
         projectDisclosure.tap()
         settle(0.9)
         assertChildrenCollapsedCleanly(phase: "after rapid double-tap from collapsed")
+
+        // (f) Nested sub-branch inside an upper branch (`Core` L1 -> `Alpha` L2, `Sub` L2 [expanded] -> `Leaf 1` L3,
+        //     `Leaf 2` L3) directly above an expanded lower sibling (`Design` L1 -> `Sibling 1` L2, `Sibling 2` L2),
+        //     all sharing `Project` (L0)'s continuous ancestor guide line (#289).
+        projectDisclosure.tap()
+        settle(0.9)
+        assertChildrenExpandedInOrder(phase: "re-expanded before nested sub-branch check")
+
+        func disclosureButton(named name: String) -> XCUIElement {
+            app.buttons.matching(
+                NSPredicate(
+                    format: "(label == %@ OR label BEGINSWITH %@) AND value IN %@",
+                    name, "\(name), ", ["Expanded", "Collapsed"]
+                )
+            ).firstMatch
+        }
+
+        func attachScreenshot(_ name: String) {
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        func createChildList(in parentName: String, named childName: String) {
+            let parentRow = listNamed(parentName)
+            XCTAssertTrue(parentRow.waitForExistence(timeout: 2), "\(parentName) row missing before creating \(childName)")
+            onScreen(parentRow).press(forDuration: 0.7)
+            let newList = app.buttons["New list"].firstMatch
+            XCTAssertTrue(newList.waitForExistence(timeout: 3), "\(parentName) context menu offers no New list")
+            onScreen(newList).tap()
+            XCTAssertTrue(
+                listNameField.waitForExistence(timeout: 2),
+                "New list inside \(parentName) opened no List name field for \(childName)"
+            )
+            app.typeText("\(childName)\n")
+            XCTAssertTrue(
+                listNamed(childName).waitForExistence(timeout: 3),
+                "\(childName) did not appear inside \(parentName)"
+            )
+            settle(0.4)
+        }
+
+        createChildList(in: "Core", named: "Alpha")
+        createChildList(in: "Core", named: "Sub")
+        createChildList(in: "Sub", named: "Leaf 1")
+        createChildList(in: "Sub", named: "Leaf 2")
+        createChildList(in: "Design", named: "Sibling 1")
+        createChildList(in: "Design", named: "Sibling 2")
+        settle(0.5)
+
+        let coreRow = listNamed("Core")
+        let designRow = listNamed("Design")
+        let subRow = listNamed("Sub")
+        let coreDisclosure = disclosureButton(named: "Core")
+        let subDisclosure = disclosureButton(named: "Sub")
+        let designDisclosure = disclosureButton(named: "Design")
+        XCTAssertTrue(coreDisclosure.waitForExistence(timeout: 2), "Core disclosure button is missing")
+        XCTAssertTrue(subDisclosure.waitForExistence(timeout: 2), "Sub disclosure button is missing")
+        XCTAssertTrue(designDisclosure.waitForExistence(timeout: 2), "Design disclosure button is missing")
+
+        let coreDescendants = ["Alpha", "Sub", "Leaf 1", "Leaf 2"]
+        let nestedOrder = ["Core", "Alpha", "Sub", "Leaf 1", "Leaf 2", "Design", "Sibling 1", "Sibling 2"]
+
+        func assertNestedHierarchyExpanded(phase: String) {
+            XCTAssertEqual(coreDisclosure.value as? String, "Expanded", "Core should be Expanded (\(phase))")
+            XCTAssertEqual(subDisclosure.value as? String, "Expanded", "Sub should be Expanded (\(phase))")
+            XCTAssertEqual(designDisclosure.value as? String, "Expanded", "Design should be Expanded (\(phase))")
+            var previousMaxY = project.frame.maxY
+            for name in nestedOrder {
+                let matches = app.buttons.matching(
+                    NSPredicate(
+                        format: "(label == %@ OR label BEGINSWITH %@) AND (value == nil OR NOT (value IN %@))",
+                        name, "\(name), ", ["Expanded", "Collapsed"]
+                    )
+                )
+                XCTAssertEqual(
+                    matches.count, 1,
+                    "expected exactly 1 row button for \(name) (\(phase)), found \(matches.count)"
+                )
+                let row = matches.firstMatch
+                XCTAssertTrue(row.exists, "\(name) row is missing (\(phase))")
+                XCTAssertTrue(row.isHittable, "\(name) row is not hittable (\(phase))")
+                XCTAssertGreaterThanOrEqual(
+                    row.frame.height, 47,
+                    "\(name) row height \(row.frame.height) pt dropped below ~48 pt target (\(phase))"
+                )
+                XCTAssertLessThanOrEqual(
+                    row.frame.height, 51,
+                    "\(name) row height \(row.frame.height) pt exceeded ~48 pt target (\(phase))"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    row.frame.minY, previousMaxY - 2,
+                    "\(name) (\(row.frame)) out of vertical order below previousMaxY=\(previousMaxY) (\(phase))"
+                )
+                previousMaxY = row.frame.maxY
+            }
+        }
+
+        assertNestedHierarchyExpanded(phase: "nested initial state")
+        XCTContext.runActivity(
+            named: "Nested frames: Core=\(coreRow.frame) chevron=\(coreDisclosure.frame) Design=\(designRow.frame) chevron=\(designDisclosure.frame)"
+        ) { _ in }
+        attachScreenshot("nested-initial-expanded")
+
+        // Collapse Core (which contains expanded Sub -> [Leaf 1, Leaf 2]) above expanded lower sibling Design.
+        coreDisclosure.tap()
+        settle(0.08)
+        attachScreenshot("nested-core-collapsing-mid")
+        settle(0.85)
+        XCTAssertTrue(coreDisclosure.waitForExistence(timeout: 2), "Core disclosure button missing after collapse")
+        XCTAssertEqual(coreDisclosure.value as? String, "Collapsed", "Core did not collapse")
+        for name in coreDescendants {
+            XCTAssertFalse(listNamed(name).exists, "collapsed nested descendant \(name) left a ghost button")
+        }
+        XCTAssertLessThanOrEqual(
+            abs(designRow.frame.minY - coreRow.frame.maxY), 4,
+            "Design (\(designRow.frame)) did not move right beneath collapsed Core (\(coreRow.frame))"
+        )
+        XCTAssertEqual(designDisclosure.value as? String, "Expanded", "lower sibling Design did not stay Expanded")
+        XCTAssertTrue(listNamed("Sibling 1").isHittable, "Sibling 1 not hittable after Core collapsed")
+        XCTAssertTrue(listNamed("Sibling 2").isHittable, "Sibling 2 not hittable after Core collapsed")
+        attachScreenshot("nested-core-collapsed")
+
+        // Toggle lower sibling Design collapse -> Design expand, then immediately tap Core expand while Design's
+        // curtain is still active (reproducing the curtain-switch sequence from the owner's recording).
+        designDisclosure.tap()
+        settle(0.10)
+        designDisclosure.tap()
+        settle(0.05)
+        coreDisclosure.tap()
+        settle(0.04)
+        attachScreenshot("nested-core-expanding-mid-1")
+        settle(0.08)
+        attachScreenshot("nested-core-expanding-mid-2")
+        settle(0.9)
+
+        assertNestedHierarchyExpanded(phase: "after Design toggle + immediate Core expand")
+        attachScreenshot("nested-core-reexpanded")
+
+        // Verify nested sub-branch Sub's own disclosure hit area still collapses and re-expands cleanly.
+        subDisclosure.tap()
+        settle(0.9)
+        XCTAssertEqual(subDisclosure.value as? String, "Collapsed", "Sub did not collapse after Core re-expanded")
+        XCTAssertFalse(listNamed("Leaf 1").exists, "Leaf 1 left a ghost button when Sub collapsed")
+        XCTAssertFalse(listNamed("Leaf 2").exists, "Leaf 2 left a ghost button when Sub collapsed")
+        XCTAssertLessThanOrEqual(
+            abs(designRow.frame.minY - subRow.frame.maxY), 4,
+            "Design (\(designRow.frame)) did not move right beneath collapsed Sub (\(subRow.frame))"
+        )
+        subDisclosure.tap()
+        settle(0.9)
+        assertNestedHierarchyExpanded(phase: "after Sub collapse and re-expand")
     }
 
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced

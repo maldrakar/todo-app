@@ -356,7 +356,7 @@ struct ListsBrowsingView: View {
                         )
                     )
                     .transaction { transaction in
-                        if snapCurtainProgress && isFollower {
+                        if snapCurtainProgress {
                             transaction.animation = nil
                         }
                     }
@@ -559,9 +559,14 @@ struct ListsBrowsingView: View {
     }
 
     /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 before the model update lands.
+    /// Wraps `send(action)` in a fresh `Transaction()` (`animation == nil`, `disablesAnimations == false`) to strip
+    /// `WestronUI.DisclosureCell`'s outer `.move` animation from the model mutation while allowing `DisclosureGroup`'s
+    /// inner `.animation(chevronAnimation, value: list.isExpanded)` to animate the parent chevron cleanly.
     private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
         guard drag == nil && settling == nil else {
-            send(action)
+            withTransaction(Transaction()) {
+                send(action)
+            }
             return
         }
         let nextCurtain = ListsDisclosureCurtain.beginInteractiveToggle(
@@ -573,7 +578,9 @@ struct ListsBrowsingView: View {
         )
         pendingInteractiveToggle = InteractiveToggle(parentID: parentID, expanding: expanding)
         setCurtainWithoutAnimation(nextCurtain)
-        send(action)
+        withTransaction(Transaction()) {
+            send(action)
+        }
     }
 
     private func reconcileCurtain(
@@ -1791,14 +1798,15 @@ struct ListsDisclosureCurtain: Equatable {
         return Westron.Transition.move.duration + Westron.Transition.reveal.duration
     }
 
-    /// Computes curtain opacity from `progress`: linear under Reduce Motion, and a crisp 2× ramp under normal motion so
-    /// emerging rows read solid quickly and collapsing rows stay legible before tucking under the parent seam.
+    /// Computes curtain opacity from `progress`: linear under Reduce Motion, and full solid opacity (`1`) whenever
+    /// `progress > 0` under normal motion (`0` at `progress <= 0` to prevent subpixel bleed at zero height) so
+    /// continuous ancestor `border.guide` lines crossing the curtain never dim.
     static func opacity(progress: CGFloat, reduceMotion: Bool) -> Double {
         let clamped = min(max(progress, 0), 1)
         if reduceMotion {
             return Double(clamped)
         }
-        return Double(min(1, clamped * 2))
+        return progress > 0 ? 1 : 0
     }
 
     /// Computes per-row top and bottom vertical padding added during the bouncy expand overshoot (`progress > 1`) so
@@ -1818,10 +1826,11 @@ struct ListsDisclosureCurtain: Equatable {
     }
 
     /// Computes clipped curtain height and per-row vertical drawer positions for a given interpolated `progress`.
-    /// For `progress <= 1`, rows slide as a physical drawer behind the parent seam; for `progress > 1`, child rows
-    /// already include `extraRowVerticalPadding` in their measured heights, so `layoutMetrics` keeps rows strictly
-    /// edge-to-edge contiguous with zero gaps in ancestor `border.guide` lines; under Reduce Motion, height snaps
-    /// immediately with zero vertical slide.
+    /// For `progress <= 1`, rows glide downward by at most half of the first row's height so row 0 always emerges first
+    /// from `y = 0` and deeper rows emerge/tuck sequentially in strict hierarchical order at the bottom seam without
+    /// clipping above `y = 0`; for `progress > 1`, child rows already include `extraRowVerticalPadding` in their
+    /// measured heights, so `layoutMetrics` keeps rows strictly edge-to-edge contiguous with zero gaps in ancestor
+    /// `border.guide` lines; under Reduce Motion, height snaps immediately with zero vertical slide.
     static func layoutMetrics(
         rowHeights: [CGFloat],
         progress: CGFloat,
@@ -1848,7 +1857,7 @@ struct ListsDisclosureCurtain: Equatable {
             return LayoutMetrics(height: fullHeight, rowOffsetsY: naturalOffsetsY)
         }
         let firstHeight = max(0, rowHeights[0])
-        let pullTravel = min(fullHeight, firstHeight * 8)
+        let pullTravel = min(fullHeight, firstHeight / 2)
         let clampedProgress = max(0, progress)
         let height = fullHeight * clampedProgress
         let drawerShift = -(1 - clampedProgress) * pullTravel
