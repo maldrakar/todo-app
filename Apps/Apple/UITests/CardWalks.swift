@@ -583,6 +583,53 @@ final class CardWalks: Walk {
         )
         app.typeText("\n")
         settle(0.4)
+
+        // Grow the tree taller than the screen (8 more lists on top of the 13 seeded rows = 21 rows > 874 pt screen),
+        // then rename the bottom-most row (sitting above the bottom bar where the keyboard will cover it) and confirm
+        // it still reveals cleanly above the keyboard when the tree height exceeds the screen height (#287).
+        let add = app.buttons["Add"].firstMatch
+        let newList = app.buttons["New list"].firstMatch
+        for index in 1...8 {
+            XCTAssertTrue(add.waitForExistence(timeout: 2), "Add button missing before creating Tall \(index)")
+            add.tap()
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "Add menu offers no New list for Tall \(index)")
+            newList.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 2), "New list did not open field for Tall \(index)")
+            app.typeText("Tall \(index)\n")
+            XCTAssertTrue(listNamed("Tall \(index)").waitForExistence(timeout: 3), "Tall \(index) row did not appear")
+        }
+        settle(0.6)
+
+        let tallRow = listNamed("Tall 8")
+        XCTAssertTrue(tallRow.waitForExistence(timeout: 2), "Tall 8 row is missing")
+        let tallSpan = tallRow.frame.maxY - inbox.frame.minY
+        XCTAssertGreaterThan(
+            tallSpan, app.frame.height,
+            "tree height (\(tallSpan) pt) must exceed screen height (\(app.frame.height) pt) to exercise tall-tree reveal"
+        )
+        let tallBefore = tallRow.frame
+        XCTAssertGreaterThan(
+            tallBefore.midY, app.frame.height * 0.55,
+            "Tall 8 (\(tallBefore)) was not in the lower half of the screen before rename"
+        )
+
+        onScreen(tallRow).press(forDuration: 0.7)
+        XCTAssertTrue(rename.waitForExistence(timeout: 3), "Tall 8 context menu offers no Rename")
+        onScreen(rename).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Tall 8 Rename did not open List name field")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "Tall 8 Rename did not raise the software keyboard")
+        settle(0.8)
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, keyboard.frame.minY,
+            "Tall 8's field \(field.frame) stayed covered by keyboard \(keyboard.frame) in tall tree"
+        )
+        XCTAssertTrue(field.isHittable, "Tall 8's revealed field is not hittable in tall tree")
+        XCTAssertGreaterThanOrEqual(
+            tallBefore.minY - field.frame.minY, 80,
+            "Tall 8 rename did not scroll upward in tall tree: before=\(tallBefore.minY), after=\(field.frame.minY)"
+        )
+        app.typeText("\n")
+        settle(0.4)
     }
 
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced

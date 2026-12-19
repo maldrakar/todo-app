@@ -52,7 +52,7 @@ struct ListsListNameRow: View {
                     .textRole(.body.regular)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
                 VStack(alignment: .leading, spacing: .space50) {
-                    ListsNameField(list.field, style: .framed(animateFromRow: animateFromRow), send: send)
+                    ListsNameField(list.field, variant: .framed, animateFromRow: animateFromRow, send: send)
                         .frame(minWidth: .size.target.minimum)
                     if let error = list.error {
                         Text(error)
@@ -111,7 +111,7 @@ struct ListsAreaNameLine: View {
         ListsRowSpacingReader { spacing in
             HStack(alignment: .center, spacing: .space150) {
                 ListsHuggingWidth {
-                    ListsNameField(field, style: .inline, send: send)
+                    ListsNameField(field, variant: .inline, send: send)
                         .textRole(.heading.overline)
                         .foregroundStyle(.text.secondary)
                 }
@@ -185,13 +185,9 @@ private struct ListsHuggingWidth: Layout {
 /// list name fields use `WestronUI`'s `.textFieldStyle(.framed)` with `.textFieldAnimatesFromRow(_:)` (#287), and inline
 /// area fields use `.textFieldStyle(.inline)`.
 private struct ListsNameField: View {
-    enum Style {
-        case framed(animateFromRow: Bool)
-        case inline
-    }
-
     private let field: TaskViewList.Model.Browsing.Field
-    private let style: Style
+    private let variant: TextFieldVariant
+    private let animateFromRow: Bool
     private let send: (TaskViewList.UserAction) -> Void
 
     /// Whether the caret is in this field, which only the view can know.
@@ -207,17 +203,19 @@ private struct ListsNameField: View {
 
     init(
         _ field: TaskViewList.Model.Browsing.Field,
-        style: Style,
+        variant: TextFieldVariant,
+        animateFromRow: Bool = false,
         send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.field = field
-        self.style = style
+        self.variant = variant
+        self.animateFromRow = animateFromRow
         self.send = send
         _typed = State(initialValue: TypedText(field.text))
     }
 
     var body: some View {
-        let textField = TextField(
+        TextField(
             field.accessibilityLabel,
             text: Binding(get: { typed.text }, set: { text in
                 if typed.typed(text, goesUp: isFocused) { send(.titleFieldChanged(text)) }
@@ -254,15 +252,7 @@ private struct ListsNameField: View {
             typed.settled()
         }
         .onChange(of: field.text) { _, text in typed.modelHolds(text) }
-
-        switch style {
-        case .framed(let animateFromRow):
-            textField
-                .textFieldStyle(.framed)
-                .textFieldAnimatesFromRow(animateFromRow)
-        case .inline:
-            textField
-                .textFieldStyle(.inline)
-        }
+        .textFieldStyle(variant)
+        .textFieldAnimatesFromRow(animateFromRow)
     }
 }

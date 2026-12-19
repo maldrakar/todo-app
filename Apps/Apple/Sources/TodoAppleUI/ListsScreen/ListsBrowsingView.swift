@@ -374,13 +374,7 @@ struct ListsBrowsingView: View {
             }
         }
         #if os(iOS)
-        .background {
-            BrowsingScrollViewportAnchor(viewport: scrollViewport) { height in
-                if height != scrollInsetHeight {
-                    scrollInsetHeight = height
-                }
-            }
-        }
+        .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
@@ -1606,16 +1600,10 @@ struct ListsRenamingReveal {
 
 #if os(iOS)
 /// Weak reference to `ListsBrowsingView`'s enclosing `UIScrollView`, exposing its live inset-adjusted visible height
-/// and observing `adjustedContentInset` / `contentInset` / safe-area updates without retaining the view hierarchy, so
-/// tall trees (> screen height) still notify `scrollInsetHeight` when the software keyboard changes insets (#287).
+/// without retaining the view hierarchy (#287).
 @MainActor
 private final class BrowsingScrollViewport {
-    private weak var scrollView: UIScrollView?
-    private var adjustedInsetObservation: NSKeyValueObservation?
-    private var contentInsetObservation: NSKeyValueObservation?
-    private var pendingNotifyTask: Task<Void, Never>?
-    private var lastNotifiedHeight: CGFloat = 0
-    var onVisibleHeightChange: (@MainActor (CGFloat) -> Void)?
+    weak var scrollView: UIScrollView?
 
     var visibleHeight: CGFloat? {
         guard let scrollView else { return nil }
@@ -1623,70 +1611,23 @@ private final class BrowsingScrollViewport {
             - scrollView.adjustedContentInset.top
             - scrollView.adjustedContentInset.bottom
     }
-
-    func attach(to scrollView: UIScrollView?) {
-        guard self.scrollView !== scrollView else { return }
-        detach()
-        guard let scrollView else { return }
-        self.scrollView = scrollView
-        let handler: @Sendable (UIScrollView, NSKeyValueObservedChange<UIEdgeInsets>) -> Void = { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                self?.notifyVisibleHeightIfChanged()
-            }
-        }
-        adjustedInsetObservation = scrollView.observe(\.adjustedContentInset, options: [.new], changeHandler: handler)
-        contentInsetObservation = scrollView.observe(\.contentInset, options: [.new], changeHandler: handler)
-        scheduleNotifyVisibleHeight()
-    }
-
-    func detach() {
-        pendingNotifyTask?.cancel()
-        pendingNotifyTask = nil
-        adjustedInsetObservation?.invalidate()
-        adjustedInsetObservation = nil
-        contentInsetObservation?.invalidate()
-        contentInsetObservation = nil
-        scrollView = nil
-        lastNotifiedHeight = 0
-    }
-
-    func scheduleNotifyVisibleHeight() {
-        pendingNotifyTask?.cancel()
-        pendingNotifyTask = Task { @MainActor [weak self] in
-            self?.notifyVisibleHeightIfChanged()
-        }
-    }
-
-    private func notifyVisibleHeightIfChanged() {
-        guard let height = visibleHeight, height > 0, height != lastNotifiedHeight else { return }
-        lastNotifiedHeight = height
-        onVisibleHeightChange?(height)
-    }
 }
 
-/// Attaches `BrowsingScrollViewport` to the tree's enclosing `UIScrollView` once mounted in a window and forwards
-/// safe-area inset updates so `scrollInsetHeight` stays current in trees taller than the screen.
+/// Attaches `BrowsingScrollViewport` to the tree's enclosing `UIScrollView` once mounted in a window.
 private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
     let viewport: BrowsingScrollViewport
-    let onVisibleHeightChange: @MainActor (CGFloat) -> Void
 
     func makeUIView(context: Context) -> AnchorView {
-        viewport.onVisibleHeightChange = onVisibleHeightChange
         let view = AnchorView()
         view.viewport = viewport
         return view
     }
 
     func updateUIView(_ uiView: AnchorView, context: Context) {
-        viewport.onVisibleHeightChange = onVisibleHeightChange
         uiView.viewport = viewport
         if uiView.window != nil {
-            viewport.attach(to: uiView.enclosingScrollView)
+            viewport.scrollView = uiView.enclosingScrollView
         }
-    }
-
-    static func dismantleUIView(_ uiView: AnchorView, coordinator: ()) {
-        uiView.viewport?.detach()
     }
 
     final class AnchorView: UIView {
@@ -1694,12 +1635,7 @@ private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            viewport?.attach(to: window != nil ? enclosingScrollView : nil)
-        }
-
-        override func safeAreaInsetsDidChange() {
-            super.safeAreaInsetsDidChange()
-            viewport?.scheduleNotifyVisibleHeight()
+            viewport?.scrollView = window != nil ? enclosingScrollView : nil
         }
     }
 }
