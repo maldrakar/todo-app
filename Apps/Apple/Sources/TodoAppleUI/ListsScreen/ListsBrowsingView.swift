@@ -31,6 +31,7 @@ struct ListsBrowsingView: View {
     @State private var curtainProgress: CGFloat = 0
     @State private var snapCurtainProgress = false
     @State private var curtainGeneration: UInt64 = 0
+    @State private var animatedCurtainGeneration: UInt64 = 0
     @State private var curtainCleanupTask: Task<Void, Never>?
     @State private var pendingInteractiveToggle: InteractiveToggle?
 
@@ -557,8 +558,7 @@ struct ListsBrowsingView: View {
         return curtainGeneration
     }
 
-    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 and the parent's
-    /// `DisclosureChevron` rotates on the matching bouncy spring (or instant toggle under Reduce Motion).
+    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 before the model update lands.
     private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
         guard drag == nil && settling == nil else {
             send(action)
@@ -573,12 +573,7 @@ struct ListsBrowsingView: View {
         )
         pendingInteractiveToggle = InteractiveToggle(parentID: parentID, expanding: expanding)
         setCurtainWithoutAnimation(nextCurtain)
-        let toggleAnimation = ListsDisclosureCurtain.chevronAnimation(reduceMotion: reduceMotion)
-        var transaction = Transaction(animation: toggleAnimation)
-        transaction.disablesAnimations = reduceMotion
-        withTransaction(transaction) {
-            send(action)
-        }
+        send(action)
     }
 
     private func reconcileCurtain(
@@ -630,6 +625,7 @@ struct ListsBrowsingView: View {
             } else {
                 snapCurtainProgress = false
                 curtainProgress = 0
+                animatedCurtainGeneration = 0
             }
         }
         guard let next else { return }
@@ -643,7 +639,11 @@ struct ListsBrowsingView: View {
     }
 
     private func animateCurtain(generation token: UInt64) {
-        guard let activeCurtain = curtain, activeCurtain.generation == token else { return }
+        guard let activeCurtain = curtain,
+              activeCurtain.generation == token,
+              animatedCurtainGeneration != token
+        else { return }
+        animatedCurtainGeneration = token
         let expanded = activeCurtain.isExpanding
         let animation = ListsDisclosureCurtain.curtainAnimation(reduceMotion: reduceMotion)
         withAnimation(animation, completionCriteria: .removed) {
@@ -1493,6 +1493,9 @@ private struct ListsBrowsingListItem: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
+    #if !os(watchOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var listTitlePaddingVertical: CGFloat = .space100
     #endif
@@ -1569,6 +1572,7 @@ private struct ListsBrowsingListItem: View {
             } label: {
                 row(list)
             }
+            .animation(ListsDisclosureCurtain.chevronAnimation(reduceMotion: reduceMotion), value: list.isExpanded)
         } else {
             row(list)
         }

@@ -1130,9 +1130,10 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 }
 
 /// Deep 4-level hierarchy (`Today` [level 0] → `Trash` [level 1] → `Logbook` [level 2] → `Upcoming` [level 3] + area
-/// `JEJSJSBS` below) in `NSHostingView`: collapsing `Logbook` to idle, expanding from collapsed idle via
-/// `SubtreeCurtain.onAppear`, and mid-flight reversals on the same `parentID` via `SubtreeCurtain.onChange` all settle
-/// with contiguous resting frames and no stranded geometry (#289).
+/// `JEJSJSBS` below) in `NSHostingView`: interactively clicking `Logbook`'s real `DisclosureGroup` chevron exercises
+/// `toggleDisclosure`, verifies Frame 0 of collapse (no outgoing geometry leak) and Frame 0 of expand from collapsed
+/// idle (`SubtreeCurtain` commits at `progress == 0` before animating via `.onAppear`), and verifies mid-flight
+/// reversals on the same `parentID` via `.onChange(of: generation)` all settle cleanly (#289).
 @MainActor
 @Test func listsBrowsingViewDeepHierarchyExpandFromIdleAndMidFlightReversal() throws {
     let store = try makeBrowsingStore()
@@ -1161,9 +1162,14 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(abs(logbookExpanded.minY - trashExpanded.maxY) <= 1)
     #expect(abs(upcomingExpanded.minY - logbookExpanded.maxY) <= 1)
     #expect(areaExpanded.minY > upcomingExpanded.maxY)
+    #expect(harness.isExpanded(of: logbook) == true)
 
-    // 1. Collapse Logbook and settle to idle.
-    harness.send(.disclosureTapped(logbook))
+    // 1. Interactively click Logbook's disclosure chevron to collapse: Frame 0 clears outgoing geometry immediately,
+    //    then settling brings JEJSJSBS cleanly beneath Logbook.
+    harness.clickDisclosure(of: logbookExpanded)
+    #expect(harness.isExpanded(of: logbook) == false, "clicking Logbook chevron did not collapse via toggleDisclosure")
+    harness.layoutImmediate()
+    #expect(geometry.frames[upcoming] == nil, "collapsing Upcoming leaked a frame on Frame 0")
     for _ in 0..<20 {
         harness.pump()
     }
@@ -1175,8 +1181,17 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "area did not rise by Upcoming's height after Logbook collapsed"
     )
 
-    // 2. Expand Logbook from collapsed idle and settle.
-    harness.send(.disclosureTapped(logbook))
+    // 2. Interactively click Logbook's disclosure chevron to expand from collapsed idle: Frame 0 must mount
+    //    SubtreeCurtain at progress == 0 (curtain height 0, area still at collapsed Y before animating), then settle
+    //    with Upcoming and JEJSJSBS at their resting frames.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true, "clicking Logbook chevron did not expand via toggleDisclosure")
+    harness.layoutImmediate()
+    let areaExpandFrame0 = try #require(geometry.frames[area])
+    #expect(
+        abs(areaExpandFrame0.minY - areaCollapsed.minY) <= 2,
+        "expand from idle skipped Frame 0 at progress == 0: area jumped from \(areaCollapsed.minY) to \(areaExpandFrame0.minY)"
+    )
     for _ in 0..<20 {
         harness.pump()
     }
@@ -1186,11 +1201,13 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(abs(upcomingAfterExpand.height - upcomingExpanded.height) <= 1)
     #expect(abs(areaAfterExpand.minY - areaExpanded.minY) <= 2)
 
-    // 3. Mid-flight reversal from expanded: collapse -> reverse back to expand -> settle.
-    harness.send(.disclosureTapped(logbook))
+    // 3. Interactive mid-flight reversal from expanded: collapse -> reverse back to expand -> settle.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
     harness.pump()
     harness.pump()
-    harness.send(.disclosureTapped(logbook))
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
     for _ in 0..<20 {
         harness.pump()
     }
@@ -1200,15 +1217,18 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(abs(upcomingAfterReExpand.height - upcomingExpanded.height) <= 1)
     #expect(abs(areaAfterReExpand.minY - areaExpanded.minY) <= 2)
 
-    // 4. Mid-flight reversal from collapsed idle: collapse -> settle -> expand -> reverse back to collapse -> settle.
-    harness.send(.disclosureTapped(logbook))
+    // 4. Interactive mid-flight reversal from collapsed idle: collapse -> settle -> expand -> reverse -> settle.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
     for _ in 0..<20 {
         harness.pump()
     }
-    harness.send(.disclosureTapped(logbook))
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
     harness.pump()
     harness.pump()
-    harness.send(.disclosureTapped(logbook))
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
     for _ in 0..<20 {
         harness.pump()
     }
@@ -1387,9 +1407,37 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         fontWidth = width
     }
 
+    func layoutImmediate() {
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
     func pump() {
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func isExpanded(of id: ViewID) -> Bool? {
+        for item in model.browsing.items where item.id == id {
+            if case .list(let list) = item.kind {
+                return list.isExpanded
+            }
+        }
+        return nil
+    }
+
+    /// Sends a real AppKit mouse click to the trailing disclosure chevron cell of an unscrolled row frame in
+    /// `ListsBrowsingView`'s tree coordinate space (`ListRow` trailing padding 12 pt + half of macOS 28 pt target).
+    func clickDisclosure(of rowFrame: CGRect) {
+        guard let host = window.contentView else { return }
+        let chevronInHost = NSPoint(x: rowFrame.maxX - 26, y: rowFrame.midY)
+        let point = host.convert(chevronInHost, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return }
+            window.sendEvent(event)
+        }
     }
 
     func close() {
