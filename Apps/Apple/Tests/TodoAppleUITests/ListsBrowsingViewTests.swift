@@ -549,9 +549,232 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
 }
 
+/// Shrinking the viewport height while renaming (as when the iOS software keyboard slides up) does NOT re-scroll an
+/// upper row that remains uncovered in the shrunk viewport, DOES scroll a lower-half row that becomes covered by the
+/// shrunk viewport, does not re-scroll when the viewport grows back, and still scrolls a newly added list at the end
+/// of a long tree into sight (#287).
+@MainActor
+@Test func listsBrowsingViewHandlesKeyboardViewportShrinkForUpperAndLowerRows() throws {
+    let store = try makeBrowsingStore()
+    var listIDs: [ViewID] = []
+    for index in 1...40 {
+        listIDs.append(try store.createView(NewTaskView(title: "List \(index)")))
+    }
+    let upperRow = listIDs[1] // List 2: near top of screen, stays uncovered at height 350
+    let lowerRow = listIDs[11] // List 12: visible in 700 pt viewport, covered when height shrinks to 350 pt
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+
+    // 1. Upper visible row: shrinking viewport height keeps it uncovered and must NOT scroll.
+    harness.send(.renameMenuItemChosen(upperRow))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    scrollView.contentView.scroll(to: NSPoint(x: 0, y: 40))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    #expect(abs(scrollView.documentVisibleRect.minY - 40) <= 1, "scroll view held upper-row setup offset")
+
+    harness.resize(height: 350)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        abs(scrollView.documentVisibleRect.minY - 40) <= 1,
+        "viewport height shrink re-scrolled uncovered upper row from 40 to \(scrollView.documentVisibleRect.minY)"
+    )
+    #expect(harness.textField(placeholder: "List name") != nil, "upper row field stayed open across height shrink")
+
+    // 2. Lower-half row: visible at 700 pt, covered when height shrinks to 350 pt → MUST scroll into sight.
+    harness.send(.titleFieldCancelled)
+    harness.resize(height: 700)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    #expect(scrollView.documentVisibleRect.minY <= 1, "back at top before lower-row rename")
+
+    harness.send(.renameMenuItemChosen(lowerRow))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        scrollView.documentVisibleRect.minY <= 1,
+        "lower row was already visible at full 700 pt height: y = \(scrollView.documentVisibleRect.minY)"
+    )
+
+    harness.resize(height: 350)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrolledAfterKeyboard = scrollView.documentVisibleRect.minY
+    #expect(
+        scrolledAfterKeyboard > 0,
+        "viewport height shrink left lower-half renaming row covered at y = \(scrolledAfterKeyboard)"
+    )
+
+    // Growing viewport height back (keyboard closing) must not jump the scroll offset.
+    harness.resize(height: 700)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        abs(scrollView.documentVisibleRect.minY - scrolledAfterKeyboard) <= 1,
+        "viewport height growth re-scrolled from \(scrolledAfterKeyboard) to \(scrollView.documentVisibleRect.minY)"
+    )
+
+    // 3. Cancel and add a new list at the end of the long tree: reveal resets and scrolls to the bottom row.
+    harness.send(.titleFieldCancelled)
+    scrollView.contentView.scroll(to: .zero)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    harness.send(.newListMenuItemChosen(in: nil))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(
+        scrollView.documentVisibleRect.minY > 0,
+        "new list at the end of a long tree did not scroll into sight: y = \(scrollView.documentVisibleRect.minY)"
+    )
+    #expect(harness.textField(placeholder: "List name") != nil)
+}
+
+/// In a tall 50-row tree strictly taller than the viewport, scrolled partway down, renaming a row in the lower half
+/// of the visible window and shrinking the viewport height (as when the software keyboard rises over a tall tree whose
+/// content size does not shrink with the viewport) still scrolls further down to keep the open field in sight (#287).
+@MainActor
+@Test func listsBrowsingViewRevealsLowerRowInTallTreeScrolledMidwayOnKeyboardShrink() throws {
+    let store = try makeBrowsingStore()
+    var listIDs: [ViewID] = []
+    for index in 1...50 {
+        listIDs.append(try store.createView(NewTaskView(title: "Tall list \(index)")))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.height > 1_200, "50-row tree must exceed 700 pt viewport height: \(document.frame.height)")
+
+    // Scroll midway down the tall tree, then rename a row visible in the lower half of the 700 pt window.
+    scrollView.contentView.scroll(to: NSPoint(x: 0, y: 300))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    let initialScrollY = scrollView.documentVisibleRect.minY
+    #expect(abs(initialScrollY - 300) <= 2, "scroll view held midway offset: \(initialScrollY)")
+
+    // Row index 25 (around y ≈ 820 in document coordinates) sits near y ≈ 520 in the 700 pt viewport — uncovered at
+    // 700 pt, covered once the viewport shrinks to 350 pt.
+    let lowerMidwayRow = listIDs[25]
+    harness.send(.renameMenuItemChosen(lowerMidwayRow))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(harness.textField(placeholder: "List name") != nil, "lower midway row opened its field")
+
+    harness.resize(height: 350)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let revealedScrollY = scrollView.documentVisibleRect.minY
+    #expect(
+        revealedScrollY > initialScrollY + 40,
+        "tall-tree keyboard shrink did not reveal covered lower row: y stayed \(initialScrollY) → \(revealedScrollY)"
+    )
+    let field = try #require(harness.textField(placeholder: "List name"), "field stayed mounted after reveal")
+    let fieldFrame = field.convert(field.bounds, to: nil)
+    #expect(
+        fieldFrame.minY >= -1 && fieldFrame.maxY <= 350 + 1,
+        "revealed tall-tree field \(fieldFrame) is outside the 350 pt shrunk viewport"
+    )
+}
+
+/// `ListsRenamingReveal` defers keyboard-shrink reveals while `UIScrollView`'s inset-adjusted visible height still
+/// holds its pre-keyboard value (preventing SwiftUI `HostingScrollView.updateAnimationTarget` from snapping
+/// `contentOffset` in a single un-animated frame), reveals once insets catch up without double-firing on reverse
+/// ordering, stays quiet when the keyboard dismisses or rename cancels, and still reveals immediately when insets
+/// already match (`#287`).
+@Test func listsRenamingRevealWaitsForScrollInsetsBeforeRevealingOnKeyboardShrink() {
+    let row = ViewID()
+    let full = CGSize(width: 402, height: 726)
+    let keyboard = CGSize(width: 402, height: 477)
+    let emojiKeyboard = CGSize(width: 402, height: 442)
+    var reveal = ListsRenamingReveal()
+
+    // 1. Case A: SwiftUI viewport shrinks before UIScrollView updates adjustedContentInset.
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: 726) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none,
+        "must not call scrollTo while UIScrollView still holds pre-keyboard inset height 726"
+    )
+    #expect(reveal.pendingInsetRevealID == row)
+    #expect(
+        reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: row) == .reveal(row, height: 477),
+        "must reveal once UIScrollView insets reflect the keyboard"
+    )
+    #expect(reveal.pendingInsetRevealID == nil)
+    // Duplicate notification at the same height is a no-op.
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: row) == .none)
+
+    // 2. Subsequent keyboard height shrink (e.g., switching to a taller Emoji keyboard).
+    #expect(
+        reveal.viewportChanged(from: keyboard, to: emojiKeyboard, renaming: row, isWide: false, scrollVisibleHeight: 477)
+            == .none
+    )
+    #expect(reveal.scrollHeightChanged(to: 442, viewport: emojiKeyboard, renaming: row) == .reveal(row, height: 442))
+
+    // 3. Keyboard dismiss (height grows back) must not trigger any reveal.
+    #expect(reveal.scrollHeightChanged(to: 726, viewport: emojiKeyboard, renaming: row) == .none)
+    #expect(
+        reveal.viewportChanged(from: emojiKeyboard, to: full, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none
+    )
+
+    // 4. Case B: UIScrollView insets shrink before SwiftUI viewport catches up -> reveals once, no double-fire.
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: full, renaming: row) == .reveal(row, height: 477))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 477)
+            == .none,
+        "viewport catch-up must not double-fire scrollTo after inset reveal"
+    )
+
+    // 5. Synchronous shrink (e.g., Split View or macOS where scrollVisibleHeight matches or is nil) reveals at once.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: nil) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: nil)
+            == .reveal(row, height: 477)
+    )
+
+    // 6. Cancelling rename while waiting for insets clears pending state so late inset updates do nothing.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: 726) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none
+    )
+    #expect(reveal.renamingChanged(to: nil, viewport: keyboard, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: nil) == .none)
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
-    private let height: CGFloat
+    private(set) var height: CGFloat
     private(set) var width: CGFloat
     private(set) var dynamicTypeSize: DynamicTypeSize
     private(set) var fontWidth: Font.Width
@@ -590,6 +813,11 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 
     func resize(width: CGFloat) {
         self.width = width
+        window.setContentSize(NSSize(width: width, height: height))
+    }
+
+    func resize(height: CGFloat) {
+        self.height = height
         window.setContentSize(NSSize(width: width, height: height))
     }
 

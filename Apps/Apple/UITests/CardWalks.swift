@@ -515,6 +515,123 @@ final class CardWalks: Walk {
         return frames
     }
 
+    /// Renaming a lower-half list row (`Spare`) via its context menu when the iOS software keyboard slides up scrolls
+    /// the list upward smoothly with animation (never a 1-frame jump) so the field stands uncovered above the keyboard,
+    /// while renaming an upper row (`Today`) leaves the scroll position stationary (#287).
+    func testListsScreenLowerRowRenameScrollsSmoothlyWithKeyboard() throws {
+        let inbox = listNamed("Inbox")
+        let spare = listNamed("Spare")
+        XCTAssertTrue(inbox.waitForExistence(timeout: 2), "Inbox row is missing")
+        XCTAssertTrue(spare.waitForExistence(timeout: 2), "Spare row is missing")
+        let inboxBefore = inbox.frame
+
+        // Capture a vertical RGB strip down the leading IconTile column (x = 28..<40 pt) covering Logbook, Trash, and
+        // Project (y = 218..<350 pt), which stay visible below the top safe area throughout the upward scroll.
+        let beforeStrip = try captureLeadingTileStrip(from: XCUIScreen.main.screenshot().image)
+
+        // Long-press Spare -> tap Rename via SpringBoard so XCUITest does not block waiting for animations to finish.
+        onScreen(spare).press(forDuration: 0.7)
+        let rename = app.buttons["Rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 3), "Spare context menu offers no Rename")
+        let renamePoint = onScreen(rename)
+        renamePoint.tap()
+
+        var samples: [(ms: Int, dy: Int)] = []
+        let start = CFAbsoluteTimeGetCurrent()
+        while CFAbsoluteTimeGetCurrent() - start < 0.9 {
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            let strip = try captureLeadingTileStrip(from: XCUIScreen.main.screenshot().image)
+            let dy = bestVerticalScrollOffset(from: beforeStrip, to: strip)
+            samples.append((elapsedMs, dy))
+        }
+
+        let field = app.textFields.matching(NSPredicate(format: "label == %@", "List name")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Rename did not open Spare's List name field")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "Rename did not raise the software keyboard")
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, keyboard.frame.minY,
+            "Spare's field \(field.frame) stayed covered by keyboard \(keyboard.frame)"
+        )
+
+        let finalDy = Int((inboxBefore.minY - inbox.frame.minY).rounded())
+        let trace = samples.map { "\($0.ms)ms:\($0.dy)" }.joined(separator: ", ")
+        XCTContext.runActivity(named: "Keyboard scroll samples (finalDy=\(finalDy)): \(trace)") { _ in }
+        XCTAssertGreaterThanOrEqual(finalDy, 80, "Spare rename did not scroll the list upward: finalDy=\(finalDy)")
+
+        let lowerBound = Int((Double(finalDy) * 0.1).rounded())
+        let upperBound = Int((Double(finalDy) * 0.9).rounded())
+        let intermediate = samples.filter { $0.dy > lowerBound && $0.dy < upperBound }
+        XCTAssertFalse(
+            intermediate.isEmpty,
+            "list scroll jumped without animation (0 intermediate frames strictly between \(lowerBound) and \(upperBound) pt, finalDy=\(finalDy)): [\(trace)]"
+        )
+
+        // Commit Spare and confirm renaming an upper row (Today) stays stationary when the keyboard appears.
+        app.typeText("\n")
+        settle(0.6)
+        let inboxAfterClose = inbox.frame
+        let today = listNamed("Today")
+        XCTAssertTrue(today.waitForExistence(timeout: 2), "Today row is missing after closing Spare rename")
+        onScreen(today).press(forDuration: 0.7)
+        XCTAssertTrue(rename.waitForExistence(timeout: 3), "Today context menu offers no Rename")
+        rename.tap()
+        settle(0.8)
+        XCTAssertEqual(
+            inbox.frame.minY, inboxAfterClose.minY, accuracy: 2,
+            "renaming uncovered upper row Today shifted Inbox from \(inboxAfterClose.minY) to \(inbox.frame.minY)"
+        )
+        app.typeText("\n")
+        settle(0.4)
+
+        // Grow the tree taller than the screen (8 more lists on top of the 13 seeded rows = 21 rows > 874 pt screen),
+        // then rename the bottom-most row (sitting above the bottom bar where the keyboard will cover it) and confirm
+        // it still reveals cleanly above the keyboard when the tree height exceeds the screen height (#287).
+        let add = app.buttons["Add"].firstMatch
+        let newList = app.buttons["New list"].firstMatch
+        for index in 1...8 {
+            XCTAssertTrue(add.waitForExistence(timeout: 2), "Add button missing before creating Tall \(index)")
+            add.tap()
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "Add menu offers no New list for Tall \(index)")
+            newList.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 2), "New list did not open field for Tall \(index)")
+            app.typeText("Tall \(index)\n")
+            XCTAssertTrue(listNamed("Tall \(index)").waitForExistence(timeout: 3), "Tall \(index) row did not appear")
+        }
+        settle(0.6)
+
+        let tallRow = listNamed("Tall 8")
+        XCTAssertTrue(tallRow.waitForExistence(timeout: 2), "Tall 8 row is missing")
+        let tallSpan = tallRow.frame.maxY - inbox.frame.minY
+        XCTAssertGreaterThan(
+            tallSpan, app.frame.height,
+            "tree height (\(tallSpan) pt) must exceed screen height (\(app.frame.height) pt) to exercise tall-tree reveal"
+        )
+        let tallBefore = tallRow.frame
+        XCTAssertGreaterThan(
+            tallBefore.midY, app.frame.height * 0.55,
+            "Tall 8 (\(tallBefore)) was not in the lower half of the screen before rename"
+        )
+
+        onScreen(tallRow).press(forDuration: 0.7)
+        XCTAssertTrue(rename.waitForExistence(timeout: 3), "Tall 8 context menu offers no Rename")
+        onScreen(rename).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Tall 8 Rename did not open List name field")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "Tall 8 Rename did not raise the software keyboard")
+        settle(0.8)
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, keyboard.frame.minY,
+            "Tall 8's field \(field.frame) stayed covered by keyboard \(keyboard.frame) in tall tree"
+        )
+        XCTAssertTrue(field.isHittable, "Tall 8's revealed field is not hittable in tall tree")
+        XCTAssertGreaterThanOrEqual(
+            tallBefore.minY - field.frame.minY, 80,
+            "Tall 8 rename did not scroll upward in tall tree: before=\(tallBefore.minY), after=\(field.frame.minY)"
+        )
+        app.typeText("\n")
+        settle(0.4)
+    }
+
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
@@ -1032,6 +1149,78 @@ final class CardWalks: Walk {
         let px = max(0, min(cgImage.width - 1, Int((point.x * scale).rounded())))
         let py = max(0, min(cgImage.height - 1, Int((point.y * scale).rounded())))
         return try pixelRGB(in: cgImage, atPixel: CGPoint(x: px, y: py), named: "screen(\(Int(point.x)),\(Int(point.y)))")
+    }
+
+    /// A 1 pt-tall vertical RGB strip sampled down the leading IconTile column (x = 28..<40 pt, y = 64..<380 pt) for
+    /// measuring the list's rendered scroll offset frame-by-frame during keyboard appearance (#287).
+    private struct VerticalTileStrip {
+        static let originY = 64
+        static let height = 316
+        static let sampleMinY = 218
+        static let sampleMaxY = 350
+        /// Mean RGB per vertical point row (`count == height`).
+        let rows: [(r: Int, g: Int, b: Int)]
+    }
+
+    private func captureLeadingTileStrip(from image: UIImage) throws -> VerticalTileStrip {
+        let cgImage = try XCTUnwrap(image.cgImage, "screenshot has no CGImage")
+        let scale = image.scale
+        let cropX = Int((28 * scale).rounded())
+        let cropW = max(1, Int((12 * scale).rounded()))
+        let cropY = Int((CGFloat(VerticalTileStrip.originY) * scale).rounded())
+        let cropH = Int((CGFloat(VerticalTileStrip.height) * scale).rounded())
+        let rect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH)
+        let cropped = try XCTUnwrap(cgImage.cropping(to: rect), "could not crop leading tile strip")
+        let targetW = 4
+        let targetH = VerticalTileStrip.height
+        var rgba = [UInt8](repeating: 0, count: targetW * targetH * 4)
+        let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let base = buffer.baseAddress,
+                  let ctx = CGContext(
+                      data: base, width: targetW, height: targetH, bitsPerComponent: 8, bytesPerRow: targetW * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else { return false }
+            ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            return true
+        }
+        XCTAssertTrue(drew, "could not render leading tile strip")
+        var rows: [(r: Int, g: Int, b: Int)] = []
+        rows.reserveCapacity(targetH)
+        for y in 0..<targetH {
+            var r = 0, g = 0, b = 0
+            for x in 0..<targetW {
+                let offset = (y * targetW + x) * 4
+                r += Int(rgba[offset])
+                g += Int(rgba[offset + 1])
+                b += Int(rgba[offset + 2])
+            }
+            rows.append((r / targetW, g / targetW, b / targetW))
+        }
+        return VerticalTileStrip(rows: rows)
+    }
+
+    /// Estimates the upward scroll distance `dy` (in points, `0...180`) that best aligns `before`'s rows at
+    /// `sampleMinY..<sampleMaxY` onto `current`'s shifted rows.
+    private func bestVerticalScrollOffset(from before: VerticalTileStrip, to current: VerticalTileStrip) -> Int {
+        let startIdx = VerticalTileStrip.sampleMinY - VerticalTileStrip.originY
+        let endIdx = VerticalTileStrip.sampleMaxY - VerticalTileStrip.originY
+        var bestDy = 0
+        var bestScore = Int.max
+        for dy in 0...min(180, startIdx) {
+            var score = 0
+            for idx in startIdx..<endIdx {
+                let a = before.rows[idx]
+                let b = current.rows[idx - dy]
+                score += abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b)
+                if score >= bestScore { break }
+            }
+            if score < bestScore {
+                bestScore = score
+                bestDy = dy
+            }
+        }
+        return bestDy
     }
 
     private func pixelRGB(

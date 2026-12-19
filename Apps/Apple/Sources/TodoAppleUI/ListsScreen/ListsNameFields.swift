@@ -14,6 +14,7 @@ import WestronUI
 /// own.
 struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
+    private let animateFromRow: Bool
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,8 +34,13 @@ struct ListsListNameRow: View {
         #endif
     }
 
-    init(_ list: TaskViewList.Model.Browsing.ListField, send: @escaping (TaskViewList.UserAction) -> Void) {
+    init(
+        _ list: TaskViewList.Model.Browsing.ListField,
+        animateFromRow: Bool = false,
+        send: @escaping (TaskViewList.UserAction) -> Void
+    ) {
         self.list = list
+        self.animateFromRow = animateFromRow
         self.send = send
     }
 
@@ -46,7 +52,7 @@ struct ListsListNameRow: View {
                     .textRole(.body.regular)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
                 VStack(alignment: .leading, spacing: .space50) {
-                    ListsNameField(list.field, variant: .framed, send: send)
+                    ListsNameField(list.field, variant: .framed, animateFromRow: animateFromRow, send: send)
                         .frame(minWidth: .size.target.minimum)
                     if let error = list.error {
                         Text(error)
@@ -175,12 +181,13 @@ private struct ListsHuggingWidth: Layout {
 /// The name field itself, a view of its own so that each field watches its own focus, as `TitleField` does for the
 /// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
 /// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
-/// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Each row
-/// that opens a field makes a field of its own, with its own state and focus, since the tree draws a field in place of
-/// the row and not inside it.
+/// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Framed
+/// list name fields use `WestronUI`'s `.textFieldStyle(.framed)` with `.textFieldAnimatesFromRow(_:)` (#287), and inline
+/// area fields use `.textFieldStyle(.inline)`.
 private struct ListsNameField: View {
     private let field: TaskViewList.Model.Browsing.Field
     private let variant: TextFieldVariant
+    private let animateFromRow: Bool
     private let send: (TaskViewList.UserAction) -> Void
 
     /// Whether the caret is in this field, which only the view can know.
@@ -195,11 +202,14 @@ private struct ListsNameField: View {
     @State private var typed: TypedText
 
     init(
-        _ field: TaskViewList.Model.Browsing.Field, variant: TextFieldVariant,
+        _ field: TaskViewList.Model.Browsing.Field,
+        variant: TextFieldVariant,
+        animateFromRow: Bool = false,
         send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.field = field
         self.variant = variant
+        self.animateFromRow = animateFromRow
         self.send = send
         _typed = State(initialValue: TypedText(field.text))
     }
@@ -212,7 +222,6 @@ private struct ListsNameField: View {
             }),
             prompt: Text(field.placeholder)
         )
-        .textFieldStyle(variant)
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         .onSubmit {
@@ -243,5 +252,7 @@ private struct ListsNameField: View {
             typed.settled()
         }
         .onChange(of: field.text) { _, text in typed.modelHolds(text) }
+        .textFieldStyle(variant)
+        .textFieldAnimatesFromRow(animateFromRow)
     }
 }
