@@ -632,6 +632,144 @@ final class CardWalks: Walk {
         settle(0.4)
     }
 
+    /// On the Lists screen, single-line list rows render at the comfortable ~48 pt height at default Dynamic Type,
+    /// collapsing a branch (`Project`) hides its 6 descendants cleanly beneath the clipped curtain without stranding
+    /// ghost buttons so `Spare` moves right below `Project`, re-expanding restores all 6 descendants in order above
+    /// `Spare`, and rapid double-tapping mid-flight reverses cleanly leaving the tree consistent (#289).
+    func testListsScreenDisclosureCurtainAndRowHeight() {
+        let inbox = listNamed("Inbox")
+        let today = listNamed("Today")
+        let project = listNamed("Project")
+        let spare = listNamed("Spare")
+        let children = ["Core", "Design", "Ops", "Docs", "Either", "Weekly"]
+
+        XCTAssertTrue(inbox.waitForExistence(timeout: 2), "Inbox row is missing")
+        XCTAssertTrue(today.waitForExistence(timeout: 2), "Today row is missing")
+        XCTAssertTrue(project.waitForExistence(timeout: 2), "Project row is missing")
+        XCTAssertTrue(spare.waitForExistence(timeout: 2), "Spare row is missing")
+
+        // (a) Comfortable ~48 pt iOS single-line list row height at default Dynamic Type, plus zero vertical jump on
+        //     inline list rename open/close (Upcoming directly below Today stays put).
+        for (name, element) in [("Inbox", inbox), ("Today", today), ("Project", project)] {
+            let height = element.frame.height
+            XCTAssertGreaterThanOrEqual(
+                height, 47,
+                "\(name) row height \(height) pt is below comfortable ~48 pt target (frame=\(element.frame))"
+            )
+            XCTAssertLessThanOrEqual(
+                height, 51,
+                "\(name) row height \(height) pt exceeds comfortable ~48 pt target (frame=\(element.frame))"
+            )
+        }
+
+        let upcoming = listNamed("Upcoming")
+        XCTAssertTrue(upcoming.waitForExistence(timeout: 2), "Upcoming row is missing")
+        let upcomingBeforeRename = upcoming.frame
+        onScreen(today).press(forDuration: 0.7)
+        let rename = app.buttons["Rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 3), "Today context menu offers no Rename")
+        rename.tap()
+        let listNameField = app.textFields.matching(NSPredicate(format: "label == %@", "List name")).firstMatch
+        XCTAssertTrue(listNameField.waitForExistence(timeout: 2), "Rename did not open Today's List name field")
+        settle(0.5)
+        let upcomingDuringRename = upcoming.frame
+        XCTAssertEqual(
+            upcomingDuringRename.minY, upcomingBeforeRename.minY, accuracy: 2,
+            "Upcoming jumped vertically when Today opened inline rename: \(upcomingBeforeRename) → \(upcomingDuringRename)"
+        )
+        app.typeText("\n")
+        settle(0.5)
+        let upcomingAfterRename = upcoming.frame
+        XCTAssertEqual(
+            upcomingAfterRename.minY, upcomingBeforeRename.minY, accuracy: 2,
+            "Upcoming jumped vertically when Today closed inline rename: \(upcomingBeforeRename) → \(upcomingAfterRename)"
+        )
+
+        let projectDisclosure = app.buttons.matching(
+            NSPredicate(
+                format: "(label == %@ OR label BEGINSWITH %@) AND value IN %@",
+                "Project", "Project, ", ["Expanded", "Collapsed"]
+            )
+        ).firstMatch
+        XCTAssertTrue(projectDisclosure.waitForExistence(timeout: 2), "Project disclosure chevron button is missing")
+        XCTAssertEqual(projectDisclosure.value as? String, "Expanded", "Project should start expanded")
+
+        func assertChildrenExpandedInOrder(phase: String) {
+            var previousMaxY = project.frame.maxY
+            for name in children {
+                let matches = app.buttons.matching(
+                    NSPredicate(
+                        format: "(label == %@ OR label BEGINSWITH %@) AND (value == nil OR NOT (value IN %@))",
+                        name, "\(name), ", ["Expanded", "Collapsed"]
+                    )
+                )
+                XCTAssertEqual(
+                    matches.count, 1,
+                    "expected exactly 1 row button for \(name) (\(phase)), found \(matches.count)"
+                )
+                let row = matches.firstMatch
+                XCTAssertTrue(row.exists, "\(name) row is missing (\(phase))")
+                XCTAssertGreaterThanOrEqual(
+                    row.frame.minY, previousMaxY - 2,
+                    "\(name) (\(row.frame)) is out of vertical order below previousMaxY=\(previousMaxY) (\(phase))"
+                )
+                previousMaxY = row.frame.maxY
+            }
+            XCTAssertGreaterThanOrEqual(
+                spare.frame.minY, previousMaxY - 2,
+                "Spare (\(spare.frame)) does not stand below Weekly (maxY=\(previousMaxY)) (\(phase))"
+            )
+        }
+
+        func assertChildrenCollapsedCleanly(phase: String) {
+            XCTAssertEqual(
+                projectDisclosure.value as? String, "Collapsed",
+                "Project disclosure value did not update to Collapsed (\(phase))"
+            )
+            for name in children {
+                XCTAssertFalse(
+                    listNamed(name).exists,
+                    "collapsed child \(name) left a stranded ghost element (\(phase))"
+                )
+            }
+            XCTAssertLessThanOrEqual(
+                abs(spare.frame.minY - project.frame.maxY), 4,
+                "Spare (\(spare.frame)) did not move up right below Project (\(project.frame)) (\(phase))"
+            )
+        }
+
+        assertChildrenExpandedInOrder(phase: "initial state")
+
+        // (b) Collapse Project cleanly.
+        projectDisclosure.tap()
+        settle(0.6)
+        assertChildrenCollapsedCleanly(phase: "after collapse")
+
+        // (c) Expand Project cleanly back in order above Spare.
+        projectDisclosure.tap()
+        settle(0.7)
+        XCTAssertEqual(projectDisclosure.value as? String, "Expanded", "Project did not re-expand")
+        assertChildrenExpandedInOrder(phase: "after expand")
+
+        // (d) Rapid double-tap mid-flight interruption from expanded -> collapse -> reverse back to expanded.
+        projectDisclosure.tap()
+        settle(0.08)
+        projectDisclosure.tap()
+        settle(0.8)
+        XCTAssertEqual(projectDisclosure.value as? String, "Expanded", "rapid double-tap did not settle Expanded")
+        assertChildrenExpandedInOrder(phase: "after rapid double-tap from expanded")
+
+        // (e) Rapid double-tap mid-flight interruption from collapsed -> expand -> reverse back to collapsed.
+        projectDisclosure.tap()
+        settle(0.6)
+        assertChildrenCollapsedCleanly(phase: "collapsed before second double-tap")
+        projectDisclosure.tap()
+        settle(0.08)
+        projectDisclosure.tap()
+        settle(0.6)
+        assertChildrenCollapsedCleanly(phase: "after rapid double-tap from collapsed")
+    }
+
     /// On the Lists screen, "+", New list and a name typed: the new list's row reads that name alone, which replaced
     /// "New list" as it was typed, on the screen and in the store (#192).
     func testListsScreenNameReplacesNewList() {
