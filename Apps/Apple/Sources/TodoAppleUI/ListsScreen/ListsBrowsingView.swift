@@ -21,7 +21,9 @@ struct ListsBrowsingView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
@@ -972,7 +974,9 @@ private struct ListsBottomBar: View {
         static let trailingPrimary = "trailingPrimary"
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     @Namespace private var glassNamespace
 
     let bar: TaskViewList.Model.Browsing.BottomBar
@@ -1495,7 +1499,9 @@ private struct ListsBrowsingListItem: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
     #if !os(watchOS)
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     #endif
 
     /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
@@ -2100,6 +2106,10 @@ struct ListsDisclosureCurtain: Equatable {
 
 private extension EnvironmentValues {
     @Entry var listsCurtainRowExtraVerticalPadding: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    @Entry var listsReduceMotionOverride: Bool? = nil
 }
 
 /// Clipped subtree curtain container rendered directly beneath an expanding or collapsing branch parent (#289).

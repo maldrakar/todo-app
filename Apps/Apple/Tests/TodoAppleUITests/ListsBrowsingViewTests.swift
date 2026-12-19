@@ -1241,6 +1241,18 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(geometry.frames[upcoming] == nil, "Upcoming leaked a frame after mid-flight re-collapse")
     let areaAfterReCollapse = try #require(geometry.frames[area])
     #expect(abs(areaAfterReCollapse.minY - areaCollapsed.minY) <= 2)
+
+    // 5. Reduce Motion: expanding from collapsed idle jumps Frame 0 directly to fullHeight.
+    harness.setReduceMotion(true)
+    harness.pump()
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
+    harness.layoutImmediate()
+    let areaReducedExpandFrame0 = try #require(geometry.frames[area])
+    #expect(
+        abs(areaReducedExpandFrame0.minY - areaExpanded.minY) <= 2,
+        "reduceMotion == true did not jump Frame 0 expand directly to fullHeight: area at \(areaReducedExpandFrame0.minY) vs \(areaExpanded.minY)"
+    )
 }
 
 /// Deep 6-level hierarchy reproducing the owner's nested-branch & lower-sibling disclosure recording (#289):
@@ -1795,6 +1807,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     private(set) var width: CGFloat
     private(set) var dynamicTypeSize: DynamicTypeSize
     private(set) var fontWidth: Font.Width
+    private(set) var reduceMotion: Bool
     private(set) var model: TaskViewList.Model
     @ObservationIgnored private let geometry: ListsBrowsingDrag.Geometry?
     @ObservationIgnored private let window: NSWindow
@@ -1805,6 +1818,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         height: CGFloat = 400,
         dynamicTypeSize: DynamicTypeSize = .large,
         fontWidth: Font.Width = .standard,
+        reduceMotion: Bool = false,
         geometry: ListsBrowsingDrag.Geometry? = nil
     ) {
         self.module = module
@@ -1812,6 +1826,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         self.height = height
         self.dynamicTypeSize = dynamicTypeSize
         self.fontWidth = fontWidth
+        self.reduceMotion = reduceMotion
         self.model = module.model
         self.geometry = geometry
         window = NSWindow(
@@ -1847,6 +1862,10 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 
     func setFontWidth(_ width: Font.Width) {
         fontWidth = width
+    }
+
+    func setReduceMotion(_ reduceMotion: Bool) {
+        self.reduceMotion = reduceMotion
     }
 
     func layoutImmediate() {
@@ -1925,6 +1944,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
             }
             .frame(width: harness.width, height: harness.height)
             .environment(\.dynamicTypeSize, harness.dynamicTypeSize)
+            .environment(\.listsReduceMotionOverride, harness.reduceMotion)
             .fontWidth(harness.fontWidth)
         }
     }
