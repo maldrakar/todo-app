@@ -648,6 +648,61 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(harness.textField(placeholder: "List name") != nil)
 }
 
+/// In a tall 50-row tree strictly taller than the viewport, scrolled partway down, renaming a row in the lower half
+/// of the visible window and shrinking the viewport height (as when the software keyboard rises over a tall tree whose
+/// content size does not shrink with the viewport) still scrolls further down to keep the open field in sight (#287).
+@MainActor
+@Test func listsBrowsingViewRevealsLowerRowInTallTreeScrolledMidwayOnKeyboardShrink() throws {
+    let store = try makeBrowsingStore()
+    var listIDs: [ViewID] = []
+    for index in 1...50 {
+        listIDs.append(try store.createView(NewTaskView(title: "Tall list \(index)")))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(document.frame.height > 1_200, "50-row tree must exceed 700 pt viewport height: \(document.frame.height)")
+
+    // Scroll midway down the tall tree, then rename a row visible in the lower half of the 700 pt window.
+    scrollView.contentView.scroll(to: NSPoint(x: 0, y: 300))
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+    harness.pump()
+    let initialScrollY = scrollView.documentVisibleRect.minY
+    #expect(abs(initialScrollY - 300) <= 2, "scroll view held midway offset: \(initialScrollY)")
+
+    // Row index 25 (around y ≈ 820 in document coordinates) sits near y ≈ 520 in the 700 pt viewport — uncovered at
+    // 700 pt, covered once the viewport shrinks to 350 pt.
+    let lowerMidwayRow = listIDs[25]
+    harness.send(.renameMenuItemChosen(lowerMidwayRow))
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    #expect(harness.textField(placeholder: "List name") != nil, "lower midway row opened its field")
+
+    harness.resize(height: 350)
+    for _ in 0..<10 {
+        harness.pump()
+    }
+    let revealedScrollY = scrollView.documentVisibleRect.minY
+    #expect(
+        revealedScrollY > initialScrollY + 40,
+        "tall-tree keyboard shrink did not reveal covered lower row: y stayed \(initialScrollY) → \(revealedScrollY)"
+    )
+    let field = try #require(harness.textField(placeholder: "List name"), "field stayed mounted after reveal")
+    let fieldFrame = field.convert(field.bounds, to: nil)
+    #expect(
+        fieldFrame.minY >= -1 && fieldFrame.maxY <= 350 + 1,
+        "revealed tall-tree field \(fieldFrame) is outside the 350 pt shrunk viewport"
+    )
+}
+
 /// `ListsRenamingReveal` defers keyboard-shrink reveals while `UIScrollView`'s inset-adjusted visible height still
 /// holds its pre-keyboard value (preventing SwiftUI `HostingScrollView.updateAnimationTarget` from snapping
 /// `contentOffset` in a single un-animated frame), reveals once insets catch up without double-firing on reverse

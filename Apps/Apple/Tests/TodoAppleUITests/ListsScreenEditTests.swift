@@ -246,11 +246,11 @@ extension TypingInAWindow {
             .padding(.trailing, spacing.padding)
             .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
         }
-        let pilotTextX = try hostedTextFieldMinX(of: ListsListNameRow(listField, send: { _ in }))
+        let fieldTextX = try hostedTextFieldMinX(of: ListsListNameRow(listField, send: { _ in }))
         let westronTextX = try hostedTextFieldMinX(of: westronReferenceRow)
         #expect(
-            abs(pilotTextX - westronTextX) <= 1,
-            "resting ListsListNameRow text minX (\(pilotTextX)) drifted from WestronUI .framed (\(westronTextX))"
+            abs(fieldTextX - westronTextX) <= 1,
+            "resting ListsListNameRow text minX (\(fieldTextX)) drifted from WestronUI .framed (\(westronTextX))"
         )
     }
 }
