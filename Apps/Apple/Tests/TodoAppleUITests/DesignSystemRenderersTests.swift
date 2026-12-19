@@ -62,7 +62,7 @@ import Testing
     #expect(Animation(.cardOpens) == .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26).delay(0))
     #expect(Animation(.drop) == .spring(duration: 0.32).delay(0))
     #expect(Animation(.swipe) == .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.25).delay(0))
-    #expect(Animation(.fold) == .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22).delay(0))
+    #expect(Animation(DesignSystem.Animation.fold) == .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22).delay(0))
     #expect(Animation(.fresh) == .timingCurve(0.25, 0.1, 0.25, 1, duration: 1.6).delay(0))
     #expect(Animation(.checkFills) == .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22).delay(0))
     #expect(Animation(.checkMarkDraws) == .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.26).delay(0.08))

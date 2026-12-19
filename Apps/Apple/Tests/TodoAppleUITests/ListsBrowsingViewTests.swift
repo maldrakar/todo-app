@@ -1057,13 +1057,12 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
     #expect(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: true) == 0)
 
-    // 9. Animation and fallback settle selection: symmetric bouncy spring under normal motion, instant height + `.fade`
+    // 9. Animation and fallback settle selection: westron's `.fold` spring under normal motion, instant height + `.fade`
     //    opacity under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
-    let expectedBouncy = Animation.bouncy(duration: 0.35)
     #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: true) == nil)
-    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: false) == expectedBouncy)
+    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: false) == .fold)
     #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: true) == .fade)
-    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: false) == expectedBouncy)
+    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: false) == .fold)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: true) - 0.2) < 0.001)
 }
@@ -1250,8 +1249,9 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 ///   - Area `JEJSJSBS`
 /// Verifies (a) strict top-down hierarchical reveal/tuck with zero orphan L6 guide lines above `Hhb`, contiguous
 /// `[0, height]` tiling, and solid `opacity == 1.0` across all `progress > 0`, and (b) switching curtains directly from
-/// active `Рори` collapse/expand into `Inbox` expand/collapse/expand under an outer `withAnimation(.move)` mounts
-/// `Inbox`'s curtain cleanly at Frame 0 (`progress == 0`, `height == 0`) without leaking `.move` or drifting followers.
+/// active `Рори` collapse/expand into `Inbox` expand/collapse/expand via real chevron clicks inside an outer
+/// `withAnimation(.move)` mounts `Inbox`'s curtain cleanly at Frame 0 (`progress == 0`, `height == 0`) and settles all
+/// descendant and lower-sibling frames in order without drifting followers.
 @MainActor
 @Test func listsDisclosureCurtainNestedSubBranchAboveExpandedLowerSiblingPreservesHierarchyAndCurtainSwitch() throws {
     let store = try makeBrowsingStore()
@@ -1412,8 +1412,8 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     harness.pump()
 
     // 3. Immediately click Inbox expand while Рори's curtain is still active inside an outer `withAnimation(.move)`:
-    //    Inbox's curtain must mount cleanly at Frame 0 (progress == 0, height == 0 -> Рори stays right under Inbox)
-    //    without leaking `.move`, then settle with all 5 Inbox descendants + Рори/Habana/Wow/JEJSJSBS in order.
+    //    Inbox's curtain must mount cleanly at Frame 0 (progress == 0, height == 0 -> Рори stays right under Inbox),
+    //    then settle with all 5 Inbox descendants + Рори/Habana/Wow/JEJSJSBS in order.
     let inboxBeforeSwitch = try #require(geometry.frames[inbox])
     withAnimation(.move) {
         harness.clickDisclosure(of: inboxBeforeSwitch)

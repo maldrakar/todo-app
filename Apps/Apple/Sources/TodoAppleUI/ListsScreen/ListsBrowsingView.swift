@@ -8,13 +8,13 @@ import UIKit
 #endif
 
 /// The Lists screen on a narrow window, built from `WestronUI` after the approved prototype (`iphone-browsing.html`):
-/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s
-/// with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the
-/// native iOS system `.bottomBar` toolbar (#258). In edit mode every row ends with the grip and no row has a menu, a tap
-/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is "+" and Done (#270, #275). A
-/// row being renamed is drawn as its name field (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it
-/// opens. Once no view is left, the empty state stands where the tree would (westron's `patterns/empty-state.md`; #269),
-/// with the same bar and status line.
+/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()` and `.listRowNavigation()`,
+/// `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s,
+/// native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar (#258, #289). In edit mode every row ends with
+/// the grip and no row has a menu, a tap on a row opens its name field, a long press lifts a row's block for the drag,
+/// and the bar is "+" and Done (#270, #275). A row being renamed is drawn as its name field (`ListsListNameRow`,
+/// `ListsAreaNameLine`), scrolled into sight as it opens. Once no view is left, the empty state stands where the tree
+/// would (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let send: (TaskViewList.UserAction) -> Void
@@ -410,6 +410,7 @@ struct ListsBrowsingView: View {
             card(contentWidth: contentWidth, spacing: spacing)
         }
         .listRowPinsTrailing()
+        .listRowNavigation()
         #if !os(watchOS)
         .disclosureAlignsLeaves()
         .disclosureGroupStyle(.chevron)
@@ -560,7 +561,7 @@ struct ListsBrowsingView: View {
 
     /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 before the model update lands.
     /// Wraps `send(action)` in a fresh `Transaction()` (`animation == nil`, `disablesAnimations == false`) to strip
-    /// `WestronUI.DisclosureCell`'s outer `.move` animation from the model mutation while allowing `DisclosureGroup`'s
+    /// `WestronUI.DisclosureCell`'s outer `.fold` animation from the model mutation while allowing `DisclosureGroup`'s
     /// inner `.animation(chevronAnimation, value: list.isExpanded)` to animate the parent chevron cleanly.
     private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
         guard drag == nil && settling == nil else {
@@ -1209,9 +1210,6 @@ struct ListsDragCard: View {
     var isHighlighted: Bool = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    #if os(iOS)
-    @ScaledMetric(relativeTo: .body) private var listTitlePaddingVertical: CGFloat = .space100
-    #endif
 
     var body: some View {
         Group {
@@ -1219,11 +1217,7 @@ struct ListsDragCard: View {
             case .list(let list):
                 WestronUI.ListRow(level: 0, guides: false) {
                     Text(list.title)
-                        .fontWeight(.medium)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        #if os(iOS)
-                        .padding(.vertical, listTitlePaddingVertical)
-                        #endif
                 } leading: {
                     IconTile(list.icon)
                         .category(list.category)
@@ -1231,6 +1225,7 @@ struct ListsDragCard: View {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
                 }
+                .listRowNavigation()
             case .areaRow(let row):
                 WestronUI.ListRow(level: 0, guides: false) {
                     WestronUI.Rule(row.label)
@@ -1503,9 +1498,6 @@ private struct ListsBrowsingListItem: View {
     #if !os(watchOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #endif
-    #if os(iOS)
-    @ScaledMetric(relativeTo: .body) private var listTitlePaddingVertical: CGFloat = .space100
-    #endif
 
     /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
     /// their field pose while existing rows animate into the capsule from their resting text alignment.
@@ -1600,13 +1592,8 @@ private struct ListsBrowsingListItem: View {
             send(list.selectAction)
         }) {
             Text(list.title)
-                .fontWeight(list.isSelected ? nil : .medium)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                #if os(iOS)
-                .padding(.vertical, listTitlePaddingVertical + curtainExtraVerticalPadding)
-                #else
                 .padding(.vertical, curtainExtraVerticalPadding)
-                #endif
         } leading: {
             IconTile(list.icon)
                 .category(list.category)
@@ -1774,28 +1761,25 @@ struct ListsDisclosureCurtain: Equatable {
         }
     }
 
-    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: symmetric `.bouncy` spring under normal
+    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's `.fold` spring under normal
     /// motion and `nil` (instant chevron change) under Reduce Motion.
     static func chevronAnimation(reduceMotion: Bool) -> Animation? {
-        if reduceMotion { return nil }
-        return .bouncy(duration: Westron.Transition.move.duration)
+        reduceMotion ? nil : .fold
     }
 
-    /// Animation driving the curtain and lower-sibling rebound `progress`: symmetric `.bouncy` spring under normal
+    /// Animation driving the curtain and lower-sibling rebound `progress`: westron's `.fold` spring under normal
     /// motion for velocity-preserving mid-flight reversals, and `.fade` for opacity under Reduce Motion.
     static func curtainAnimation(reduceMotion: Bool) -> Animation {
-        if reduceMotion { return .fade }
-        return .bouncy(duration: Westron.Transition.move.duration)
+        reduceMotion ? .fade : .fold
     }
 
     /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
     /// completion callbacks, composed strictly from westron transition tokens and longer than the full `.removed`
-    /// bouncy settle tail.
+    /// `motion.fold` settle tail.
     static func fallbackSettleDuration(reduceMotion: Bool) -> Double {
-        if reduceMotion {
-            return Westron.Transition.fade.duration
-        }
-        return Westron.Transition.move.duration + Westron.Transition.reveal.duration
+        reduceMotion
+            ? Westron.Transition.fade.duration
+            : Westron.Transition.fold.duration + Westron.Transition.reveal.duration
     }
 
     /// Computes curtain opacity from `progress`: linear under Reduce Motion, and full solid opacity (`1`) whenever
