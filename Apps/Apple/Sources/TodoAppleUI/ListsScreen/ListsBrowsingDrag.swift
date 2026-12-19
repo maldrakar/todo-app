@@ -341,11 +341,14 @@ extension ListsBrowsingDrag {
         private var rowCopies: [ViewID: CopySet] = [:]
         private var slotCopies = CopySet()
         private var cardCopies = CopySet()
-        /// Each drawn grip's frames in the tree's own coordinates, where `ListRow` placed it, by the copy of the row
-        /// that reported it: `ListRow` lays its trailing slot out twice, in the drawn row and in its accessibility
-        /// representation, which assistive technology and UI tests build and tear down, and each copy reports and
-        /// forgets its own frame.
+        /// Unpinned grips reported directly by view copies (area rows, accessibility-size stacked list rows, and unit
+        /// tests): `ListRow` lays its trailing slot out twice, in the drawn row and in its accessibility representation,
+        /// and each copy reports and forgets its own frame. Pinned list rows below accessibility sizes are instead
+        /// resolved analytically from `frames`, `visibleBounds`, and one shared `pinnedGrip*` measurement so horizontal
+        /// scrolling triggers zero per-row grip writes.
         private var gripCopies: [ViewID: [UUID: CopyFrame]] = [:]
+        private var pinnedGripLevels: [ViewID: Int] = [:]
+        private var pinnedGripSpacing: ListsRowSpacing?
 
         private(set) var frames: [ViewID: CGRect] = [:]
         var slotFrame: CGRect? { slotCopies.latest }
@@ -353,6 +356,10 @@ extension ListsBrowsingDrag {
         var contentWidth: CGFloat = 0
         var sidewaysOffset: CGFloat = 0
         var contentTop: CGFloat = 0
+        var visibleBounds: CGRect?
+        var pinnedGripLeadingWidth: CGFloat = 0
+        var pinnedGripSize: CGSize = .zero
+        weak var scrollProbe: ListsScrollProbe?
 
         private func mintOrder() -> UInt64 {
             nextOrder += 1
@@ -405,6 +412,7 @@ extension ListsBrowsingDrag {
         func reportGripFrame(_ rect: CGRect, of id: ViewID, copy: UUID) {
             let order = gripCopies[id]?[copy]?.order ?? mintOrder()
             gripCopies[id, default: [:]][copy] = CopyFrame(order: order, rect: rect)
+            scrollProbe?.gripFrameWrites += 1
         }
 
         func removeGripFrame(of id: ViewID, copy: UUID) {
@@ -422,12 +430,18 @@ extension ListsBrowsingDrag {
             return frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && leadingInSight
         }
 
-        /// Each row's drawn grip: of the copies that reported it, the one furthest toward the row's end in the layout
-        /// direction, where the drawn row pins its trailing slot; the representation's copy stands in its words, at
-        /// or before it, and in the same place where the row stacks or pins nothing. Ties at the same `midX` break in
-        /// favor of the newest active copy so an outgoing transition copy never shadows a newly landed row's grip.
+        func setPinnedGrips(_ levels: [ViewID: Int], spacing: ListsRowSpacing?) {
+            pinnedGripLevels = levels
+            pinnedGripSpacing = spacing
+        }
+
+        /// Each row's drawn grip: for unpinned rows (area rows and accessibility-size stacked list rows), the reported
+        /// copy furthest toward the row's end in the layout direction (ties broken by newest active copy); for pinned
+        /// list rows below accessibility sizes, computed directly from the row's stationary frame, `visibleBounds`,
+        /// `pinnedGripSpacing`, and the shared tile/grip metrics using the exact `WestronUI.ListRow` pinning rule so
+        /// horizontal scrolling causes zero per-row grip frame writes (#290).
         func gripFrames(in layoutDirection: LayoutDirection) -> [ViewID: CGRect] {
-            gripCopies.compactMapValues { copies in
+            var resolved = gripCopies.compactMapValues { copies in
                 copies.values.max { first, second in
                     if first.rect.midX != second.rect.midX {
                         return layoutDirection == .rightToLeft
@@ -437,6 +451,37 @@ extension ListsBrowsingDrag {
                     return first.order < second.order
                 }?.rect
             }
+            guard let spacing = pinnedGripSpacing,
+                  pinnedGripSize.width > 0,
+                  pinnedGripSize.height > 0,
+                  !pinnedGripLevels.isEmpty
+            else {
+                return resolved
+            }
+            let hasCell = spacing.disclosureCellWidth > 0
+            let cellSection = hasCell ? spacing.trailingGap + spacing.disclosureCellWidth : 0
+            let trailingClusterWidth = spacing.trailingGap + pinnedGripSize.width + cellSection + spacing.padding
+            let gripTrailingInset = spacing.padding + cellSection
+            for (id, level) in pinnedGripLevels where resolved[id] == nil {
+                guard let row = frames[id], row.width > 0 else { continue }
+                let visibleInlineEnd: CGFloat? = visibleBounds.map { visible in
+                    layoutDirection == .rightToLeft ? row.maxX - visible.minX : visible.maxX - row.minX
+                }
+                let slotStart = spacing.padding + CGFloat(max(0, level)) * spacing.indent
+                let leadingEnd = slotStart + pinnedGripLeadingWidth + spacing.gap
+                let minEnd = min(row.width, leadingEnd + trailingClusterWidth)
+                let pinnedEnd = visibleInlineEnd.map { min(row.width, max(minEnd, $0)) } ?? row.width
+                let gripMinX = layoutDirection == .rightToLeft
+                    ? row.maxX - pinnedEnd + gripTrailingInset
+                    : row.minX + pinnedEnd - gripTrailingInset - pinnedGripSize.width
+                resolved[id] = CGRect(
+                    x: gripMinX,
+                    y: row.midY - pinnedGripSize.height / 2,
+                    width: pinnedGripSize.width,
+                    height: pinnedGripSize.height
+                )
+            }
+            return resolved
         }
     }
 

@@ -43,7 +43,7 @@ let package = Package(
         .package(url: "https://github.com/apple/xcode-project-format", exact: "0.1.0"),
         // westron's SwiftUI components and the accessors of its tokens, which the redesigned screens are drawn with
         // (#258), at the revision the root manifest pins for the models' vocabulary, which must be the same one.
-        .package(url: "https://github.com/maldrakar/westron", revision: "6bf63e2f98350030be109a457e9a53d095fca07c"),
+        .package(url: "https://github.com/maldrakar/westron", revision: "f721765d78a13f71b2df96453713584ea87aa9e6"),
     ],
     targets: [
         .target(name: "TodoAppleUI", dependencies: [
