@@ -26,9 +26,14 @@ struct ListsBrowsingView: View {
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
 
-    /// The last `browsing.renaming` id scrolled into sight, so software keyboard viewport resizes on iOS do not
-    /// re-fire competing `.move` `scrollTo` animations against UIKit's native keyboard-avoidance scroll (#287).
-    @State private var revealedRenaming: ViewID?
+    /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
+    /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
+    /// and animates smoothly instead of snapping in a single frame (#287).
+    @State private var renamingReveal = ListsRenamingReveal()
+    #if os(iOS)
+    @State private var scrollViewport = BrowsingScrollViewport()
+    @State private var scrollInsetHeight: CGFloat = 0
+    #endif
 
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
     @State private var drag: ListsBrowsingDrag?
@@ -139,27 +144,57 @@ struct ListsBrowsingView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onAppear { reveal(browsing.renaming, with: scroller) }
+                .onAppear {
+                    performReveal(
+                        renamingReveal.renamingChanged(
+                            to: browsing.renaming,
+                            viewport: viewport,
+                            scrollVisibleHeight: currentScrollVisibleHeight
+                        ),
+                        with: scroller
+                    )
+                }
                 .onChange(of: browsing.renaming) { _, id in
-                    guard let id else {
-                        revealedRenaming = nil
-                        return
-                    }
-                    reveal(id, with: scroller)
+                    performReveal(
+                        renamingReveal.renamingChanged(
+                            to: id,
+                            viewport: viewport,
+                            scrollVisibleHeight: currentScrollVisibleHeight
+                        ),
+                        with: scroller
+                    )
                 }
                 .onChange(of: viewport) { oldViewport, newViewport in
-                    guard let id = browsing.renaming, newViewport.height > 0 else { return }
-                    let needsInitialReveal = revealedRenaming != id
-                    let heightShrank = oldViewport.height > 0 && newViewport.height < oldViewport.height
-                    let widthChangedWhileWide =
-                        newViewport.width != oldViewport.width && (naturalRowWidths[id] ?? 0) > newViewport.width
-                    if needsInitialReveal || heightShrank || widthChangedWhileWide {
-                        reveal(id, with: scroller)
-                    }
+                    let isWide = browsing.renaming.map { (naturalRowWidths[$0] ?? 0) > newViewport.width } ?? false
+                    performReveal(
+                        renamingReveal.viewportChanged(
+                            from: oldViewport,
+                            to: newViewport,
+                            renaming: browsing.renaming,
+                            isWide: isWide,
+                            scrollVisibleHeight: currentScrollVisibleHeight
+                        ),
+                        with: scroller
+                    )
                 }
+                #if os(iOS)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
+                    syncScrollInsetHeight(with: scroller)
+                }
+                .onChange(of: scrollInsetHeight) { _, newHeight in
+                    performReveal(
+                        renamingReveal.scrollHeightChanged(
+                            to: newHeight,
+                            viewport: viewport,
+                            renaming: browsing.renaming
+                        ),
+                        with: scroller
+                    )
+                }
+                #endif
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
                     if let id = browsing.renaming, viewport.height > 0, (naturalRowWidths[id] ?? 0) > viewport.width {
-                        revealedRenaming = id
+                        renamingReveal.noteWideReveal(for: id)
                         scrollToRenaming(id, isWide: true, with: scroller)
                     }
                 }
@@ -167,23 +202,41 @@ struct ListsBrowsingView: View {
         }
     }
 
+    private var currentScrollVisibleHeight: CGFloat? {
+        #if os(iOS)
+        scrollViewport.visibleHeight
+        #else
+        nil
+        #endif
+    }
+
+    #if os(iOS)
+    private func syncScrollInsetHeight(with scroller: ScrollViewProxy) {
+        guard let height = scrollViewport.visibleHeight, height > 0 else { return }
+        scrollInsetHeight = height
+        performReveal(
+            renamingReveal.scrollHeightChanged(to: height, viewport: viewport, renaming: browsing.renaming),
+            with: scroller
+        )
+    }
+    #endif
+
     /// Scrolls the name field that has just opened into sight, a new list's at the end of a long tree among them, by its
     /// row, to the middle of the screen, which a row of the lazy stack not yet made is scrolled to as well, the field
     /// made as it comes into sight. A field's row is as wide as the screen, and its field near its leading edge, so the
     /// scroll brings that edge to the tree's leading edge, and a field on a row already on screen with that edge in
     /// sight, one a row's menu opened, stays where it is (also when the keyboard shrinks `viewport.height` while the
-    /// row remains uncovered; if the keyboard covers a lower-half row, `shows` turns false and reveals it). Where a
-    /// deep level pushes the field past the screen's edge, its row is as wide as its indent and its field need, wider
-    /// than the screen, and the scroll brings the row's trailing edge, the field's end, into sight, again as the row is
-    /// laid out and as it grows with what is typed. A scroll to the row with no anchor slid a tree wider than the
-    /// screen sideways to its end, since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator,
-    /// 2026-10-29).
-    private func reveal(_ id: ViewID?, with scroller: ScrollViewProxy) {
-        guard let id, viewport.height > 0 else { return }
-        revealedRenaming = id
+    /// row remains uncovered; if the keyboard covers a lower-half row, `shows` turns false and reveals it once the
+    /// scroll view's insets reflect the keyboard so the scroll animates smoothly). Where a deep level pushes the field
+    /// past the screen's edge, its row is as wide as its indent and its field need, wider than the screen, and the
+    /// scroll brings the row's trailing edge, the field's end, into sight, again as the row is laid out and as it grows
+    /// with what is typed. A scroll to the row with no anchor slid a tree wider than the screen sideways to its end,
+    /// since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
+    private func performReveal(_ action: ListsRenamingReveal.Action, with scroller: ScrollViewProxy) {
+        guard case .reveal(let id, let height) = action else { return }
         let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
         if !isWide, let frame = geometry.frames[id],
-           geometry.shows(frame, in: viewport.height, layoutDirection: layoutDirection) { return }
+           geometry.shows(frame, in: height, layoutDirection: layoutDirection) { return }
         scrollToRenaming(id, isWide: isWide, with: scroller)
     }
 
@@ -308,6 +361,13 @@ struct ListsBrowsingView: View {
                 geometry.contentTop = 0
             }
             geometry.contentWidth = scroll.size.width
+            #if os(iOS)
+            if renamingReveal.pendingInsetRevealID != nil,
+               let height = scrollViewport.visibleHeight, height > 0, height != scrollInsetHeight
+            {
+                scrollInsetHeight = height
+            }
+            #endif
         }
         .onChange(of: driver?.sequence ?? 0) {
             if let phases = driver?.drain() {
@@ -317,6 +377,7 @@ struct ListsBrowsingView: View {
             }
         }
         #if os(iOS)
+        .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
@@ -1494,3 +1555,141 @@ private struct ListsBrowsingAreaItem: View {
         .listRowPinsTrailing(false)
     }
 }
+
+/// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
+/// updates so iOS never calls `ScrollViewProxy.scrollTo` while `UIScrollView.adjustedContentInset` still holds its
+/// pre-keyboard height (which causes `SwiftUI.HostingScrollView.updateAnimationTarget` to snap `contentOffset` in a
+/// single un-animated frame; #287).
+struct ListsRenamingReveal {
+    enum Action: Equatable {
+        case none
+        case reveal(ViewID, height: CGFloat)
+    }
+
+    private var revealedID: ViewID?
+    private(set) var pendingInsetRevealID: ViewID?
+    private var lastObservedScrollHeight: CGFloat = 0
+    private var lastScrollTriggeredHeight: CGFloat?
+
+    mutating func renamingChanged(to id: ViewID?, viewport: CGSize, scrollVisibleHeight: CGFloat?) -> Action {
+        guard let id else {
+            revealedID = nil
+            pendingInsetRevealID = nil
+            lastScrollTriggeredHeight = nil
+            return .none
+        }
+        if let scrollVisibleHeight, scrollVisibleHeight > 0 {
+            lastObservedScrollHeight = scrollVisibleHeight
+        }
+        let height = effectiveHeight(viewportHeight: viewport.height, scrollVisibleHeight: scrollVisibleHeight)
+        guard height > 0 else { return .none }
+        revealedID = id
+        pendingInsetRevealID = nil
+        lastScrollTriggeredHeight = nil
+        return .reveal(id, height: height)
+    }
+
+    mutating func viewportChanged(
+        from oldViewport: CGSize,
+        to newViewport: CGSize,
+        renaming id: ViewID?,
+        isWide: Bool,
+        scrollVisibleHeight: CGFloat?
+    ) -> Action {
+        guard let id, newViewport.height > 0 else { return .none }
+        let needsInitialReveal = revealedID != id
+        let heightShrank = oldViewport.height > 0 && newViewport.height < oldViewport.height
+        let widthChangedWhileWide = newViewport.width != oldViewport.width && isWide
+        guard needsInitialReveal || heightShrank || widthChangedWhileWide else { return .none }
+
+        if heightShrank && !needsInitialReveal && !widthChangedWhileWide {
+            if let scrollVisibleHeight, scrollVisibleHeight > newViewport.height + 1 {
+                pendingInsetRevealID = id
+                return .none
+            }
+            if let triggered = lastScrollTriggeredHeight, abs(triggered - newViewport.height) <= 1 {
+                return .none
+            }
+        }
+        revealedID = id
+        pendingInsetRevealID = nil
+        lastScrollTriggeredHeight = newViewport.height
+        return .reveal(id, height: newViewport.height)
+    }
+
+    mutating func scrollHeightChanged(
+        to scrollVisibleHeight: CGFloat,
+        viewport: CGSize,
+        renaming id: ViewID?
+    ) -> Action {
+        guard scrollVisibleHeight > 0 else { return .none }
+        let shrank = lastObservedScrollHeight > 0 && scrollVisibleHeight < lastObservedScrollHeight - 1
+        lastObservedScrollHeight = scrollVisibleHeight
+        guard let id else {
+            pendingInsetRevealID = nil
+            return .none
+        }
+        let pendingReady = pendingInsetRevealID == id
+            && (viewport.height <= 0 || scrollVisibleHeight <= viewport.height + 1)
+        guard pendingReady || shrank else { return .none }
+        revealedID = id
+        pendingInsetRevealID = nil
+        lastScrollTriggeredHeight = scrollVisibleHeight
+        return .reveal(id, height: scrollVisibleHeight)
+    }
+
+    mutating func noteWideReveal(for id: ViewID) {
+        revealedID = id
+    }
+
+    private func effectiveHeight(viewportHeight: CGFloat, scrollVisibleHeight: CGFloat?) -> CGFloat {
+        if let scrollVisibleHeight, scrollVisibleHeight > 0, viewportHeight > 0 {
+            return min(viewportHeight, scrollVisibleHeight)
+        }
+        if viewportHeight > 0 { return viewportHeight }
+        return scrollVisibleHeight ?? 0
+    }
+}
+
+#if os(iOS)
+/// Weak reference to `ListsBrowsingView`'s enclosing `UIScrollView`, exposing its live inset-adjusted visible height
+/// without retaining the view hierarchy (#287).
+@MainActor
+private final class BrowsingScrollViewport {
+    weak var scrollView: UIScrollView?
+
+    var visibleHeight: CGFloat? {
+        guard let scrollView else { return nil }
+        return scrollView.bounds.height
+            - scrollView.adjustedContentInset.top
+            - scrollView.adjustedContentInset.bottom
+    }
+}
+
+/// Attaches `BrowsingScrollViewport` to the tree's enclosing `UIScrollView` once mounted in a window.
+private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
+    let viewport: BrowsingScrollViewport
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.viewport = viewport
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        uiView.viewport = viewport
+        if uiView.window != nil {
+            viewport.scrollView = uiView.enclosingScrollView
+        }
+    }
+
+    final class AnchorView: UIView {
+        var viewport: BrowsingScrollViewport?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            viewport?.scrollView = window != nil ? enclosingScrollView : nil
+        }
+    }
+}
+#endif

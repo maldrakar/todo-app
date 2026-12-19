@@ -648,6 +648,75 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(harness.textField(placeholder: "List name") != nil)
 }
 
+/// `ListsRenamingReveal` defers keyboard-shrink reveals while `UIScrollView`'s inset-adjusted visible height still
+/// holds its pre-keyboard value (preventing SwiftUI `HostingScrollView.updateAnimationTarget` from snapping
+/// `contentOffset` in a single un-animated frame), reveals once insets catch up without double-firing on reverse
+/// ordering, stays quiet when the keyboard dismisses or rename cancels, and still reveals immediately when insets
+/// already match (`#287`).
+@Test func listsRenamingRevealWaitsForScrollInsetsBeforeRevealingOnKeyboardShrink() {
+    let row = ViewID()
+    let full = CGSize(width: 402, height: 726)
+    let keyboard = CGSize(width: 402, height: 477)
+    let emojiKeyboard = CGSize(width: 402, height: 442)
+    var reveal = ListsRenamingReveal()
+
+    // 1. Case A: SwiftUI viewport shrinks before UIScrollView updates adjustedContentInset.
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: 726) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none,
+        "must not call scrollTo while UIScrollView still holds pre-keyboard inset height 726"
+    )
+    #expect(reveal.pendingInsetRevealID == row)
+    #expect(
+        reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: row) == .reveal(row, height: 477),
+        "must reveal once UIScrollView insets reflect the keyboard"
+    )
+    #expect(reveal.pendingInsetRevealID == nil)
+    // Duplicate notification at the same height is a no-op.
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: row) == .none)
+
+    // 2. Subsequent keyboard height shrink (e.g., switching to a taller Emoji keyboard).
+    #expect(
+        reveal.viewportChanged(from: keyboard, to: emojiKeyboard, renaming: row, isWide: false, scrollVisibleHeight: 477)
+            == .none
+    )
+    #expect(reveal.scrollHeightChanged(to: 442, viewport: emojiKeyboard, renaming: row) == .reveal(row, height: 442))
+
+    // 3. Keyboard dismiss (height grows back) must not trigger any reveal.
+    #expect(reveal.scrollHeightChanged(to: 726, viewport: emojiKeyboard, renaming: row) == .none)
+    #expect(
+        reveal.viewportChanged(from: emojiKeyboard, to: full, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none
+    )
+
+    // 4. Case B: UIScrollView insets shrink before SwiftUI viewport catches up -> reveals once, no double-fire.
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: full, renaming: row) == .reveal(row, height: 477))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 477)
+            == .none,
+        "viewport catch-up must not double-fire scrollTo after inset reveal"
+    )
+
+    // 5. Synchronous shrink (e.g., Split View or macOS where scrollVisibleHeight matches or is nil) reveals at once.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: nil) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: nil)
+            == .reveal(row, height: 477)
+    )
+
+    // 6. Cancelling rename while waiting for insets clears pending state so late inset updates do nothing.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: row, viewport: full, scrollVisibleHeight: 726) == .reveal(row, height: 726))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: row, isWide: false, scrollVisibleHeight: 726)
+            == .none
+    )
+    #expect(reveal.renamingChanged(to: nil, viewport: keyboard, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: nil) == .none)
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private(set) var height: CGFloat
