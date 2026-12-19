@@ -1,12 +1,12 @@
 {
-  "originHash" : "794aeae8dddfc5e3dc2ab2b09ab3cfad0ee302f8949edc75fce5d8f812a91ee0",
+  "originHash" : "db34e8b122d5597796d5e6a3897f2a00c7b389151d39143b77b220e4dd137d95",
   "pins" : [
     {
       "identity" : "westron",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/maldrakar/westron",
       "state" : {
-        "revision" : "8dcf35bd7ce946d9b10df8c25ebb5703163a87de"
+        "revision" : "6bf63e2f98350030be109a457e9a53d095fca07c"
       }
     },
     {

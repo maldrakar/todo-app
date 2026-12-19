@@ -41,16 +41,28 @@ struct ListsBrowsingDrag: Equatable {
         }
     }
 
-    /// The identity of one item drawn in the tree while dragging: either a stationary row or the live open slot.
+    /// The identity of one item drawn in the browsing tree: a stationary row, the drag's live open slot, or a branch's
+    /// disclosure curtain.
     enum DrawnID: Hashable {
         case row(ViewID)
         case slot
+        case curtain(ViewID)
     }
 
-    /// One element in the tree's drawn list: either a stationary `row` or, when `row` is nil, the live open slot.
-    struct Drawn<Row>: Identifiable {
-        let id: DrawnID
-        let row: Row?
+    /// One element in the browsing tree's vertical stack: a stationary row, the drag's live open slot, or a branch's
+    /// disclosure curtain.
+    enum Drawn<Row: Identifiable>: Identifiable where Row.ID == ViewID {
+        case row(Row)
+        case slot
+        case curtain(parentID: ViewID, items: [Row], isExpanding: Bool)
+
+        var id: DrawnID {
+            switch self {
+            case .row(let row): .row(row.id)
+            case .slot: .slot
+            case .curtain(let parentID, _, _): .curtain(parentID)
+            }
+        }
     }
 
     /// The lifted row and whether it is an area row.
@@ -158,13 +170,13 @@ struct ListsBrowsingDrag: Equatable {
     /// The rows left in place while the lifted block is out of the tree, with one live open slot inserted at `slot`.
     func drawn<Row: Identifiable>(_ rows: [Row], among entries: [Entry]) -> [Drawn<Row>] where Row.ID == ViewID {
         guard let block = Self.block(of: id, in: entries) else {
-            return rows.map { Drawn(id: .row($0.id), row: $0) }
+            return rows.map { .row($0) }
         }
         let liftedIDs = Set(entries[block].map(\.id))
         var result = rows.compactMap { row in
-            liftedIDs.contains(row.id) ? nil : Drawn(id: .row(row.id), row: row)
+            liftedIDs.contains(row.id) ? nil : Drawn.row(row)
         }
-        result.insert(Drawn(id: .slot, row: nil), at: min(slot, result.count))
+        result.insert(.slot, at: min(slot, result.count))
         return result
     }
 

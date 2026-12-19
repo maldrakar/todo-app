@@ -229,7 +229,7 @@ private struct Tree {
     var slotFrame: CGRect?
     for (index, item) in drawn.enumerated() {
         let rect = CGRect(x: 0, y: CGFloat(index) * rowHeight, width: 392, height: rowHeight)
-        if let row = item.row {
+        if case .row(let row) = item {
             drawnFrames[row.id] = rect
         } else {
             slotFrame = rect

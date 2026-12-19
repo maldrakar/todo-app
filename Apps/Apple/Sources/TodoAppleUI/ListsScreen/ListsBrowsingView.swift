@@ -8,23 +8,34 @@ import UIKit
 #endif
 
 /// The Lists screen on a narrow window, built from `WestronUI` after the approved prototype (`iphone-browsing.html`):
-/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()`, `IconTile`s, `DisclosureGroup`s
-/// with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s, native `.contextMenu`s, and the
-/// native iOS system `.bottomBar` toolbar (#258). In edit mode every row ends with the grip and no row has a menu, a tap
-/// on a row opens its name field, a long press lifts a row's block for the drag, and the bar is "+" and Done (#270, #275). A
-/// row being renamed is drawn as its name field (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it
-/// opens. Once no view is left, the empty state stands where the tree would (westron's `patterns/empty-state.md`; #269),
-/// with the same bar and status line.
+/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()` (and `.listRowNavigation()` on
+/// list rows), `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`,
+/// area `Rule`s, native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar (#258, #289). In edit mode
+/// every row ends with the grip and no row has a menu, a tap on a row opens its name field, a long press lifts a row's
+/// block for the drag, and the bar is "+" and Done (#270, #275). A row being renamed is drawn as its name field
+/// (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it opens. Once no view is left, the empty state
+/// stands where the tree would (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
+
+    /// Active clipped subtree curtain for a single expanding or collapsing branch (#289).
+    @State private var curtain: ListsDisclosureCurtain?
+    @State private var curtainProgress: CGFloat = 0
+    @State private var snapCurtainProgress = false
+    @State private var curtainGeneration: UInt64 = 0
+    @State private var animatedCurtainGeneration: UInt64 = 0
+    @State private var curtainCleanupTask: Task<Void, Never>?
+    @State private var pendingInteractiveToggle: InteractiveToggle?
 
     /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
     /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
@@ -75,9 +86,10 @@ struct ListsBrowsingView: View {
     var body: some View {
         content
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
-            .onChange(of: browsing.items) {
-                let visibleIDs = Set(browsing.items.map(\.id))
+            .onChange(of: browsing.items) { oldItems, newItems in
+                let visibleIDs = Set(newItems.map(\.id))
                 naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
+                reconcileCurtain(from: oldItems, to: newItems)
             }
             .onChange(of: browsing.dragsRows) { _, dragsRows in
                 if !dragsRows {
@@ -88,10 +100,13 @@ struct ListsBrowsingView: View {
                     geometry.clearSlotFrame()
                     geometry.clearCardFrame()
                 }
+                clearCurtainImmediately()
             }
             .onDisappear {
                 settleTask?.cancel()
                 settleTask = nil
+                curtainCleanupTask?.cancel()
+                curtainCleanupTask = nil
             }
             .background(.background.canvas)
             .foregroundStyle(.text.primary)
@@ -111,6 +126,17 @@ struct ListsBrowsingView: View {
 
     private var isEditing: Bool {
         if case .editing = browsing.bar { true } else { false }
+    }
+
+    /// Pending disclosure toggle initiated interactively by tapping a branch's chevron, consumed once the synchronous
+    /// `browsing.items` update arrives in `.onChange(of: browsing.items)` so Frame 0 already renders the curtain.
+    private struct InteractiveToggle: Equatable {
+        let parentID: ViewID
+        let expanding: Bool
+    }
+
+    private var treeAnimation: Animation? {
+        curtain != nil ? nil : (reduceMotion ? .fade : .move)
     }
 
     /// Structural state of the tree that drives westron motion — changes on mode switch, reorder, insert/delete,
@@ -305,20 +331,65 @@ struct ListsBrowsingView: View {
         let screenRowWidth = viewport.width > 0 ? viewport.width - .space100 - .space100 : nil
         let entries = ListsBrowsingDrag.entries(of: browsing.items)
         let drawn: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] =
-            drag?.drawn(browsing.items, among: entries)
-            ?? browsing.items.map { ListsBrowsingDrag.Drawn(id: .row($0.id), row: $0) }
+            if let drag {
+                drag.drawn(browsing.items, among: entries)
+            } else if let curtain, settling == nil {
+                curtain.drawn(in: browsing.items)
+            } else {
+                browsing.items.map { .row($0) }
+            }
+        let followerIDs = ListsDisclosureCurtain.followerRowIDs(in: drawn)
         let treeMotion = TreeMotion(
             rows: entries.map { TreeMotion.Row(id: $0.id, depth: $0.depth, isArea: $0.isArea) },
             isEditing: isEditing,
             hasFieldError: ListsBrowsingDrag.hasFieldError(in: browsing.items)
         )
-        let rows = ForEach(drawn) { drawnItem in
-            if let item = drawnItem.row {
-                self.item(item, widens: widens, screenRowWidth: screenRowWidth, spacing: spacing)
+        let rows = ForEach(drawn) { entry in
+            switch entry {
+            case .row(let item):
+                let isFollower = followerIDs.contains(item.id)
+                self.item(item, widens: widens, screenRowWidth: screenRowWidth, spacing: spacing, isOutgoing: false)
                     .opacity(settling?.id == item.id ? 0 : 1)
-            } else if let drag {
-                openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
-                    .id(dragSession)
+                    .modifier(
+                        SubtreeFollowerModifier(
+                            progress: isFollower ? curtainProgress : 0,
+                            reboundSpan: .size.control.l * 2,
+                            reduceMotion: reduceMotion
+                        )
+                    )
+                    .transaction { transaction in
+                        if snapCurtainProgress {
+                            transaction.animation = nil
+                        }
+                    }
+            case .slot:
+                if let drag {
+                    openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
+                        .id(dragSession)
+                }
+            case .curtain(_, let curtainItems, let isExpanding):
+                SubtreeCurtain(
+                    progress: curtainProgress,
+                    generation: curtain?.generation ?? 0,
+                    itemCount: curtainItems.count,
+                    bounceRowUnit: .size.control.l,
+                    isExpanded: isExpanding,
+                    reduceMotion: reduceMotion,
+                    onReadyToAnimate: animateCurtain(generation:)
+                ) {
+                    ForEach(curtainItems) { child in
+                        self.item(
+                            child,
+                            widens: widens,
+                            screenRowWidth: screenRowWidth,
+                            spacing: spacing,
+                            isOutgoing: !isExpanding
+                        )
+                    }
+                }
+                .allowsHitTesting(isExpanding)
+                .accessibilityHidden(!isExpanding)
+                .transition(.identity)
             }
         }
         return Group {
@@ -328,7 +399,7 @@ struct ListsBrowsingView: View {
                 LazyVStack(alignment: .leading, spacing: 0) { rows }
             }
         }
-        .animation(reduceMotion ? .fade : .move, value: treeMotion)
+        .animation(treeAnimation, value: treeMotion)
         .padding(.top, .space300)
         .padding(.horizontal, .space100)
         .padding(.bottom, .space200)
@@ -435,14 +506,15 @@ struct ListsBrowsingView: View {
 
     /// One row of the tree. Each row reports its frame as it is drawn, inside the gap above an area, so that the drag
     /// lifts a row only from the row itself and holds its card where the finger took it. A name field's row is as wide
-    /// as the screen, a list's wider only where its indent and its field need it.
+    /// as the screen, a list's wider only where its indent and its field need it. Outgoing collapsing curtain copies
+    /// skip frame, grip, and natural-width reporting so departing rows never pollute live geometry or scroll width.
     @ViewBuilder private func item(
         _ item: TaskViewList.Model.Browsing.Item,
         widens: Bool,
         screenRowWidth: CGFloat?,
-        spacing: ListsRowSpacing
+        spacing: ListsRowSpacing,
+        isOutgoing: Bool
     ) -> some View {
-        let rowTransition: AnyTransition = browsing.dragsRows ? .identity : .opacity
         switch RowSlot(item.kind) {
         case .area(let area):
             ListsBrowsingAreaItem(
@@ -452,28 +524,154 @@ struct ListsBrowsingView: View {
                 areaPaddingVertical: areaPaddingVertical,
                 spacing: spacing,
                 isDragging: drag != nil,
+                reportsGeometry: !isOutgoing,
                 treeSpace: Self.treeSpace,
                 geometry: geometry,
                 send: send
             )
-            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
+            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry, enabled: !isOutgoing)
             .padding(.top, .space.betweenGroups)
-            .transition(rowTransition)
+            .transition(.identity)
         case .list(let list):
-            NaturalMinWidth(enabled: widens, minimum: list.isField ? screenRowWidth : nil) {
+            NaturalMinWidth(enabled: widens && !isOutgoing, minimum: list.isField ? screenRowWidth : nil) {
                 ListsBrowsingListItem(
                     id: item.id,
                     kind: list,
                     isDragging: drag != nil,
+                    reportsGeometry: !isOutgoing,
                     treeSpace: Self.treeSpace,
                     geometry: geometry,
+                    onToggleDisclosure: toggleDisclosure,
                     send: send
                 )
-                naturalWidthProbe(of: item.id)
+                if !isOutgoing {
+                    naturalWidthProbe(of: item.id)
+                }
             }
-            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry)
-            .transition(rowTransition)
+            .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry, enabled: !isOutgoing)
+            .transition(.identity)
         }
+    }
+
+    // MARK: Disclosure curtain
+
+    private func nextCurtainGeneration() -> UInt64 {
+        curtainGeneration += 1
+        return curtainGeneration
+    }
+
+    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 before the model update lands.
+    /// Wraps `send(action)` in a fresh `Transaction()` (`animation == nil`, `disablesAnimations == false`) to strip
+    /// `WestronUI.DisclosureCell`'s outer `.fold` animation from the model mutation while allowing `DisclosureGroup`'s
+    /// inner `.animation(chevronAnimation, value: list.isExpanded)` to animate the parent chevron cleanly.
+    private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
+        guard drag == nil && settling == nil else {
+            withTransaction(Transaction()) {
+                send(action)
+            }
+            return
+        }
+        let nextCurtain = ListsDisclosureCurtain.beginInteractiveToggle(
+            of: parentID,
+            expanding: expanding,
+            in: browsing.items,
+            maxItems: Self.eagerStackLimit,
+            nextGeneration: nextCurtainGeneration
+        )
+        pendingInteractiveToggle = InteractiveToggle(parentID: parentID, expanding: expanding)
+        setCurtainWithoutAnimation(nextCurtain)
+        withTransaction(Transaction()) {
+            send(action)
+        }
+    }
+
+    private func reconcileCurtain(
+        from oldItems: [TaskViewList.Model.Browsing.Item],
+        to newItems: [TaskViewList.Model.Browsing.Item]
+    ) {
+        if let pending = pendingInteractiveToggle {
+            pendingInteractiveToggle = nil
+            if ListsDisclosureCurtain.matchesInteractiveToggle(
+                from: oldItems, to: newItems, parentID: pending.parentID, expanding: pending.expanding
+            ) {
+                if let current = curtain, current.isExpanding,
+                   !ListsDisclosureCurtain.hasValidExpandedSlice(
+                       for: current.parentID, in: newItems, maxItems: Self.eagerStackLimit
+                   )
+                {
+                    setCurtainWithoutAnimation(nil)
+                }
+                return
+            }
+        }
+        let next = ListsDisclosureCurtain.reconcile(
+            from: oldItems,
+            to: newItems,
+            currentCurtain: curtain,
+            isDragging: drag != nil || settling != nil,
+            maxItems: Self.eagerStackLimit,
+            nextGeneration: nextCurtainGeneration
+        )
+        if next != curtain {
+            setCurtainWithoutAnimation(next)
+        }
+    }
+
+    private func setCurtainWithoutAnimation(_ next: ListsDisclosureCurtain?) {
+        let previousParentID = curtain?.parentID
+        curtainCleanupTask?.cancel()
+        curtainCleanupTask = nil
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            curtain = next
+            if let next {
+                if previousParentID != next.parentID {
+                    snapCurtainProgress = true
+                    curtainProgress = next.isExpanding ? 0 : 1
+                }
+            } else {
+                snapCurtainProgress = false
+                curtainProgress = 0
+                animatedCurtainGeneration = 0
+            }
+        }
+        guard let next else { return }
+        let token = next.generation
+        let fallbackDuration = ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: reduceMotion)
+        curtainCleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(fallbackDuration))
+            guard !Task.isCancelled else { return }
+            settleCurtain(generation: token)
+        }
+    }
+
+    private func animateCurtain(generation token: UInt64) {
+        guard let activeCurtain = curtain,
+              activeCurtain.generation == token,
+              animatedCurtainGeneration != token
+        else { return }
+        animatedCurtainGeneration = token
+        let expanded = activeCurtain.isExpanding
+        let animation = ListsDisclosureCurtain.curtainAnimation(reduceMotion: reduceMotion)
+        withAnimation(animation, completionCriteria: .removed) {
+            snapCurtainProgress = false
+            curtainProgress = expanded ? 1 : 0
+        } completion: {
+            settleCurtain(generation: token)
+        }
+    }
+
+    private func settleCurtain(generation token: UInt64) {
+        guard curtain?.generation == token else { return }
+        setCurtainWithoutAnimation(nil)
+    }
+
+    private func clearCurtainImmediately() {
+        pendingInteractiveToggle = nil
+        guard curtain != nil || curtainCleanupTask != nil else { return }
+        setCurtainWithoutAnimation(nil)
     }
 
     /// A row's second subview in `NaturalMinWidth`, which reports the row's natural width, with the tree's padding, for
@@ -592,6 +790,7 @@ struct ListsBrowsingView: View {
         switch phase {
         case .began:
             guard let next else { return }
+            clearCurtainImmediately()
             dragSession += 1
             dragSidewaysOffset = geometry.sidewaysOffset
             #if os(iOS)
@@ -775,7 +974,9 @@ private struct ListsBottomBar: View {
         static let trailingPrimary = "trailingPrimary"
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     @Namespace private var glassNamespace
 
     let bar: TaskViewList.Model.Browsing.BottomBar
@@ -918,22 +1119,42 @@ private extension View {
     /// Reports the grip's frame in the tree's coordinate space to the geometry the grip's immediate drag reads, where
     /// `ListRow` placed it: at the row's end or pinned in sight, mirrored right to left, or under the title at the
     /// accessibility text sizes. Each copy of the row reports its own, and a copy no longer laid out forgets it.
-    func reportsGripFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        modifier(ReportsCopyFrame(
-            space: space,
-            report: { geometry.reportGripFrame($0, of: id, copy: $1) },
-            remove: { geometry.removeGripFrame(of: id, copy: $0) }
-        ))
+    @ViewBuilder
+    func reportsGripFrame(
+        of id: ViewID,
+        in space: String,
+        to geometry: ListsBrowsingDrag.Geometry,
+        enabled: Bool = true
+    ) -> some View {
+        if enabled {
+            modifier(ReportsCopyFrame(
+                space: space,
+                report: { geometry.reportGripFrame($0, of: id, copy: $1) },
+                remove: { geometry.removeGripFrame(of: id, copy: $0) }
+            ))
+        } else {
+            self
+        }
     }
 
     /// Reports the row's frame in the tree's coordinate space to the geometry the drag and the scroll to a field read.
     /// Each view copy reports under its own `UUID` and forgets only itself on `.onDisappear`.
-    func reportsFrame(of id: ViewID, in space: String, to geometry: ListsBrowsingDrag.Geometry) -> some View {
-        modifier(ReportsCopyFrame(
-            space: space,
-            report: { geometry.reportFrame($0, of: id, copy: $1) },
-            remove: { geometry.removeFrame(of: id, copy: $0) }
-        ))
+    @ViewBuilder
+    func reportsFrame(
+        of id: ViewID,
+        in space: String,
+        to geometry: ListsBrowsingDrag.Geometry,
+        enabled: Bool = true
+    ) -> some View {
+        if enabled {
+            modifier(ReportsCopyFrame(
+                space: space,
+                report: { geometry.reportFrame($0, of: id, copy: $1) },
+                remove: { geometry.removeFrame(of: id, copy: $0) }
+            ))
+        } else {
+            self
+        }
     }
 
     /// Reports the live open slot's frame in the tree's coordinate space for anti-oscillation hit-testing.
@@ -1007,6 +1228,7 @@ struct ListsDragCard: View {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
                 }
+                .listRowNavigation()
             case .areaRow(let row):
                 WestronUI.ListRow(level: 0, guides: false) {
                     WestronUI.Rule(row.label)
@@ -1268,11 +1490,19 @@ private struct ListsBrowsingListItem: View {
     private let id: ViewID
     private let kind: Kind
     private let isDragging: Bool
+    private let reportsGeometry: Bool
     private let treeSpace: String
     private let geometry: ListsBrowsingDrag.Geometry
+    private let onToggleDisclosure: (ViewID, TaskViewList.UserAction, Bool) -> Void
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
+    #if !os(watchOS)
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    #endif
 
     /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
     /// their field pose while existing rows animate into the capsule from their resting text alignment.
@@ -1287,15 +1517,19 @@ private struct ListsBrowsingListItem: View {
         id: ViewID,
         kind: Kind,
         isDragging: Bool,
+        reportsGeometry: Bool,
         treeSpace: String,
         geometry: ListsBrowsingDrag.Geometry,
+        onToggleDisclosure: @escaping (ViewID, TaskViewList.UserAction, Bool) -> Void,
         send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.id = id
         self.kind = kind
         self.isDragging = isDragging
+        self.reportsGeometry = reportsGeometry
         self.treeSpace = treeSpace
         self.geometry = geometry
+        self.onToggleDisclosure = onToggleDisclosure
         self.send = send
         _sawRow = State(initialValue: !kind.isField)
         _exitedFromField = State(initialValue: kind.isField)
@@ -1333,7 +1567,7 @@ private struct ListsBrowsingListItem: View {
                     get: { list.isExpanded },
                     set: { expanded in
                         if expanded != list.isExpanded {
-                            send(toggleAction)
+                            onToggleDisclosure(id, toggleAction, expanded)
                         }
                     }
                 )
@@ -1342,6 +1576,7 @@ private struct ListsBrowsingListItem: View {
             } label: {
                 row(list)
             }
+            .animation(ListsDisclosureCurtain.chevronAnimation(reduceMotion: reduceMotion), value: list.isExpanded)
         } else {
             row(list)
         }
@@ -1363,6 +1598,7 @@ private struct ListsBrowsingListItem: View {
         }) {
             Text(list.title)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .padding(.vertical, curtainExtraVerticalPadding)
         } leading: {
             IconTile(list.icon)
                 .category(list.category)
@@ -1376,13 +1612,14 @@ private struct ListsBrowsingListItem: View {
                 } else if list.showsGrip {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
-                        .reportsGripFrame(of: id, in: treeSpace, to: geometry)
+                        .reportsGripFrame(of: id, in: treeSpace, to: geometry, enabled: reportsGeometry)
                         .transition(.opacity)
                 }
             }
             .animation(.fade, value: list.showsGrip)
             .animation(.fade, value: list.count)
         }
+        .listRowNavigation()
         .listRowAnimatesFromField(exitedFromField)
         .onAppear {
             if exitedFromField {
@@ -1412,6 +1649,7 @@ private struct ListsBrowsingAreaItem: View {
     private let areaPaddingVertical: CGFloat
     private let spacing: ListsRowSpacing
     private let isDragging: Bool
+    private let reportsGeometry: Bool
     private let treeSpace: String
     private let geometry: ListsBrowsingDrag.Geometry
     private let send: (TaskViewList.UserAction) -> Void
@@ -1425,6 +1663,7 @@ private struct ListsBrowsingAreaItem: View {
         areaPaddingVertical: CGFloat,
         spacing: ListsRowSpacing,
         isDragging: Bool,
+        reportsGeometry: Bool,
         treeSpace: String,
         geometry: ListsBrowsingDrag.Geometry,
         send: @escaping (TaskViewList.UserAction) -> Void
@@ -1435,6 +1674,7 @@ private struct ListsBrowsingAreaItem: View {
         self.areaPaddingVertical = areaPaddingVertical
         self.spacing = spacing
         self.isDragging = isDragging
+        self.reportsGeometry = reportsGeometry
         self.treeSpace = treeSpace
         self.geometry = geometry
         self.send = send
@@ -1497,9 +1737,517 @@ private struct ListsBrowsingAreaItem: View {
                 .foregroundStyle(.icon.tertiary)
                 .opacity(isExitPoseActive ? 0 : 1)
                 .animation(.fade, value: isExitPoseActive)
-                .reportsGripFrame(of: id, in: treeSpace, to: geometry)
+                .reportsGripFrame(of: id, in: treeSpace, to: geometry, enabled: reportsGeometry)
         }
         .listRowPinsTrailing(false)
+    }
+}
+
+/// Tracks a single-branch disclosure expand/collapse curtain animation over `ListsBrowsingView`'s flat item array
+/// without recursive SwiftUI view nesting (`docs/style.md`, "No recursion over data-shaped depth"; #289).
+struct ListsDisclosureCurtain: Equatable {
+    enum Direction: Equatable {
+        case expanding
+        case collapsing(outgoing: [TaskViewList.Model.Browsing.Item])
+    }
+
+    struct LayoutMetrics: Equatable {
+        let height: CGFloat
+        let rowOffsetsY: [CGFloat]
+    }
+
+    let parentID: ViewID
+    let direction: Direction
+    let generation: UInt64
+
+    var isExpanding: Bool {
+        switch direction {
+        case .expanding: true
+        case .collapsing: false
+        }
+    }
+
+    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's `.fold` spring under normal
+    /// motion and `nil` (instant chevron change) under Reduce Motion.
+    static func chevronAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .fold
+    }
+
+    /// Animation driving the curtain and lower-sibling rebound `progress`: westron's `.fold` spring under normal
+    /// motion for velocity-preserving mid-flight reversals, and `.fade` for opacity under Reduce Motion.
+    static func curtainAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .fade : .fold
+    }
+
+    /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
+    /// completion callbacks, composed strictly from westron transition tokens and longer than the full `.removed`
+    /// `motion.fold` settle tail.
+    static func fallbackSettleDuration(reduceMotion: Bool) -> Double {
+        reduceMotion
+            ? Westron.Transition.fade.duration
+            : Westron.Transition.fold.duration + Westron.Transition.reveal.duration
+    }
+
+    /// Computes curtain opacity from `progress`: linear under Reduce Motion, and full solid opacity (`1`) whenever
+    /// `progress > 0` under normal motion (`0` at `progress <= 0` to prevent subpixel bleed at zero height) so
+    /// continuous ancestor `border.guide` lines crossing the curtain never dim.
+    static func opacity(progress: CGFloat, reduceMotion: Bool) -> Double {
+        let clamped = min(max(progress, 0), 1)
+        if reduceMotion {
+            return Double(clamped)
+        }
+        return progress > 0 ? 1 : 0
+    }
+
+    /// Computes per-row top and bottom vertical padding added during the bouncy expand overshoot (`progress > 1`) so
+    /// child rows absorb the elastic bounce inside their own contiguous frames (`sum(rowHeights) == restFullHeight +
+    /// overshoot`) without opening vertical breaks in `ListRow`'s `border.guide` lines.
+    static func extraRowVerticalPadding(
+        progress: CGFloat,
+        rowCount: Int,
+        rowUnit: CGFloat,
+        reduceMotion: Bool
+    ) -> CGFloat {
+        guard !reduceMotion, progress > 1, rowCount > 0, rowUnit > 0 else { return 0 }
+        let clampedRows = min(max(rowCount, 3), 4)
+        let bounceSpan = CGFloat(clampedRows) * rowUnit
+        let overshoot = (progress - 1) * bounceSpan
+        return overshoot / CGFloat(rowCount * 2)
+    }
+
+    /// Computes clipped curtain height and per-row vertical drawer positions for a given interpolated `progress`.
+    /// For `progress <= 1`, rows glide downward by at most half of the first row's height so row 0 always emerges first
+    /// from `y = 0` and deeper rows emerge/tuck sequentially in strict hierarchical order at the bottom seam without
+    /// clipping above `y = 0`; for `progress > 1`, child rows already include `extraRowVerticalPadding` in their
+    /// measured heights, so `layoutMetrics` keeps rows strictly edge-to-edge contiguous with zero gaps in ancestor
+    /// `border.guide` lines; under Reduce Motion, height snaps immediately with zero vertical slide.
+    static func layoutMetrics(
+        rowHeights: [CGFloat],
+        progress: CGFloat,
+        isExpanded: Bool,
+        reduceMotion: Bool
+    ) -> LayoutMetrics {
+        guard !rowHeights.isEmpty else {
+            return LayoutMetrics(height: 0, rowOffsetsY: [])
+        }
+        var naturalOffsetsY: [CGFloat] = []
+        naturalOffsetsY.reserveCapacity(rowHeights.count)
+        var fullHeight: CGFloat = 0
+        for rowHeight in rowHeights {
+            naturalOffsetsY.append(fullHeight)
+            fullHeight += max(0, rowHeight)
+        }
+        if reduceMotion {
+            return LayoutMetrics(
+                height: isExpanded ? fullHeight : 0,
+                rowOffsetsY: naturalOffsetsY
+            )
+        }
+        if progress > 1 {
+            return LayoutMetrics(height: fullHeight, rowOffsetsY: naturalOffsetsY)
+        }
+        let firstHeight = max(0, rowHeights[0])
+        let pullTravel = min(fullHeight, firstHeight / 2)
+        let clampedProgress = max(0, progress)
+        let height = fullHeight * clampedProgress
+        let drawerShift = -(1 - clampedProgress) * pullTravel
+        var rowOffsetsY: [CGFloat] = []
+        rowOffsetsY.reserveCapacity(rowHeights.count)
+        for naturalY in naturalOffsetsY {
+            rowOffsetsY.append(naturalY + drawerShift)
+        }
+        return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY)
+    }
+
+    /// Iteratively collects the `.row` IDs appearing strictly after `.curtain` in `drawn` so only lower siblings receive
+    /// the collapse rebound cushion (`O(N)`, no recursion).
+    static func followerRowIDs<Row>(in drawn: [ListsBrowsingDrag.Drawn<Row>]) -> Set<ViewID> {
+        var result: Set<ViewID> = []
+        var seenCurtain = false
+        for entry in drawn {
+            switch entry {
+            case .curtain:
+                seenCurtain = true
+            case .row(let row):
+                if seenCurtain {
+                    result.insert(row.id)
+                }
+            case .slot:
+                break
+            }
+        }
+        return result
+    }
+
+    /// Computes the vertical spring rebound cushion applied to lower-sibling rows after a collapsing curtain crosses
+    /// zero (`progress < 0`), returning zero during expand/travel or under Reduce Motion.
+    static func followerOffsetY(progress: CGFloat, reboundSpan: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion, progress < 0 else { return 0 }
+        return progress * max(0, reboundSpan)
+    }
+
+    /// Iteratively finds the contiguous range of descendants immediately following `parentIndex` at `parentLevel`.
+    static func descendantRange(
+        of parentIndex: Int,
+        level parentLevel: Int,
+        in items: [TaskViewList.Model.Browsing.Item]
+    ) -> Range<Int> {
+        let start = parentIndex + 1
+        var end = start
+        while end < items.count {
+            switch items[end].kind {
+            case .area, .areaRow, .areaField:
+                return start..<end
+            case .list(let list):
+                if list.level <= parentLevel { return start..<end }
+            case .listField(let field):
+                if field.level <= parentLevel { return start..<end }
+            }
+            end += 1
+        }
+        return start..<end
+    }
+
+    /// Prepares a curtain synchronously before `send(toggleAction)` runs on an interactive chevron tap.
+    static func beginInteractiveToggle(
+        of parentID: ViewID,
+        expanding: Bool,
+        in items: [TaskViewList.Model.Browsing.Item],
+        maxItems: Int,
+        nextGeneration: () -> UInt64
+    ) -> ListsDisclosureCurtain? {
+        guard let parentIndex = items.firstIndex(where: { $0.id == parentID }),
+              case .list(let parent) = items[parentIndex].kind
+        else { return nil }
+        if expanding {
+            return ListsDisclosureCurtain(
+                parentID: parentID,
+                direction: .expanding,
+                generation: nextGeneration()
+            )
+        }
+        let range = descendantRange(of: parentIndex, level: parent.level, in: items)
+        guard !range.isEmpty, range.count <= maxItems, !containsActiveField(items[range]) else { return nil }
+        return ListsDisclosureCurtain(
+            parentID: parentID,
+            direction: .collapsing(outgoing: Array(items[range])),
+            generation: nextGeneration()
+        )
+    }
+
+    /// Whether `previous → current` matches the single interactive toggle already prepared for `parentID`.
+    static func matchesInteractiveToggle(
+        from previous: [TaskViewList.Model.Browsing.Item],
+        to current: [TaskViewList.Model.Browsing.Item],
+        parentID: ViewID,
+        expanding: Bool
+    ) -> Bool {
+        guard let toggle = singleBranchToggle(from: previous, to: current) else { return false }
+        return toggle.parentID == parentID && toggle.isExpanding == expanding
+    }
+
+    /// Whether an expanding parent's live descendant slice in `items` is non-empty, within `maxItems`, and holds no
+    /// active rename field (which must keep top-level `.row(id)` identity for `scrollTo` and focus stability).
+    static func hasValidExpandedSlice(
+        for parentID: ViewID,
+        in items: [TaskViewList.Model.Browsing.Item],
+        maxItems: Int
+    ) -> Bool {
+        guard let parentIndex = items.firstIndex(where: { $0.id == parentID }),
+              case .list(let parent) = items[parentIndex].kind,
+              parent.isExpanded
+        else { return false }
+        let range = descendantRange(of: parentIndex, level: parent.level, in: items)
+        return !range.isEmpty && range.count <= maxItems && !containsActiveField(items[range])
+    }
+
+    /// Iteratively reconciles the active curtain across a `previous → current` update of `browsing.items`.
+    static func reconcile(
+        from previous: [TaskViewList.Model.Browsing.Item],
+        to current: [TaskViewList.Model.Browsing.Item],
+        currentCurtain: ListsDisclosureCurtain?,
+        isDragging: Bool,
+        maxItems: Int,
+        nextGeneration: () -> UInt64
+    ) -> ListsDisclosureCurtain? {
+        guard !isDragging else { return nil }
+        if let toggle = singleBranchToggle(from: previous, to: current) {
+            if toggle.isExpanding {
+                let range = descendantRange(of: toggle.currentIndex, level: toggle.currentLevel, in: current)
+                guard !range.isEmpty, range.count <= maxItems, !containsActiveField(current[range]) else { return nil }
+                return ListsDisclosureCurtain(
+                    parentID: toggle.parentID,
+                    direction: .expanding,
+                    generation: nextGeneration()
+                )
+            } else {
+                let range = descendantRange(of: toggle.previousIndex, level: toggle.previousLevel, in: previous)
+                guard !range.isEmpty, range.count <= maxItems, !containsActiveField(previous[range]) else { return nil }
+                return ListsDisclosureCurtain(
+                    parentID: toggle.parentID,
+                    direction: .collapsing(outgoing: Array(previous[range])),
+                    generation: nextGeneration()
+                )
+            }
+        }
+        guard let currentCurtain else { return nil }
+        guard let parentIndex = current.firstIndex(where: { $0.id == currentCurtain.parentID }),
+              case .list(let parent) = current[parentIndex].kind
+        else { return nil }
+        let modeChanged = previous.first(where: { $0.id == currentCurtain.parentID }).map { prevItem in
+            if case .list(let prevParent) = prevItem.kind { return prevParent.showsGrip != parent.showsGrip }
+            return true
+        } ?? true
+        guard !modeChanged else { return nil }
+        switch currentCurtain.direction {
+        case .expanding:
+            guard parent.isExpanded else { return nil }
+            let range = descendantRange(of: parentIndex, level: parent.level, in: current)
+            guard !range.isEmpty, range.count <= maxItems, !containsActiveField(current[range]) else { return nil }
+            return currentCurtain
+        case .collapsing(let outgoing):
+            guard !parent.isExpanded else { return nil }
+            let visibleIDs = Set(current.map(\.id))
+            guard !outgoing.contains(where: { visibleIDs.contains($0.id) }) else { return nil }
+            return currentCurtain
+        }
+    }
+
+    /// Partitions `items` iteratively into flat rows plus one `.curtain` slot directly beneath `parentID`.
+    func drawn(
+        in items: [TaskViewList.Model.Browsing.Item]
+    ) -> [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] {
+        guard let parentIndex = items.firstIndex(where: { $0.id == parentID }),
+              case .list(let parent) = items[parentIndex].kind
+        else {
+            return items.map { .row($0) }
+        }
+        switch direction {
+        case .expanding:
+            guard parent.isExpanded else { return items.map { .row($0) } }
+            let range = Self.descendantRange(of: parentIndex, level: parent.level, in: items)
+            guard !range.isEmpty else { return items.map { .row($0) } }
+            var result: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] = []
+            result.reserveCapacity(items.count - range.count + 1)
+            for index in 0...parentIndex {
+                result.append(.row(items[index]))
+            }
+            result.append(.curtain(parentID: parentID, items: Array(items[range]), isExpanding: true))
+            for index in range.upperBound..<items.count {
+                result.append(.row(items[index]))
+            }
+            return result
+        case .collapsing(let outgoing):
+            guard !parent.isExpanded, !outgoing.isEmpty else { return items.map { .row($0) } }
+            var result: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] = []
+            result.reserveCapacity(items.count + 1)
+            for index in 0...parentIndex {
+                result.append(.row(items[index]))
+            }
+            result.append(.curtain(parentID: parentID, items: outgoing, isExpanding: false))
+            for index in (parentIndex + 1)..<items.count {
+                result.append(.row(items[index]))
+            }
+            return result
+        }
+    }
+
+    private static func containsActiveField(_ slice: ArraySlice<TaskViewList.Model.Browsing.Item>) -> Bool {
+        slice.contains { item in
+            switch item.kind {
+            case .listField, .areaField:
+                true
+            case .list, .area, .areaRow:
+                false
+            }
+        }
+    }
+
+    private struct BranchToggle {
+        let parentID: ViewID
+        let isExpanding: Bool
+        let previousIndex: Int
+        let previousLevel: Int
+        let currentIndex: Int
+        let currentLevel: Int
+    }
+
+    /// Detects a single `.list` item whose `isExpanded` flag flipped between `previous` and `current` in O(N).
+    private static func singleBranchToggle(
+        from previous: [TaskViewList.Model.Browsing.Item],
+        to current: [TaskViewList.Model.Browsing.Item]
+    ) -> BranchToggle? {
+        var previousLists: [ViewID: (index: Int, level: Int, isExpanded: Bool)] = [:]
+        previousLists.reserveCapacity(previous.count)
+        for (index, item) in previous.enumerated() {
+            if case .list(let list) = item.kind {
+                previousLists[item.id] = (index, list.level, list.isExpanded)
+            }
+        }
+        var found: BranchToggle?
+        for (index, item) in current.enumerated() {
+            guard case .list(let list) = item.kind,
+                  let prev = previousLists[item.id],
+                  prev.isExpanded != list.isExpanded
+            else { continue }
+            if found != nil { return nil }
+            found = BranchToggle(
+                parentID: item.id,
+                isExpanding: list.isExpanded,
+                previousIndex: prev.index,
+                previousLevel: prev.level,
+                currentIndex: index,
+                currentLevel: list.level
+            )
+        }
+        return found
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var listsCurtainRowExtraVerticalPadding: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    @Entry var listsReduceMotionOverride: Bool? = nil
+}
+
+/// Clipped subtree curtain container rendered directly beneath an expanding or collapsing branch parent (#289).
+private struct SubtreeCurtain<Content: View>: View, Animatable {
+    nonisolated var progress: CGFloat
+    let generation: UInt64
+    let itemCount: Int
+    let bounceRowUnit: CGFloat
+    let isExpanded: Bool
+    let reduceMotion: Bool
+    let onReadyToAnimate: (UInt64) -> Void
+    let content: Content
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    init(
+        progress: CGFloat,
+        generation: UInt64,
+        itemCount: Int,
+        bounceRowUnit: CGFloat,
+        isExpanded: Bool,
+        reduceMotion: Bool,
+        onReadyToAnimate: @escaping (UInt64) -> Void,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.progress = progress
+        self.generation = generation
+        self.itemCount = itemCount
+        self.bounceRowUnit = bounceRowUnit
+        self.isExpanded = isExpanded
+        self.reduceMotion = reduceMotion
+        self.onReadyToAnimate = onReadyToAnimate
+        self.content = content()
+    }
+
+    var body: some View {
+        let extraVerticalPadding = ListsDisclosureCurtain.extraRowVerticalPadding(
+            progress: progress,
+            rowCount: itemCount,
+            rowUnit: bounceRowUnit,
+            reduceMotion: reduceMotion
+        )
+        SubtreeCurtainLayout(
+            progress: progress,
+            isExpanded: isExpanded,
+            reduceMotion: reduceMotion
+        ) {
+            content
+                .environment(\.listsCurtainRowExtraVerticalPadding, extraVerticalPadding)
+                .transaction { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
+        }
+        .clipped()
+        .opacity(ListsDisclosureCurtain.opacity(progress: progress, reduceMotion: reduceMotion))
+        .onAppear {
+            onReadyToAnimate(generation)
+        }
+        .onChange(of: generation) { _, newGeneration in
+            onReadyToAnimate(newGeneration)
+        }
+    }
+}
+
+/// Applies the upward spring rebound cushion to rows strictly below a collapsing curtain when `progress < 0` (#289).
+private struct SubtreeFollowerModifier: ViewModifier, Animatable {
+    nonisolated var progress: CGFloat
+    let reboundSpan: CGFloat
+    let reduceMotion: Bool
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let offsetY = ListsDisclosureCurtain.followerOffsetY(
+            progress: progress,
+            reboundSpan: reboundSpan,
+            reduceMotion: reduceMotion
+        )
+        content.offset(y: offsetY)
+    }
+}
+
+private struct SubtreeCurtainLayout: Layout {
+    let progress: CGFloat
+    let isExpanded: Bool
+    let reduceMotion: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        var rowHeights: [CGFloat] = []
+        rowHeights.reserveCapacity(subviews.count)
+        var maxWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            rowHeights.append(size.height)
+            if size.width > maxWidth {
+                maxWidth = size.width
+            }
+        }
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights,
+            progress: progress,
+            isExpanded: isExpanded,
+            reduceMotion: reduceMotion
+        )
+        let width = isExpanded ? maxWidth : (proposal.width ?? maxWidth)
+        return CGSize(width: width, height: metrics.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var rowHeights: [CGFloat] = []
+        rowHeights.reserveCapacity(subviews.count)
+        for subview in subviews {
+            rowHeights.append(subview.sizeThatFits(childProposal).height)
+        }
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights,
+            progress: progress,
+            isExpanded: isExpanded,
+            reduceMotion: reduceMotion
+        )
+        for index in subviews.indices {
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + metrics.rowOffsetsY[index]),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: rowHeights[index])
+            )
+        }
     }
 }
 

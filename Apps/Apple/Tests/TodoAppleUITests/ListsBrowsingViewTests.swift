@@ -6,6 +6,7 @@ import SwiftUI
 import TaskViewListFeature
 import Testing
 import TodoCore
+import WestronUI
 @testable import TodoAppleUI
 
 private func makeBrowsingStore() throws -> Store {
@@ -772,13 +773,1043 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: nil) == .none)
 }
 
+/// `ListsDisclosureCurtain` iteratively detects single-branch collapse and expand transitions, captures the outgoing
+/// descendant slice on collapse, preserves parent curtain identity on mid-flight reversal, settles cleanly when a
+/// different branch toggles or a drag starts, respects `maxItems` for pathological deep chains, and computes exact
+/// curtain geometry for both normal motion and Reduce Motion (#289).
+@MainActor
+@Test func listsDisclosureCurtainDetectsCollapseExpandMidFlightReversalAndReduceMotion() throws {
+    let store = try makeBrowsingStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let core = try store.createView(NewTaskView(title: "Core", parent: projects, color: .blue, icon: "list"))
+    let design = try store.createView(NewTaskView(title: "Design", parent: projects, color: .violet, icon: "wrench"))
+    let icons = try store.createView(NewTaskView(title: "Icons", parent: design, color: .violet, icon: "star"))
+    let archive = try store.createView(NewTaskView(title: "Archive", parent: work, color: .green, icon: "hourglass"))
+    let q4 = try store.createView(NewTaskView(title: "2025 Q4", parent: archive, color: .green, icon: "list"))
+    let spare = try store.createView(NewTaskView(title: "Spare"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    let initialItems = module.model.browsing.items
+
+    // 1. Collapse Projects: captures contiguous descendant slice [Core, Design, Icons] (stopping before Archive).
+    _ = module.send(.action(.disclosureTapped(projects)))
+    let collapsedItems = module.model.browsing.items
+    let collapsing = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: initialItems, to: collapsedItems, currentCurtain: nil, isDragging: false, maxItems: 100,
+            nextGeneration: nextGen
+        ),
+        "collapsing Projects produced no curtain"
+    )
+    #expect(collapsing.parentID == projects)
+    #expect(!collapsing.isExpanding)
+    guard case .collapsing(let outgoing) = collapsing.direction else {
+        Issue.record("expected .collapsing direction, got \(collapsing.direction)")
+        return
+    }
+    #expect(outgoing.map(\.id) == [core, design, icons])
+
+    // Display entries place the collapsing curtain directly beneath Projects and before Archive, with no duplicates.
+    let collapsedEntries = collapsing.drawn(in: collapsedItems)
+    let projectsIndex = try #require(collapsedEntries.firstIndex { $0.id == .row(projects) })
+    let curtainIndex = try #require(collapsedEntries.firstIndex { $0.id == .curtain(projects) })
+    let archiveIndex = try #require(collapsedEntries.firstIndex { $0.id == .row(archive) })
+    #expect(curtainIndex == projectsIndex + 1)
+    #expect(archiveIndex == curtainIndex + 1)
+    if case .curtain(let parentID, let items, let isExpanding) = collapsedEntries[curtainIndex] {
+        #expect(parentID == projects)
+        #expect(items.map(\.id) == [core, design, icons])
+        #expect(!isExpanding)
+    } else {
+        Issue.record("expected .curtain entry after Projects")
+    }
+
+    // 2. Non-toggle update (selecting Spare) while Projects is still mid-collapse keeps the closing curtain alive.
+    _ = module.send(.action(.rowSelected(spare)))
+    let selectedWhileCollapsing = module.model.browsing.items
+    let keptCollapsing = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: collapsedItems, to: selectedWhileCollapsing, currentCurtain: collapsing, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ),
+        "selecting an unrelated row cleared the in-flight collapsing curtain"
+    )
+    #expect(keptCollapsing == collapsing)
+
+    // 3. Mid-flight reversal: re-expanding Projects flips the same parentID curtain to .expanding with live slice.
+    _ = module.send(.action(.disclosureTapped(projects)))
+    let reExpandedItems = module.model.browsing.items
+    let expanding = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: selectedWhileCollapsing, to: reExpandedItems, currentCurtain: keptCollapsing, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ),
+        "mid-flight re-expand produced no curtain"
+    )
+    #expect(expanding.parentID == projects)
+    #expect(expanding.isExpanding)
+    #expect(expanding.generation > keptCollapsing.generation)
+    let expandedEntries = expanding.drawn(in: reExpandedItems)
+    let expandedCurtainIndex = try #require(expandedEntries.firstIndex { $0.id == .curtain(projects) })
+    if case .curtain(let parentID, let items, let isExpanding) = expandedEntries[expandedCurtainIndex] {
+        #expect(parentID == projects)
+        #expect(items.map(\.id) == [core, design, icons])
+        #expect(isExpanding)
+    } else {
+        Issue.record("expected .curtain entry for expanding Projects")
+    }
+    // Live descendants must NOT also appear as duplicate flat rows outside the curtain.
+    #expect(!expandedEntries.contains { $0.id == .row(core) || $0.id == .row(design) || $0.id == .row(icons) })
+
+    // 4. Mid-flight re-collapse: collapsing Projects while mid-expand hands live slice back to .collapsing.
+    _ = module.send(.action(.disclosureTapped(projects)))
+    let reCollapsedItems = module.model.browsing.items
+    let reCollapsing = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: reExpandedItems, to: reCollapsedItems, currentCurtain: expanding, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    #expect(reCollapsing.parentID == projects)
+    #expect(!reCollapsing.isExpanding)
+    #expect(reCollapsing.generation > expanding.generation)
+
+    // 5. Different branch toggles (Archive collapses while Projects curtain is active): settles Projects, animates Archive.
+    _ = module.send(.action(.disclosureTapped(archive)))
+    let archiveCollapsedItems = module.model.browsing.items
+    let archiveCurtain = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: reCollapsedItems, to: archiveCollapsedItems, currentCurtain: reCollapsing, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    #expect(archiveCurtain.parentID == archive)
+    guard case .collapsing(let archiveOutgoing) = archiveCurtain.direction else {
+        Issue.record("expected Archive .collapsing")
+        return
+    }
+    #expect(archiveOutgoing.map(\.id) == [q4])
+
+    // 6. Dragging immediately clears any active curtain; maxItems cap skips oversized chains.
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: initialItems, to: collapsedItems, currentCurtain: archiveCurtain, isDragging: true,
+            maxItems: 100, nextGeneration: nextGen
+        ) == nil
+    )
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: initialItems, to: collapsedItems, currentCurtain: nil, isDragging: false,
+            maxItems: 2, nextGeneration: nextGen
+        ) == nil,
+        "slice larger than maxItems must stay flat instead of mounting an eager curtain"
+    )
+
+    // 7. Curtain layout metrics and opacity: half-first-row top-down drawer glide (0...1), solid opacity whenever
+    //    `progress > 0` under normal motion (linear under Reduce Motion), elastic accordion overshoot (> 1, span
+    //    clamped to 3...4 rows), collapse undershoot (< 0), empty slice, and Reduce Motion fallback.
+    #expect(ListsDisclosureCurtain.opacity(progress: -0.05, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.001, reduceMotion: false) == 1)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.25, reduceMotion: false) == 1)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.5, reduceMotion: false) == 1)
+    #expect(ListsDisclosureCurtain.opacity(progress: 1.05, reduceMotion: false) == 1)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0, reduceMotion: true) == 0)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.25, reduceMotion: true) == 0.25)
+    #expect(ListsDisclosureCurtain.opacity(progress: 0.5, reduceMotion: true) == 0.5)
+    #expect(ListsDisclosureCurtain.opacity(progress: 1.05, reduceMotion: true) == 1)
+
+    let emptyNormal = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: [], progress: 0.25, isExpanded: true, reduceMotion: false
+    )
+    #expect(emptyNormal == .init(height: 0, rowOffsetsY: []))
+    let emptyReduced = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: [], progress: 0.25, isExpanded: true, reduceMotion: true
+    )
+    #expect(emptyReduced == .init(height: 0, rowOffsetsY: []))
+
+    let threeRows: [CGFloat] = [48, 48, 48]
+    let closed = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0, isExpanded: false, reduceMotion: false
+    )
+    #expect(closed == .init(height: 0, rowOffsetsY: [-24, 24, 72]))
+
+    let quarter = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.25, isExpanded: true, reduceMotion: false
+    )
+    #expect(quarter == .init(height: 36, rowOffsetsY: [-18, 30, 78]))
+    #expect(quarter.rowOffsetsY[0] <= 0 && quarter.rowOffsetsY[0] >= -threeRows[0] / 2)
+    #expect(quarter.rowOffsetsY[2] + threeRows[2] >= quarter.height)
+
+    let mid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.5, isExpanded: true, reduceMotion: false
+    )
+    #expect(mid == .init(height: 72, rowOffsetsY: [-12, 36, 84]))
+    #expect(mid.rowOffsetsY[1] >= threeRows[0] / 2, "deeper rows never clip above y = 0")
+    #expect(abs((mid.rowOffsetsY[1] - mid.rowOffsetsY[0]) - threeRows[0]) < 0.01, "adjacent rows never overlap")
+    #expect(abs((mid.rowOffsetsY[2] - mid.rowOffsetsY[1]) - threeRows[1]) < 0.01, "adjacent rows never overlap")
+    #expect(mid.rowOffsetsY[2] + threeRows[2] >= mid.height, "rows cover the full curtain height with zero gap")
+
+    let undershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: -0.05, isExpanded: false, reduceMotion: false
+    )
+    #expect(undershoot == .init(height: 0, rowOffsetsY: [-24, 24, 72]))
+
+    let sixRows: [CGFloat] = [48, 48, 48, 48, 48, 48]
+    let sixMid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: sixRows, progress: 0.5, isExpanded: true, reduceMotion: false
+    )
+    #expect(abs(sixMid.height - 144) < 0.01)
+    #expect(
+        sixMid.rowOffsetsY == [-12, 36, 84, 132, 180, 228],
+        "6-row folder glides top-down by firstHeight / 2 so row 0 emerges first and rows 1...5 never clip at y = 0"
+    )
+    #expect(sixMid.rowOffsetsY[5] + sixRows[5] >= sixMid.height)
+
+    let tenRows = Array(repeating: CGFloat(48), count: 10)
+    let tenMid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: tenRows, progress: 0.5, isExpanded: true, reduceMotion: false
+    )
+    #expect(abs(tenMid.height - 240) < 0.01)
+    #expect(
+        tenMid.rowOffsetsY == [-12, 36, 84, 132, 180, 228, 276, 324, 372, 420],
+        "pullTravel stays capped at firstHeight / 2 for tall folders without row overlap or top-seam clipping"
+    )
+
+    // 7b. Contiguous elastic row vertical padding at overshoot (`progress > 1`): zero at `progress <= 1`, under Reduce
+    //     Motion, or for empty/non-positive inputs; exact `overshoot / (2 * K)` for 1-row, 3-row, and 6-row slices so
+    //     `sum(stretchedRowHeights) == restFullHeight + overshoot` while `layoutMetrics` keeps 0.000 pt gaps.
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: -0.05, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 0, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 0.5, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 3, rowUnit: 50, reduceMotion: true) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 0, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 3, rowUnit: 0, reduceMotion: false) == 0)
+
+    let overshootProgress: CGFloat = 1.05
+    let rowUnit: CGFloat = 50
+    let restRowHeight: CGFloat = 48
+    let overshootCases: [(rowCount: Int, expectedOvershoot: CGFloat)] = [
+        (1, 0.05 * 3 * rowUnit),
+        (3, 0.05 * 3 * rowUnit),
+        (6, 0.05 * 4 * rowUnit),
+    ]
+    for (rowCount, expectedOvershoot) in overshootCases {
+        let extra = ListsDisclosureCurtain.extraRowVerticalPadding(
+            progress: overshootProgress, rowCount: rowCount, rowUnit: rowUnit, reduceMotion: false
+        )
+        let expectedExtra = expectedOvershoot / CGFloat(rowCount * 2)
+        #expect(abs(extra - expectedExtra) < 0.0001)
+        let stretchedHeights = Array(repeating: restRowHeight + extra * 2, count: rowCount)
+        let restFullHeight = restRowHeight * CGFloat(rowCount)
+        #expect(abs(stretchedHeights.reduce(0, +) - (restFullHeight + expectedOvershoot)) < 0.001)
+
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: stretchedHeights, progress: overshootProgress, isExpanded: true, reduceMotion: false
+        )
+        #expect(metrics.rowOffsetsY.count == rowCount)
+        #expect(metrics.rowOffsetsY[0] == 0, "first child stays flush with parent bottom edge (0 pt guide gap)")
+        for index in 0..<(rowCount - 1) {
+            let delta = metrics.rowOffsetsY[index + 1] - metrics.rowOffsetsY[index]
+            #expect(abs(delta - stretchedHeights[index]) < 0.0001, "adjacent children stay contiguous (0 pt guide gap)")
+        }
+        #expect(abs(metrics.height - stretchedHeights.reduce(0, +)) < 0.0001)
+        #expect(abs((metrics.rowOffsetsY[rowCount - 1] + stretchedHeights[rowCount - 1]) - metrics.height) < 0.0001)
+    }
+
+    let reducedExpandStart = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0, isExpanded: true, reduceMotion: true
+    )
+    #expect(reducedExpandStart == .init(height: 144, rowOffsetsY: [0, 48, 96]))
+
+    let reducedCollapseMid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.5, isExpanded: false, reduceMotion: true
+    )
+    #expect(reducedCollapseMid == .init(height: 0, rowOffsetsY: [0, 48, 96]))
+
+    let reducedOvershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 1.05, isExpanded: true, reduceMotion: true
+    )
+    #expect(reducedOvershoot == .init(height: 144, rowOffsetsY: [0, 48, 96]))
+
+    // 8. Follower row selection and upward collapse cushion: only rows strictly below `.curtain`, active only for
+    //    `progress < 0` under normal motion.
+    let flatEntries: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] = initialItems.map { .row($0) }
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: flatEntries).isEmpty)
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: collapsedEntries) == Set([archive, q4, spare]))
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: expandedEntries) == Set([archive, q4, spare]))
+
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0.5, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 1.05, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(
+        abs(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: false) + 4.6)
+            < 0.001
+    )
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: true) == 0)
+
+    // 9. Animation and fallback settle selection: westron's `.fold` spring under normal motion, instant height + `.fade`
+    //    opacity under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
+    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: true) == nil)
+    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: false) == .fold)
+    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: true) == .fade)
+    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: false) == .fold)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: true) - 0.2) < 0.001)
+}
+
+/// Collapsing a branch in `ListsBrowsingView` removes its departed descendants from `geometry.frames` without letting
+/// outgoing collapsing snapshot rows pollute live geometry or horizontal `naturalRowWidths`, moves lower siblings right
+/// beneath the collapsed parent, and re-expanding restores live child frames in order (#289).
+@MainActor
+@Test func listsBrowsingViewCollapseCurtainDoesNotPolluteGeometryOrNaturalWidths() throws {
+    let store = try makeBrowsingStore()
+    let project = try store.createView(NewTaskView(title: "Project", color: .indigo, icon: "folder"))
+    let core = try store.createView(NewTaskView(title: "Core", parent: project, color: .blue, icon: "list"))
+    let design = try store.createView(
+        NewTaskView(
+            title: "Design system with a long enough title to widen the horizontal tree",
+            parent: project, color: .violet, icon: "wrench"
+        )
+    )
+    let spare = try store.createView(NewTaskView(title: "Spare", color: .orange, icon: "house"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let projectExpanded = try #require(geometry.frames[project], "Project reported its frame")
+    let coreExpanded = try #require(geometry.frames[core], "Core reported its frame")
+    let designExpanded = try #require(geometry.frames[design], "Design reported its frame")
+    let spareExpanded = try #require(geometry.frames[spare], "Spare reported its frame")
+    #expect(coreExpanded.minY >= projectExpanded.maxY - 1)
+    #expect(designExpanded.minY >= coreExpanded.maxY - 1)
+    #expect(spareExpanded.minY >= designExpanded.maxY - 1)
+
+    // Collapse Project: outgoing curtain rows must not keep stale entries in geometry.frames or widen the scroll view.
+    harness.send(.disclosureTapped(project))
+    harness.pump()
+    #expect(geometry.frames[core] == nil, "collapsing Core leaked a frame into geometry while curtain was active")
+    #expect(geometry.frames[design] == nil, "collapsing Design leaked a frame into geometry while curtain was active")
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(geometry.frames[core] == nil, "collapsing Core leaked a frame into geometry after curtain settled")
+    #expect(geometry.frames[design] == nil, "collapsing Design leaked a frame into geometry after curtain settled")
+    let projectCollapsed = try #require(geometry.frames[project])
+    let spareCollapsed = try #require(geometry.frames[spare])
+    #expect(
+        abs(spareCollapsed.minY - projectCollapsed.maxY) <= 2,
+        "Spare (\(spareCollapsed.minY)) did not settle directly below Project (\(projectCollapsed.maxY))"
+    )
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    let document = try #require(scrollView.documentView, "NSScrollView has a documentView")
+    #expect(abs(document.frame.width - 392) <= 1, "collapsed wide branch kept scroll document wide at \(document.frame.width)")
+
+    // Re-expand Project: live children return with accurate frames in order above Spare.
+    harness.send(.disclosureTapped(project))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let coreBack = try #require(geometry.frames[core], "re-expanded Core reported no frame")
+    let designBack = try #require(geometry.frames[design], "re-expanded Design reported no frame")
+    let spareBack = try #require(geometry.frames[spare], "Spare reported no frame after re-expand")
+    #expect(coreBack.minY >= projectCollapsed.maxY - 1)
+    #expect(designBack.minY >= coreBack.maxY - 1)
+    #expect(spareBack.minY >= designBack.maxY - 1)
+}
+
+/// Deep 4-level hierarchy (`Today` [level 0] → `Trash` [level 1] → `Logbook` [level 2] → `Upcoming` [level 3] + area
+/// `JEJSJSBS` below) in `NSHostingView`: interactively clicking `Logbook`'s real `DisclosureGroup` chevron exercises
+/// `toggleDisclosure`, verifies Frame 0 of collapse (no outgoing geometry leak) and Frame 0 of expand from collapsed
+/// idle (`SubtreeCurtain` commits at `progress == 0` before animating via `.onAppear`), and verifies mid-flight
+/// reversals on the same `parentID` via `.onChange(of: generation)` all settle cleanly (#289).
+@MainActor
+@Test func listsBrowsingViewDeepHierarchyExpandFromIdleAndMidFlightReversal() throws {
+    let store = try makeBrowsingStore()
+    let today = try store.createView(NewTaskView(title: "Today", color: .blue, icon: "star"))
+    let trash = try store.createView(NewTaskView(title: "Trash", parent: today, color: .indigo, icon: "trash"))
+    let logbook = try store.createView(NewTaskView(title: "Logbook", parent: trash, color: .green, icon: "book"))
+    let upcoming = try store.createView(NewTaskView(title: "Upcoming", parent: logbook, color: .orange, icon: "calendar"))
+    let area = try store.createView(NewTaskView(title: "JEJSJSBS", kind: .area))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let todayExpanded = try #require(geometry.frames[today])
+    let trashExpanded = try #require(geometry.frames[trash])
+    let logbookExpanded = try #require(geometry.frames[logbook])
+    let upcomingExpanded = try #require(geometry.frames[upcoming])
+    let areaExpanded = try #require(geometry.frames[area])
+    #expect(abs(trashExpanded.minY - todayExpanded.maxY) <= 1)
+    #expect(abs(logbookExpanded.minY - trashExpanded.maxY) <= 1)
+    #expect(abs(upcomingExpanded.minY - logbookExpanded.maxY) <= 1)
+    #expect(areaExpanded.minY > upcomingExpanded.maxY)
+    #expect(harness.isExpanded(of: logbook) == true)
+
+    // 1. Interactively click Logbook's disclosure chevron to collapse: Frame 0 clears outgoing geometry immediately,
+    //    then settling brings JEJSJSBS cleanly beneath Logbook.
+    harness.clickDisclosure(of: logbookExpanded)
+    #expect(harness.isExpanded(of: logbook) == false, "clicking Logbook chevron did not collapse via toggleDisclosure")
+    harness.layoutImmediate()
+    #expect(geometry.frames[upcoming] == nil, "collapsing Upcoming leaked a frame on Frame 0")
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(geometry.frames[upcoming] == nil, "collapsed Upcoming leaked a frame after settle")
+    let logbookCollapsed = try #require(geometry.frames[logbook])
+    let areaCollapsed = try #require(geometry.frames[area])
+    #expect(
+        abs((areaExpanded.minY - areaCollapsed.minY) - upcomingExpanded.height) <= 2,
+        "area did not rise by Upcoming's height after Logbook collapsed"
+    )
+
+    // 2. Interactively click Logbook's disclosure chevron to expand from collapsed idle: Frame 0 must mount
+    //    SubtreeCurtain at progress == 0 (curtain height 0, area still at collapsed Y before animating), then settle
+    //    with Upcoming and JEJSJSBS at their resting frames.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true, "clicking Logbook chevron did not expand via toggleDisclosure")
+    harness.layoutImmediate()
+    let areaExpandFrame0 = try #require(geometry.frames[area])
+    #expect(
+        abs(areaExpandFrame0.minY - areaCollapsed.minY) <= 2,
+        "expand from idle skipped Frame 0 at progress == 0: area jumped from \(areaCollapsed.minY) to \(areaExpandFrame0.minY)"
+    )
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let upcomingAfterExpand = try #require(geometry.frames[upcoming], "expanded Upcoming reported no frame")
+    let areaAfterExpand = try #require(geometry.frames[area])
+    #expect(abs(upcomingAfterExpand.minY - logbookCollapsed.maxY) <= 1)
+    #expect(abs(upcomingAfterExpand.height - upcomingExpanded.height) <= 1)
+    #expect(abs(areaAfterExpand.minY - areaExpanded.minY) <= 2)
+
+    // 3. Interactive mid-flight reversal from expanded: collapse -> reverse back to expand -> settle.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
+    harness.pump()
+    harness.pump()
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let upcomingAfterReExpand = try #require(geometry.frames[upcoming], "Upcoming missing after mid-flight re-expand")
+    let areaAfterReExpand = try #require(geometry.frames[area])
+    #expect(abs(upcomingAfterReExpand.minY - logbookCollapsed.maxY) <= 1)
+    #expect(abs(upcomingAfterReExpand.height - upcomingExpanded.height) <= 1)
+    #expect(abs(areaAfterReExpand.minY - areaExpanded.minY) <= 2)
+
+    // 4. Interactive mid-flight reversal from collapsed idle: collapse -> settle -> expand -> reverse -> settle.
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
+    harness.pump()
+    harness.pump()
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == false)
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(geometry.frames[upcoming] == nil, "Upcoming leaked a frame after mid-flight re-collapse")
+    let areaAfterReCollapse = try #require(geometry.frames[area])
+    #expect(abs(areaAfterReCollapse.minY - areaCollapsed.minY) <= 2)
+
+    // 5. Reduce Motion: expanding from collapsed idle jumps Frame 0 directly to fullHeight.
+    harness.setReduceMotion(true)
+    harness.pump()
+    harness.clickDisclosure(of: logbookCollapsed)
+    #expect(harness.isExpanded(of: logbook) == true)
+    harness.layoutImmediate()
+    let areaReducedExpandFrame0 = try #require(geometry.frames[area])
+    #expect(
+        abs(areaReducedExpandFrame0.minY - areaExpanded.minY) <= 2,
+        "reduceMotion == true did not jump Frame 0 expand directly to fullHeight: area at \(areaReducedExpandFrame0.minY) vs \(areaExpanded.minY)"
+    )
+}
+
+/// Deep 6-level hierarchy reproducing the owner's nested-branch & lower-sibling disclosure recording (#289):
+/// `Today` (L0) → `Trash` (L1) → `Logbook` (L2) → `Upcoming` (L3) →
+///   - `Inbox` (L4), containing `[New list 1 (L5), New list 2 (L5), Hhb (L5, expanded) → [Ghvv (L6), New list 3 (L6)]]`
+///   - `Рори` (L4, expanded lower sibling), containing `[Habana (L5), Wow (L5)]`
+///   - Area `JEJSJSBS`
+/// Verifies (a) strict top-down hierarchical reveal/tuck with zero orphan L6 guide lines above `Hhb`, contiguous
+/// `[0, height]` tiling, and solid `opacity == 1.0` across all `progress > 0`, and (b) switching curtains directly from
+/// active `Рори` collapse/expand into `Inbox` expand/collapse/expand via real chevron clicks inside an outer
+/// `withAnimation(.move)` mounts `Inbox`'s curtain cleanly at Frame 0 (`progress == 0`, `height == 0`) and settles all
+/// descendant and lower-sibling frames in order without drifting followers.
+@MainActor
+@Test func listsDisclosureCurtainNestedSubBranchAboveExpandedLowerSiblingPreservesHierarchyAndCurtainSwitch() throws {
+    let store = try makeBrowsingStore()
+    let today = try store.createView(NewTaskView(title: "Today", color: .blue, icon: "star"))
+    let trash = try store.createView(NewTaskView(title: "Trash", parent: today, color: .indigo, icon: "trash"))
+    let logbook = try store.createView(NewTaskView(title: "Logbook", parent: trash, color: .green, icon: "book"))
+    let upcoming = try store.createView(NewTaskView(title: "Upcoming", parent: logbook, color: .orange, icon: "calendar"))
+    let inbox = try store.createView(NewTaskView(title: "Inbox", parent: upcoming, color: .blue, icon: "tray"))
+    let newList1 = try store.createView(NewTaskView(title: "New list 1", parent: inbox, color: .blue, icon: "list"))
+    let newList2 = try store.createView(NewTaskView(title: "New list 2", parent: inbox, color: .blue, icon: "list"))
+    let hhb = try store.createView(NewTaskView(title: "Hhb", parent: inbox, color: .blue, icon: "folder"))
+    let ghvv = try store.createView(NewTaskView(title: "Ghvv", parent: hhb, color: .blue, icon: "list"))
+    let newList3 = try store.createView(NewTaskView(title: "New list 3", parent: hhb, color: .blue, icon: "list"))
+    let rori = try store.createView(NewTaskView(title: "Рори", parent: upcoming, color: .violet, icon: "folder"))
+    let habana = try store.createView(NewTaskView(title: "Habana", parent: rori, color: .violet, icon: "list"))
+    let wow = try store.createView(NewTaskView(title: "Wow", parent: rori, color: .violet, icon: "list"))
+    let area = try store.createView(NewTaskView(title: "JEJSJSBS", kind: .area))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let allExpandedItems = module.model.browsing.items
+    // Collapse Inbox while leaving its nested sub-branch Hhb expanded and lower sibling Рори expanded.
+    _ = module.send(.action(.disclosureTapped(inbox)))
+    let inboxCollapsedItems = module.model.browsing.items
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    // (a) Verify curtain slice structure and geometry/opacity invariants across all progress samples in (0, 1].
+    let expandCurtain = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: inboxCollapsedItems, to: allExpandedItems, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    let drawn = expandCurtain.drawn(in: allExpandedItems)
+    let curtainEntry = try #require(drawn.first { $0.id == .curtain(inbox) })
+    guard case .curtain(_, let curtainItems, let isExpanding) = curtainEntry else {
+        Issue.record("expected .curtain entry for Inbox")
+        return
+    }
+    #expect(isExpanding)
+    #expect(curtainItems.map(\.id) == [newList1, newList2, hhb, ghvv, newList3])
+    let curtainLevels: [Int] = curtainItems.compactMap { item in
+        if case .list(let list) = item.kind { return list.level }
+        return nil
+    }
+    #expect(curtainLevels == [5, 5, 5, 6, 6])
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: drawn) == Set([rori, habana, wow, area]))
+
+    let rowHeight: CGFloat = 48
+    let rowHeights = Array(repeating: rowHeight, count: curtainItems.count)
+    let progressSamples: [CGFloat] = [0.05, 0.20, 0.40, 0.55, 0.80, 1.0]
+    for progress in progressSamples {
+        #expect(
+            ListsDisclosureCurtain.opacity(progress: progress, reduceMotion: false) == 1.0,
+            "curtain must stay at full opacity 1.0 at progress=\(progress) so ancestor guide lines never dim"
+        )
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights, progress: progress, isExpanded: true, reduceMotion: false
+        )
+        #expect(metrics.rowOffsetsY.count == rowHeights.count)
+        // Contiguous tiling of [0, height] with zero gaps and zero overlaps.
+        #expect(metrics.rowOffsetsY[0] <= 0 && metrics.rowOffsetsY[0] >= -rowHeight / 2 - 0.0001)
+        for index in 0..<(rowHeights.count - 1) {
+            let delta = metrics.rowOffsetsY[index + 1] - metrics.rowOffsetsY[index]
+            #expect(abs(delta - rowHeights[index]) < 0.0001, "adjacent rows must stay contiguous at progress=\(progress)")
+        }
+        let lastMaxY = metrics.rowOffsetsY[rowHeights.count - 1] + rowHeights[rowHeights.count - 1]
+        #expect(lastMaxY >= metrics.height - 0.0001, "curtain rows must tile [0, height] at progress=\(progress)")
+        for index in 1..<rowHeights.count {
+            #expect(
+                metrics.rowOffsetsY[index] >= rowHeight / 2 - 0.0001,
+                "row \(index) clipped above y = 0 at progress=\(progress): minY=\(metrics.rowOffsetsY[index])"
+            )
+        }
+        if progress == 0.20 {
+            // Only Inbox's direct L5 children (indices 0, 1) intersect [0, height]; Hhb (2) and L6 children (3, 4)
+            // stay strictly below the bottom seam.
+            #expect(metrics.rowOffsetsY[0] < metrics.height && metrics.rowOffsetsY[0] + rowHeight > 0)
+            #expect(metrics.rowOffsetsY[1] < metrics.height && metrics.rowOffsetsY[1] + rowHeight > 0)
+            for deeperIndex in [2, 3, 4] {
+                #expect(
+                    metrics.rowOffsetsY[deeperIndex] >= metrics.height - 0.0001,
+                    "row \(deeperIndex) appeared out of order at progress=0.20: minY=\(metrics.rowOffsetsY[deeperIndex]), height=\(metrics.height)"
+                )
+            }
+        }
+        // Whenever an L6 grandchild (Ghvv at 3 or New list 3 at 4) is visible inside [0, height], its L5 parent Hhb
+        // (index 2) above it must never be clipped above y = 0 (strictly > -firstHeight / 2, in fact >= firstHeight / 2).
+        for l6Index in [3, 4] where metrics.rowOffsetsY[l6Index] < metrics.height - 0.0001 {
+            #expect(
+                metrics.rowOffsetsY[2] > -rowHeight / 2,
+                "Hhb was clipped above y = 0 while L6 row \(l6Index) was visible at progress=\(progress)"
+            )
+            #expect(metrics.rowOffsetsY[2] >= rowHeight / 2 - 0.0001)
+        }
+    }
+
+    // Sub-case: Row 0 itself is an expanded sub-branch (`[Hhb (L5), Ghvv (L6)]`): Row 1 only enters `[0, height]`
+    // once Row 0's bottom edge is at `>= 2/3 * firstHeight` (`>= 32 pt`), keeping Row 0's IconTile visible above it.
+    let nestedFirstRows: [CGFloat] = [rowHeight, rowHeight]
+    for step in 1...100 {
+        let progress = CGFloat(step) / 100
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: nestedFirstRows, progress: progress, isExpanded: true, reduceMotion: false
+        )
+        if metrics.rowOffsetsY[1] < metrics.height - 0.0001 {
+            let row0Bottom = metrics.rowOffsetsY[0] + rowHeight
+            #expect(
+                row0Bottom >= (rowHeight * 2 / 3) - 0.0001,
+                "Row 1 entered while Row 0 bottom was only \(row0Bottom) pt at progress=\(progress)"
+            )
+        }
+    }
+
+    // (b) Live host window: Рори collapse -> Рори expand -> immediately Inbox expand (while Рори's curtain is still
+    //     active) -> Inbox collapse -> Inbox expand via real chevron clicks inside an outer `withAnimation(.move)`.
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 900, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let inboxCollapsedFrame = try #require(geometry.frames[inbox], "Inbox reported no frame")
+    let roriInitialFrame = try #require(geometry.frames[rori], "Рори reported no frame")
+    let habanaInitialFrame = try #require(geometry.frames[habana], "Habana reported no frame")
+    let wowInitialFrame = try #require(geometry.frames[wow], "Wow reported no frame")
+    let areaInitialFrame = try #require(geometry.frames[area], "JEJSJSBS reported no frame")
+    #expect(harness.isExpanded(of: inbox) == false)
+    #expect(harness.isExpanded(of: rori) == true)
+    #expect(abs(roriInitialFrame.minY - inboxCollapsedFrame.maxY) <= 2)
+    #expect(habanaInitialFrame.minY >= roriInitialFrame.maxY - 1)
+    #expect(wowInitialFrame.minY >= habanaInitialFrame.maxY - 1)
+    #expect(areaInitialFrame.minY > wowInitialFrame.maxY)
+
+    // 1. Click Рори collapse -> Frame 0 clears Habana & Wow immediately, pump briefly mid-flight.
+    withAnimation(.move) {
+        harness.clickDisclosure(of: roriInitialFrame)
+    }
+    #expect(harness.isExpanded(of: rori) == false, "clicking Рори chevron did not collapse")
+    harness.layoutImmediate()
+    #expect(geometry.frames[habana] == nil, "collapsing Habana leaked a frame on Frame 0")
+    #expect(geometry.frames[wow] == nil, "collapsing Wow leaked a frame on Frame 0")
+    harness.pump()
+    harness.pump()
+
+    // 2. Click Рори expand while still mid-collapse, pump once so Рори's expand curtain is actively running.
+    let roriMidFrame = try #require(geometry.frames[rori])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: roriMidFrame)
+    }
+    #expect(harness.isExpanded(of: rori) == true, "clicking Рори chevron did not re-expand")
+    harness.pump()
+
+    // 3. Immediately click Inbox expand while Рори's curtain is still active inside an outer `withAnimation(.move)`:
+    //    Inbox's curtain must mount cleanly at Frame 0 (progress == 0, height == 0 -> Рори stays right under Inbox),
+    //    then settle with all 5 Inbox descendants + Рори/Habana/Wow/JEJSJSBS in order.
+    let inboxBeforeSwitch = try #require(geometry.frames[inbox])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxBeforeSwitch)
+    }
+    #expect(harness.isExpanded(of: inbox) == true, "clicking Inbox chevron while Рори curtain active did not expand")
+    harness.layoutImmediate()
+    let roriExpandFrame0 = try #require(geometry.frames[rori], "Рори frame missing on Inbox expand Frame 0")
+    #expect(
+        abs(roriExpandFrame0.minY - inboxBeforeSwitch.maxY) <= 2,
+        "Inbox expand skipped Frame 0 (height == 0) when switching from active Рори curtain: Рори jumped to \(roriExpandFrame0.minY) vs Inbox maxY \(inboxBeforeSwitch.maxY)"
+    )
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let inboxSettledExpanded = try #require(geometry.frames[inbox])
+    let orderedAfterExpand = [newList1, newList2, hhb, ghvv, newList3, rori, habana, wow, area]
+    var previousMaxY = inboxSettledExpanded.maxY
+    for rowID in orderedAfterExpand {
+        let frame = try #require(geometry.frames[rowID], "missing frame for row \(rowID) after Inbox expand settled")
+        #expect(frame.minY >= previousMaxY - 1, "row \(rowID) out of vertical order: \(frame.minY) < \(previousMaxY)")
+        previousMaxY = frame.maxY
+    }
+    let roriExpandedFrame = try #require(geometry.frames[rori])
+    let areaExpandedFrame = try #require(geometry.frames[area])
+    #expect(roriExpandedFrame.minY > roriInitialFrame.minY + 100, "Рори did not shift down below Inbox's 5 descendants")
+
+    // 4. Click Inbox collapse inside an outer `withAnimation(.move)` -> Frame 0 clears all 5 outgoing descendants,
+    //    and settling restores Рори directly beneath Inbox with Habana, Wow, JEJSJSBS intact.
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxSettledExpanded)
+    }
+    #expect(harness.isExpanded(of: inbox) == false, "clicking Inbox chevron did not collapse")
+    harness.layoutImmediate()
+    for outgoingID in [newList1, newList2, hhb, ghvv, newList3] {
+        #expect(geometry.frames[outgoingID] == nil, "outgoing descendant \(outgoingID) leaked a frame on Frame 0")
+    }
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let roriAfterCollapse = try #require(geometry.frames[rori])
+    let habanaAfterCollapse = try #require(geometry.frames[habana])
+    let wowAfterCollapse = try #require(geometry.frames[wow])
+    let areaAfterCollapse = try #require(geometry.frames[area])
+    #expect(abs(roriAfterCollapse.minY - inboxCollapsedFrame.maxY) <= 2)
+    #expect(abs(habanaAfterCollapse.minY - roriAfterCollapse.maxY) <= 1)
+    #expect(abs(wowAfterCollapse.minY - habanaAfterCollapse.maxY) <= 1)
+    #expect(abs(areaAfterCollapse.minY - areaInitialFrame.minY) <= 2)
+
+    // 5. Click Inbox expand again inside an outer `withAnimation(.move)` -> Frame 0 holds Рори at collapsed Y, then
+    //    settles back to the exact expanded frames.
+    let inboxBeforeReExpand = try #require(geometry.frames[inbox])
+    withAnimation(.move) {
+        harness.clickDisclosure(of: inboxBeforeReExpand)
+    }
+    #expect(harness.isExpanded(of: inbox) == true)
+    harness.layoutImmediate()
+    let roriReExpandFrame0 = try #require(geometry.frames[rori])
+    #expect(
+        abs(roriReExpandFrame0.minY - inboxBeforeReExpand.maxY) <= 2,
+        "Inbox re-expand skipped Frame 0: Рори jumped from \(inboxBeforeReExpand.maxY) to \(roriReExpandFrame0.minY)"
+    )
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let roriAfterReExpand = try #require(geometry.frames[rori])
+    let areaAfterReExpand = try #require(geometry.frames[area])
+    #expect(abs(roriAfterReExpand.minY - roriExpandedFrame.minY) <= 2)
+    #expect(abs(areaAfterReExpand.minY - areaExpandedFrame.minY) <= 2)
+}
+
+/// Unfolding a collapsed parent via `New list` (which expands the parent and opens the new child's `.listField` in the
+/// same `browsing.items` update) or starting inline rename on a descendant while an expand curtain is in flight must
+/// NOT trap the live rename field inside `SubtreeCurtain`, so `ScrollViewProxy.scrollTo(.row(id))` targets it from
+/// frame 1 and the focused `TextField` is never torn down when a curtain settles (#289).
+@MainActor
+@Test func listsDisclosureCurtainNeverWrapsActiveRenameFieldOnCollapsedNewListOrMidFlightRename() throws {
+    let store = try makeBrowsingStore()
+    for index in 1...15 {
+        _ = try store.createView(NewTaskView(title: "Spacer \(index)"))
+    }
+    let project = try store.createView(NewTaskView(title: "Project", color: .indigo, icon: "folder"))
+    let core = try store.createView(NewTaskView(title: "Core", parent: project, color: .blue, icon: "list"))
+    _ = try store.createView(NewTaskView(title: "Design", parent: project, color: .violet, icon: "wrench"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    var generation: UInt64 = 0
+    func nextGen() -> UInt64 {
+        generation += 1
+        return generation
+    }
+
+    // 1. Unit check: collapsing Project, then choosing New List inside collapsed Project unfolds Project + opens
+    //    the new child's .listField in one update — reconcile and hasValidExpandedSlice must both decline a curtain.
+    let expandedBefore = module.model.browsing.items
+    _ = module.send(.action(.disclosureTapped(project)))
+    let collapsedItems = module.model.browsing.items
+    _ = module.send(.action(.newListMenuItemChosen(in: project)))
+    let unfoldedWithNewField = module.model.browsing.items
+    let newChildID = try #require(module.model.browsing.renaming, "New list inside collapsed Project opened a field")
+
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: collapsedItems, to: unfoldedWithNewField, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "unfolding a collapsed parent with an open .listField must not mount a curtain around the field"
+    )
+    #expect(
+        !ListsDisclosureCurtain.hasValidExpandedSlice(for: project, in: unfoldedWithNewField, maxItems: 100),
+        "hasValidExpandedSlice must reject slices containing an active .listField"
+    )
+
+    // 2. Unit check: starting inline rename on a descendant while an expand curtain is in flight settles the curtain.
+    _ = module.send(.action(.titleFieldCancelled))
+    let expandedClean = module.model.browsing.items
+    let inFlightExpand = try #require(
+        ListsDisclosureCurtain.reconcile(
+            from: collapsedItems, to: expandedClean, currentCurtain: nil, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        )
+    )
+    _ = module.send(.action(.renameMenuItemChosen(core)))
+    let renamingDescendant = module.model.browsing.items
+    #expect(
+        ListsDisclosureCurtain.reconcile(
+            from: expandedClean, to: renamingDescendant, currentCurtain: inFlightExpand, isDragging: false,
+            maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "opening inline rename on a row inside an expanding curtain must settle the curtain immediately"
+    )
+
+    // 3. Unit check: collapsing a branch that currently holds an active field must not mount an outgoing field copy.
+    #expect(
+        ListsDisclosureCurtain.beginInteractiveToggle(
+            of: project, expanding: false, in: renamingDescendant, maxItems: 100, nextGeneration: nextGen
+        ) == nil,
+        "collapsing a branch containing an active field must not retain a focused field copy in a curtain"
+    )
+    #expect(expandedClean.count == expandedBefore.count + 1)
+
+    // 4. Host window check: New list inside collapsed Project scrolls the field into view and keeps the exact same
+    //    NSTextField mounted across the full curtain settle duration (0.7 s) without teardown or lost focus.
+    _ = module.send(.action(.titleFieldCancelled))
+    _ = module.send(.action(.disclosureTapped(project)))
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 400, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<8 {
+        harness.pump()
+    }
+
+    harness.send(.newListMenuItemChosen(in: project))
+    let createdID = try #require(harness.model.browsing.renaming, "New list opened a rename field in host window")
+    #expect(createdID != newChildID)
+    for _ in 0..<4 {
+        harness.pump()
+    }
+    let fieldBeforeSettle = try #require(harness.textField(placeholder: "List name"), "new child field mounted")
+    let initialFieldID = ObjectIdentifier(fieldBeforeSettle)
+    let scrollView = try #require(harness.enclosingScrollView(), "ListsBrowsingView mounted an NSScrollView")
+    #expect(
+        scrollView.documentVisibleRect.minY > 0,
+        "new child field inside collapsed parent did not scroll into view: y = \(scrollView.documentVisibleRect.minY)"
+    )
+
+    // Pump past the full 0.35s + 0.5s curtain settle window and verify the TextField was never torn down.
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(harness.model.browsing.renaming == createdID, "new child rename closed prematurely after curtain window")
+    let fieldAfterSettle = try #require(harness.textField(placeholder: "List name"), "new child field disappeared")
+    #expect(
+        ObjectIdentifier(fieldAfterSettle) == initialFieldID,
+        "new child NSTextField was torn down and recreated mid-typing"
+    )
+    #expect(geometry.frames[createdID] != nil, "new child field reported its frame at top-level identity")
+}
+
+/// `.listRowNavigation()` is scoped to list rows (resolving resting list titles to `body.medium` and selected list
+/// titles to `body.strong`, heavier than a plain non-navigation `ListRow`) and is NOT set on the whole tree, so
+/// Edit-mode area rows keep compact `ListRow` sizing matching `ListsDragCard`'s `.areaRow` and `ListsAreaNameLine`
+/// across Dynamic Type sizes (#289).
+@MainActor
+@Test func listsBrowsingViewScopesListRowNavigationToListRowsOnly() throws {
+    func renderInk(_ view: some View, width: CGFloat = 320, height: CGFloat = 60) throws -> Int {
+        let renderer = ImageRenderer(
+            content: view
+                .frame(width: width, height: height, alignment: .leading)
+                .background(.background.canvas)
+                .environment(\.colorScheme, .light)
+        )
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        return inkedPixels(in: image, rows: 0..<image.height)
+    }
+
+    let title = "Inbox Projects Roadmap"
+    let plainRow = WestronUI.ListRow(level: 0) { Text(title) }
+    let restingNavRow = WestronUI.ListRow(level: 0) { Text(title) }
+        .listRowNavigation()
+    let selectedNavRow = WestronUI.ListRow(level: 0) { Text(title) }
+        .listRowNavigation()
+        .selected(true)
+
+    let plainInk = try renderInk(plainRow)
+    let restingNavInk = try renderInk(restingNavRow)
+    let selectedNavInk = try renderInk(selectedNavRow)
+    #expect(
+        restingNavInk > plainInk,
+        "navigation resting ListRow (\(restingNavInk)) did not render heavier than plain body.regular (\(plainInk))"
+    )
+    #expect(
+        selectedNavInk > restingNavInk,
+        "selected navigation ListRow (\(selectedNavInk)) did not render heavier than resting body.medium (\(restingNavInk))"
+    )
+
+    // Verify ListsBrowsingView itself draws its resting list row with `.listRowNavigation()` weight (heavier than a
+    // plain non-navigation ListRow with identical tile + title) and that Edit-mode area rows match ListsDragCard's
+    // `.areaRow` height without inheriting extra navigation padding across Dynamic Type sizes.
+    let store = try makeBrowsingStore()
+    for id in [
+        BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook, BuiltInTaskViews.trash,
+    ] {
+        try store.delete(view: id)
+    }
+    try store.update(view: BuiltInTaskViews.inbox, [.title(title)])
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+
+    // Compare actual ListsBrowsingView resting list row ink against an identical non-navigation ListRow.
+    let listItem = try #require(module.model.browsing.items.first { $0.id == BuiltInTaskViews.inbox })
+    guard case .list(let inboxModel) = listItem.kind else {
+        Issue.record("expected Inbox to be a .list item")
+        return
+    }
+    let dragCardNavInk = try renderInk(ListsDragCard(kind: .list(inboxModel), isHighlighted: false))
+    let plainDragEquivalentInk = try renderInk(
+        WestronUI.ListRow(level: 0, guides: false) {
+            Text(inboxModel.title).lineLimit(1)
+        } leading: {
+            IconTile(inboxModel.icon).category(inboxModel.category)
+        } trailing: {
+            WestronUI.Icon(.grip).foregroundStyle(.icon.tertiary)
+        }
+        .listRowPinsTrailing(false)
+    )
+    #expect(
+        dragCardNavInk > plainDragEquivalentInk,
+        "ListsDragCard .list (\(dragCardNavInk)) did not apply .listRowNavigation() over plain ListRow (\(plainDragEquivalentInk))"
+    )
+
+    // Edit-mode area row in ListsBrowsingView matches ListsDragCard(.areaRow) height at .large and .xxxLarge.
+    _ = module.send(.action(.editMenuItemChosen))
+    for size in [DynamicTypeSize.large, .xxxLarge, .accessibility3] {
+        let geometry = ListsBrowsingDrag.Geometry()
+        let harness = ListsScreenScrollHarness(
+            module: module, width: 392, height: 400, dynamicTypeSize: size, geometry: geometry
+        )
+        defer { harness.close() }
+        for _ in 0..<8 { harness.pump() }
+        let areaRowFrame = try #require(geometry.frames[work], "area row frame missing at \(size)")
+
+        let areaItem = try #require(harness.model.browsing.items.first { $0.id == work })
+        let cardHost = NSHostingView(
+            rootView: ListsDragCard(kind: areaItem.kind, isHighlighted: false)
+                .disclosureAlignsLeaves()
+                .frame(width: areaRowFrame.width)
+                .environment(\.dynamicTypeSize, size)
+        )
+        cardHost.layoutSubtreeIfNeeded()
+        let cardHeight = cardHost.fittingSize.height
+        #expect(
+            abs(areaRowFrame.height - cardHeight) <= 1,
+            "Edit-mode areaRow height (\(areaRowFrame.height)) diverged from ListsDragCard .areaRow (\(cardHeight)) at \(size)"
+        )
+    }
+}
+
+/// Framed `WestronUI` `TextField` sets `typography.body.regular`'s font internally (overriding an outer
+/// `.textRole(.body.medium)`), while `.fontWeight(.medium)` on `ListsListNameRow` composes into the resolved font so
+/// the renaming field draws Medium glyphs matching resting `.listRowNavigation()` list titles (#289).
+@MainActor
+@Test func listsListNameRowAppliesMediumWeightOverFramedTextField() throws {
+    func measureField(in view: some View) throws -> (ink: Int, fontWeight: Int) {
+        let width: CGFloat = 340
+        let height: CGFloat = 60
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        let hosting = NSHostingView(
+            rootView: view
+                .frame(width: width, height: height, alignment: .leading)
+                .background(.background.canvas)
+                .environment(\.colorScheme, .light)
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer {
+            window.makeFirstResponder(nil)
+            window.close()
+        }
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        var foundField: NSTextField?
+        var stack: [NSView] = [hosting]
+        while let current = stack.popLast() {
+            if let textField = current as? NSTextField, textField.isEditable {
+                foundField = textField
+                break
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+        let field = try #require(foundField, "editable NSTextField not mounted")
+        // Unfocus so caret / selection highlight does not skew glyph ink comparison.
+        window.makeFirstResponder(nil)
+        for _ in 0..<4 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let image = try #require(rep.cgImage)
+        let font = try #require(field.font, "editable NSTextField reported nil font")
+        return (inkedPixels(in: image, rows: 0..<image.height), NSFontManager.shared.weight(of: font))
+    }
+
+    let sampleText = "Inbox Projects"
+    let regular = try measureField(
+        in: TextField("List name", text: .constant(sampleText))
+            .textFieldStyle(.framed)
+    )
+    let medium = try measureField(
+        in: TextField("List name", text: .constant(sampleText))
+            .textFieldStyle(.framed)
+            .fontWeight(.medium)
+    )
+    #expect(
+        medium.ink > regular.ink,
+        "framed TextField with .fontWeight(.medium) ink (\(medium.ink)) did not exceed regular (\(regular.ink))"
+    )
+    #expect(
+        medium.fontWeight > regular.fontWeight,
+        "framed TextField with .fontWeight(.medium) weight (\(medium.fontWeight)) did not exceed regular (\(regular.fontWeight))"
+    )
+
+    let store = try makeBrowsingStore()
+    let listID = try store.createView(NewTaskView(title: sampleText))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    _ = module.send(.action(.renameMenuItemChosen(listID)))
+    let fieldItem = try #require(module.model.browsing.items.first { $0.id == listID })
+    guard case .listField(let listFieldModel) = fieldItem.kind else {
+        Issue.record("expected .listField item")
+        return
+    }
+    let nameRow = try measureField(
+        in: ListsListNameRow(listFieldModel, animateFromRow: false, send: { _ in })
+    )
+    #expect(
+        nameRow.fontWeight == medium.fontWeight,
+        "ListsListNameRow font weight (\(nameRow.fontWeight)) did not match Medium (\(medium.fontWeight))"
+    )
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private(set) var height: CGFloat
     private(set) var width: CGFloat
     private(set) var dynamicTypeSize: DynamicTypeSize
     private(set) var fontWidth: Font.Width
+    private(set) var reduceMotion: Bool
     private(set) var model: TaskViewList.Model
+    @ObservationIgnored private let geometry: ListsBrowsingDrag.Geometry?
     @ObservationIgnored private let window: NSWindow
 
     init(
@@ -786,14 +1817,18 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         width: CGFloat = 392,
         height: CGFloat = 400,
         dynamicTypeSize: DynamicTypeSize = .large,
-        fontWidth: Font.Width = .standard
+        fontWidth: Font.Width = .standard,
+        reduceMotion: Bool = false,
+        geometry: ListsBrowsingDrag.Geometry? = nil
     ) {
         self.module = module
         self.width = width
         self.height = height
         self.dynamicTypeSize = dynamicTypeSize
         self.fontWidth = fontWidth
+        self.reduceMotion = reduceMotion
         self.model = module.model
+        self.geometry = geometry
         window = NSWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height),
             styleMask: [.borderless],
@@ -829,9 +1864,41 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         fontWidth = width
     }
 
+    func setReduceMotion(_ reduceMotion: Bool) {
+        self.reduceMotion = reduceMotion
+    }
+
+    func layoutImmediate() {
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
     func pump() {
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func isExpanded(of id: ViewID) -> Bool? {
+        for item in model.browsing.items where item.id == id {
+            if case .list(let list) = item.kind {
+                return list.isExpanded
+            }
+        }
+        return nil
+    }
+
+    /// Sends a real AppKit mouse click to the trailing disclosure chevron cell of an unscrolled row frame in
+    /// `ListsBrowsingView`'s tree coordinate space (`ListRow` trailing padding 12 pt + half of macOS 28 pt target).
+    func clickDisclosure(of rowFrame: CGRect) {
+        guard let host = window.contentView else { return }
+        let chevronInHost = NSPoint(x: rowFrame.maxX - 26, y: rowFrame.midY)
+        let point = host.convert(chevronInHost, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return }
+            window.sendEvent(event)
+        }
     }
 
     func close() {
@@ -868,10 +1935,17 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         let harness: ListsScreenScrollHarness
 
         var body: some View {
-            ListsScreen(model: harness.model, send: harness.send)
-                .frame(width: harness.width, height: harness.height)
-                .environment(\.dynamicTypeSize, harness.dynamicTypeSize)
-                .fontWidth(harness.fontWidth)
+            Group {
+                if let geometry = harness.geometry {
+                    ListsBrowsingView(browsing: harness.model.browsing, send: harness.send, geometry: geometry)
+                } else {
+                    ListsScreen(model: harness.model, send: harness.send)
+                }
+            }
+            .frame(width: harness.width, height: harness.height)
+            .environment(\.dynamicTypeSize, harness.dynamicTypeSize)
+            .environment(\.listsReduceMotionOverride, harness.reduceMotion)
+            .fontWidth(harness.fontWidth)
         }
     }
 }

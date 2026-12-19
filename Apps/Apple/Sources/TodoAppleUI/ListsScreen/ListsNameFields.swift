@@ -6,12 +6,14 @@ import WestronUI
 /// The composition `renaming-list-row` of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename"; #270): the list's
 /// `IconTile` beside a framed `TextField`, "List name", at the row's own indent, which a list's row is replaced by while
 /// it is renamed, since a control in a `ListRow`'s title would fold into the row's one element. The indent, the padding
-/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`); the vertical padding is `.space50`, scaled with the body
-/// text, which with the framed field's `size.control.m` makes the row as high as the 44 pt `ListRow` it replaces on iOS,
-/// so that the rows under it do not move as it opens (on the Mac, whose `ListRow` is 28 pt, the field's row is taller).
-/// The field is at least a finger's target wide. The sentence that refused an empty name
-/// stands under the field, in `footnote.regular` and `status.danger.text`, since a `TextField` has no error state of its
-/// own.
+/// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`); the vertical padding is `.space75` on iOS (`.space50` on
+/// macOS), scaled with the body text, which with the framed field's `size.control.m` makes the row match the ~48 pt
+/// `ListRow` it replaces on iOS (#289), so that the rows under it do not move as it opens (on the Mac, whose `ListRow`
+/// is 28 pt, the field's row is taller). The field is at least a finger's target wide and uses `.fontWeight(.medium)`
+/// to match resting list titles (framed `WestronUI` `TextField` sets `typography.body.regular`'s font internally,
+/// overriding an ancestor `.textRole(.body.medium)`, while `.fontWeight(.medium)` composes into the resolved font). The
+/// sentence that refused an empty name stands under the field, in `footnote.regular` and `status.danger.text`, since a
+/// `TextField` has no error state of its own.
 struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
     private let animateFromRow: Bool
@@ -20,8 +22,10 @@ struct ListsListNameRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
+    @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space75
+    #else
     @ScaledMetric(relativeTo: .body) private var paddingVertical: CGFloat = .space50
+    #endif
     @State private var tileWidth: CGFloat = 0
 
     private var guideWidth: CGFloat {
@@ -53,6 +57,7 @@ struct ListsListNameRow: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
                 VStack(alignment: .leading, spacing: .space50) {
                     ListsNameField(list.field, variant: .framed, animateFromRow: animateFromRow, send: send)
+                        .fontWeight(.medium)
                         .frame(minWidth: .size.target.minimum)
                     if let error = list.error {
                         Text(error)

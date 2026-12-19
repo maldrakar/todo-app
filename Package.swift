@@ -25,7 +25,7 @@ let package = Package(
         // enums as plain Swift with no imports, which a feature module's models name, and the raw-values lint,
         // `swift package westron-lint`, over the files `westron-lint.json` lists. Pinned to a revision, the same one
         // `Apps/Apple` pins for `WestronUI`, since westron tags no release yet and two pins could not agree.
-        .package(url: "https://github.com/maldrakar/westron", revision: "8dcf35bd7ce946d9b10df8c25ebb5703163a87de"),
+        .package(url: "https://github.com/maldrakar/westron", revision: "6bf63e2f98350030be109a457e9a53d095fca07c"),
     ],
     targets: [
         .target(
