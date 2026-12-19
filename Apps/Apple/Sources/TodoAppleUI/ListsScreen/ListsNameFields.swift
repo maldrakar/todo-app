@@ -9,9 +9,11 @@ import WestronUI
 /// and the gap are `ListRow`'s own metrics (`ListsRowSpacing`); the vertical padding is `.space75` on iOS (`.space50` on
 /// macOS), scaled with the body text, which with the framed field's `size.control.m` makes the row match the ~48 pt
 /// `ListRow` it replaces on iOS (#289), so that the rows under it do not move as it opens (on the Mac, whose `ListRow`
-/// is 28 pt, the field's row is taller). The field is at least a finger's target wide and uses `typography.body.medium`
-/// to match resting list titles. The sentence that refused an empty name stands under the field, in `footnote.regular`
-/// and `status.danger.text`, since a `TextField` has no error state of its own.
+/// is 28 pt, the field's row is taller). The field is at least a finger's target wide and uses `.fontWeight(.medium)`
+/// to match resting list titles (framed `WestronUI` `TextField` sets `typography.body.regular`'s font internally,
+/// overriding an ancestor `.textRole(.body.medium)`, while `.fontWeight(.medium)` composes into the resolved font). The
+/// sentence that refused an empty name stands under the field, in `footnote.regular` and `status.danger.text`, since a
+/// `TextField` has no error state of its own.
 struct ListsListNameRow: View {
     private let list: TaskViewList.Model.Browsing.ListField
     private let animateFromRow: Bool
@@ -55,7 +57,7 @@ struct ListsListNameRow: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
                 VStack(alignment: .leading, spacing: .space50) {
                     ListsNameField(list.field, variant: .framed, animateFromRow: animateFromRow, send: send)
-                        .textRole(.body.medium)
+                        .fontWeight(.medium)
                         .frame(minWidth: .size.target.minimum)
                     if let error = list.error {
                         Text(error)

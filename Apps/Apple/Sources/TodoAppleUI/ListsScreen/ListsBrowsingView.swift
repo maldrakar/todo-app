@@ -8,13 +8,13 @@ import UIKit
 #endif
 
 /// The Lists screen on a narrow window, built from `WestronUI` after the approved prototype (`iphone-browsing.html`):
-/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()` and `.listRowNavigation()`,
-/// `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`, area `Rule`s,
-/// native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar (#258, #289). In edit mode every row ends with
-/// the grip and no row has a menu, a tap on a row opens its name field, a long press lifts a row's block for the drag,
-/// and the bar is "+" and Done (#270, #275). A row being renamed is drawn as its name field (`ListsListNameRow`,
-/// `ListsAreaNameLine`), scrolled into sight as it opens. Once no view is left, the empty state stands where the tree
-/// would (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
+/// the visible `ListRow`s inside a two-axis `ScrollView` with `.listRowPinsTrailing()` (and `.listRowNavigation()` on
+/// list rows), `IconTile`s, `DisclosureGroup`s with `.disclosureGroupStyle(.chevron)` and `.disclosureAlignsLeaves()`,
+/// area `Rule`s, native `.contextMenu`s, and the native iOS system `.bottomBar` toolbar (#258, #289). In edit mode
+/// every row ends with the grip and no row has a menu, a tap on a row opens its name field, a long press lifts a row's
+/// block for the drag, and the bar is "+" and Done (#270, #275). A row being renamed is drawn as its name field
+/// (`ListsListNameRow`, `ListsAreaNameLine`), scrolled into sight as it opens. Once no view is left, the empty state
+/// stands where the tree would (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
     private let send: (TaskViewList.UserAction) -> Void
@@ -410,7 +410,6 @@ struct ListsBrowsingView: View {
             card(contentWidth: contentWidth, spacing: spacing)
         }
         .listRowPinsTrailing()
-        .listRowNavigation()
         #if !os(watchOS)
         .disclosureAlignsLeaves()
         .disclosureGroupStyle(.chevron)
@@ -1614,6 +1613,7 @@ private struct ListsBrowsingListItem: View {
             .animation(.fade, value: list.showsGrip)
             .animation(.fade, value: list.count)
         }
+        .listRowNavigation()
         .listRowAnimatesFromField(exitedFromField)
         .onAppear {
             if exitedFromField {

@@ -6,6 +6,7 @@ import SwiftUI
 import TaskViewListFeature
 import Testing
 import TodoCore
+import WestronUI
 @testable import TodoAppleUI
 
 private func makeBrowsingStore() throws -> Store {
@@ -1592,6 +1593,200 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "new child NSTextField was torn down and recreated mid-typing"
     )
     #expect(geometry.frames[createdID] != nil, "new child field reported its frame at top-level identity")
+}
+
+/// `.listRowNavigation()` is scoped to list rows (resolving resting list titles to `body.medium` and selected list
+/// titles to `body.strong`, heavier than a plain non-navigation `ListRow`) and is NOT set on the whole tree, so
+/// Edit-mode area rows keep compact `ListRow` sizing matching `ListsDragCard`'s `.areaRow` and `ListsAreaNameLine`
+/// across Dynamic Type sizes (#289).
+@MainActor
+@Test func listsBrowsingViewScopesListRowNavigationToListRowsOnly() throws {
+    func renderInk(_ view: some View, width: CGFloat = 320, height: CGFloat = 60) throws -> Int {
+        let renderer = ImageRenderer(
+            content: view
+                .frame(width: width, height: height, alignment: .leading)
+                .background(.background.canvas)
+                .environment(\.colorScheme, .light)
+        )
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        return inkedPixels(in: image, rows: 0..<image.height)
+    }
+
+    let title = "Inbox Projects Roadmap"
+    let plainRow = WestronUI.ListRow(level: 0) { Text(title) }
+    let restingNavRow = WestronUI.ListRow(level: 0) { Text(title) }
+        .listRowNavigation()
+    let selectedNavRow = WestronUI.ListRow(level: 0) { Text(title) }
+        .listRowNavigation()
+        .selected(true)
+
+    let plainInk = try renderInk(plainRow)
+    let restingNavInk = try renderInk(restingNavRow)
+    let selectedNavInk = try renderInk(selectedNavRow)
+    #expect(
+        restingNavInk > plainInk,
+        "navigation resting ListRow (\(restingNavInk)) did not render heavier than plain body.regular (\(plainInk))"
+    )
+    #expect(
+        selectedNavInk > restingNavInk,
+        "selected navigation ListRow (\(selectedNavInk)) did not render heavier than resting body.medium (\(restingNavInk))"
+    )
+
+    // Verify ListsBrowsingView itself draws its resting list row with `.listRowNavigation()` weight (heavier than a
+    // plain non-navigation ListRow with identical tile + title) and that Edit-mode area rows match ListsDragCard's
+    // `.areaRow` height without inheriting extra navigation padding across Dynamic Type sizes.
+    let store = try makeBrowsingStore()
+    for id in [
+        BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook, BuiltInTaskViews.trash,
+    ] {
+        try store.delete(view: id)
+    }
+    try store.update(view: BuiltInTaskViews.inbox, [.title(title)])
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+
+    // Compare actual ListsBrowsingView resting list row ink against an identical non-navigation ListRow.
+    let listItem = try #require(module.model.browsing.items.first { $0.id == BuiltInTaskViews.inbox })
+    guard case .list(let inboxModel) = listItem.kind else {
+        Issue.record("expected Inbox to be a .list item")
+        return
+    }
+    let dragCardNavInk = try renderInk(ListsDragCard(kind: .list(inboxModel), isHighlighted: false))
+    let plainDragEquivalentInk = try renderInk(
+        WestronUI.ListRow(level: 0, guides: false) {
+            Text(inboxModel.title).lineLimit(1)
+        } leading: {
+            IconTile(inboxModel.icon).category(inboxModel.category)
+        } trailing: {
+            WestronUI.Icon(.grip).foregroundStyle(.icon.tertiary)
+        }
+        .listRowPinsTrailing(false)
+    )
+    #expect(
+        dragCardNavInk > plainDragEquivalentInk,
+        "ListsDragCard .list (\(dragCardNavInk)) did not apply .listRowNavigation() over plain ListRow (\(plainDragEquivalentInk))"
+    )
+
+    // Edit-mode area row in ListsBrowsingView matches ListsDragCard(.areaRow) height at .large and .xxxLarge.
+    _ = module.send(.action(.editMenuItemChosen))
+    for size in [DynamicTypeSize.large, .xxxLarge, .accessibility3] {
+        let geometry = ListsBrowsingDrag.Geometry()
+        let harness = ListsScreenScrollHarness(
+            module: module, width: 392, height: 400, dynamicTypeSize: size, geometry: geometry
+        )
+        defer { harness.close() }
+        for _ in 0..<8 { harness.pump() }
+        let areaRowFrame = try #require(geometry.frames[work], "area row frame missing at \(size)")
+
+        let areaItem = try #require(harness.model.browsing.items.first { $0.id == work })
+        let cardHost = NSHostingView(
+            rootView: ListsDragCard(kind: areaItem.kind, isHighlighted: false)
+                .disclosureAlignsLeaves()
+                .frame(width: areaRowFrame.width)
+                .environment(\.dynamicTypeSize, size)
+        )
+        cardHost.layoutSubtreeIfNeeded()
+        let cardHeight = cardHost.fittingSize.height
+        #expect(
+            abs(areaRowFrame.height - cardHeight) <= 1,
+            "Edit-mode areaRow height (\(areaRowFrame.height)) diverged from ListsDragCard .areaRow (\(cardHeight)) at \(size)"
+        )
+    }
+}
+
+/// Framed `WestronUI` `TextField` sets `typography.body.regular`'s font internally (overriding an outer
+/// `.textRole(.body.medium)`), while `.fontWeight(.medium)` on `ListsListNameRow` composes into the resolved font so
+/// the renaming field draws Medium glyphs matching resting `.listRowNavigation()` list titles (#289).
+@MainActor
+@Test func listsListNameRowAppliesMediumWeightOverFramedTextField() throws {
+    func measureField(in view: some View) throws -> (ink: Int, fontWeight: Int) {
+        let width: CGFloat = 340
+        let height: CGFloat = 60
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        let hosting = NSHostingView(
+            rootView: view
+                .frame(width: width, height: height, alignment: .leading)
+                .background(.background.canvas)
+                .environment(\.colorScheme, .light)
+        )
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer {
+            window.makeFirstResponder(nil)
+            window.close()
+        }
+        for _ in 0..<10 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        var foundField: NSTextField?
+        var stack: [NSView] = [hosting]
+        while let current = stack.popLast() {
+            if let textField = current as? NSTextField, textField.isEditable {
+                foundField = textField
+                break
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+        let field = try #require(foundField, "editable NSTextField not mounted")
+        // Unfocus so caret / selection highlight does not skew glyph ink comparison.
+        window.makeFirstResponder(nil)
+        for _ in 0..<4 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let image = try #require(rep.cgImage)
+        let font = try #require(field.font, "editable NSTextField reported nil font")
+        return (inkedPixels(in: image, rows: 0..<image.height), NSFontManager.shared.weight(of: font))
+    }
+
+    let sampleText = "Inbox Projects"
+    let regular = try measureField(
+        in: TextField("List name", text: .constant(sampleText))
+            .textFieldStyle(.framed)
+    )
+    let medium = try measureField(
+        in: TextField("List name", text: .constant(sampleText))
+            .textFieldStyle(.framed)
+            .fontWeight(.medium)
+    )
+    #expect(
+        medium.ink > regular.ink,
+        "framed TextField with .fontWeight(.medium) ink (\(medium.ink)) did not exceed regular (\(regular.ink))"
+    )
+    #expect(
+        medium.fontWeight > regular.fontWeight,
+        "framed TextField with .fontWeight(.medium) weight (\(medium.fontWeight)) did not exceed regular (\(regular.fontWeight))"
+    )
+
+    let store = try makeBrowsingStore()
+    let listID = try store.createView(NewTaskView(title: sampleText))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    _ = module.send(.action(.renameMenuItemChosen(listID)))
+    let fieldItem = try #require(module.model.browsing.items.first { $0.id == listID })
+    guard case .listField(let listFieldModel) = fieldItem.kind else {
+        Issue.record("expected .listField item")
+        return
+    }
+    let nameRow = try measureField(
+        in: ListsListNameRow(listFieldModel, animateFromRow: false, send: { _ in })
+    )
+    #expect(
+        nameRow.fontWeight == medium.fontWeight,
+        "ListsListNameRow font weight (\(nameRow.fontWeight)) did not match Medium (\(medium.fontWeight))"
+    )
 }
 
 @MainActor @Observable private final class ListsScreenScrollHarness {
