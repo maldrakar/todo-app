@@ -23,12 +23,13 @@ struct ListsBrowsingView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
-    @ScaledMetric(relativeTo: .body) private var curtainSlideDistance: CGFloat = .space300
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
 
     /// Active clipped subtree curtain for a single expanding or collapsing branch (#289).
     @State private var curtain: ListsDisclosureCurtain?
+    @State private var curtainProgress: CGFloat = 0
+    @State private var snapCurtainProgress = false
     @State private var curtainGeneration: UInt64 = 0
     @State private var curtainCleanupTask: Task<Void, Never>?
     @State private var pendingInteractiveToggle: InteractiveToggle?
@@ -86,6 +87,12 @@ struct ListsBrowsingView: View {
                 let visibleIDs = Set(newItems.map(\.id))
                 naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
                 reconcileCurtain(from: oldItems, to: newItems)
+            }
+            .onChange(of: curtain?.generation) { _, newGeneration in
+                guard let newGeneration, let activeCurtain = curtain, activeCurtain.generation == newGeneration else {
+                    return
+                }
+                animateCurtain(to: activeCurtain.isExpanding, token: newGeneration)
             }
             .onChange(of: browsing.dragsRows) { _, dragsRows in
                 if !dragsRows {
@@ -337,6 +344,7 @@ struct ListsBrowsingView: View {
             } else {
                 browsing.items.map { .row($0) }
             }
+        let followerIDs = ListsDisclosureCurtain.followerRowIDs(in: drawn)
         let treeMotion = TreeMotion(
             rows: entries.map { TreeMotion.Row(id: $0.id, depth: $0.depth, isArea: $0.isArea) },
             isEditing: isEditing,
@@ -345,8 +353,22 @@ struct ListsBrowsingView: View {
         let rows = ForEach(drawn) { entry in
             switch entry {
             case .row(let item):
+                let isFollower = followerIDs.contains(item.id)
                 self.item(item, widens: widens, screenRowWidth: screenRowWidth, spacing: spacing, isOutgoing: false)
                     .opacity(settling?.id == item.id ? 0 : 1)
+                    .modifier(
+                        SubtreeFollowerModifier(
+                            progress: isFollower ? curtainProgress : 0,
+                            isFollower: isFollower,
+                            reboundSpan: .size.control.l * 2,
+                            reduceMotion: reduceMotion
+                        )
+                    )
+                    .transaction { transaction in
+                        if snapCurtainProgress && isFollower {
+                            transaction.animation = nil
+                        }
+                    }
             case .slot:
                 if let drag {
                     openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
@@ -354,24 +376,18 @@ struct ListsBrowsingView: View {
                 }
             case .curtain(_, let curtainItems, let isExpanding):
                 SubtreeCurtain(
+                    progress: curtainProgress,
                     isExpanded: isExpanding,
-                    generation: curtain?.generation ?? 0,
-                    slideDistance: curtainSlideDistance,
-                    reduceMotion: reduceMotion,
-                    onSettled: { token in
-                        settleCurtain(generation: token)
-                    }
+                    reduceMotion: reduceMotion
                 ) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(curtainItems) { child in
-                            self.item(
-                                child,
-                                widens: widens,
-                                screenRowWidth: screenRowWidth,
-                                spacing: spacing,
-                                isOutgoing: !isExpanding
-                            )
-                        }
+                    ForEach(curtainItems) { child in
+                        self.item(
+                            child,
+                            widens: widens,
+                            screenRowWidth: screenRowWidth,
+                            spacing: spacing,
+                            isOutgoing: !isExpanding
+                        )
                     }
                 }
                 .allowsHitTesting(isExpanding)
@@ -547,8 +563,8 @@ struct ListsBrowsingView: View {
         return curtainGeneration
     }
 
-    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 and shares the exact transaction
-    /// (`.move` on expand, `.leave` on collapse, instant under Reduce Motion) with the chevron and lower siblings.
+    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 and shares the exact bouncy
+    /// transaction (or instant toggle under Reduce Motion) with the chevron and lower siblings.
     private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
         guard drag == nil && settling == nil else {
             send(action)
@@ -604,6 +620,7 @@ struct ListsBrowsingView: View {
     }
 
     private func setCurtainWithoutAnimation(_ next: ListsDisclosureCurtain?) {
+        let previousParentID = curtain?.parentID
         curtainCleanupTask?.cancel()
         curtainCleanupTask = nil
         var transaction = Transaction()
@@ -611,6 +628,15 @@ struct ListsBrowsingView: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             curtain = next
+            if let next {
+                if previousParentID != next.parentID {
+                    snapCurtainProgress = true
+                    curtainProgress = next.isExpanding ? 0 : 1
+                }
+            } else {
+                snapCurtainProgress = false
+                curtainProgress = 0
+            }
         }
         guard let next else { return }
         let token = next.generation
@@ -621,6 +647,16 @@ struct ListsBrowsingView: View {
         curtainCleanupTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(fallbackDuration))
             guard !Task.isCancelled else { return }
+            settleCurtain(generation: token)
+        }
+    }
+
+    private func animateCurtain(to expanded: Bool, token: UInt64) {
+        let animation = ListsDisclosureCurtain.curtainAnimation(isExpanding: expanded, reduceMotion: reduceMotion)
+        withAnimation(animation, completionCriteria: .removed) {
+            snapCurtainProgress = false
+            curtainProgress = expanded ? 1 : 0
+        } completion: {
             settleCurtain(generation: token)
         }
     }
@@ -1715,9 +1751,9 @@ struct ListsDisclosureCurtain: Equatable {
         case collapsing(outgoing: [TaskViewList.Model.Browsing.Item])
     }
 
-    struct GeometryMetrics: Equatable {
+    struct LayoutMetrics: Equatable {
         let height: CGFloat
-        let offsetY: CGFloat
+        let rowOffsetsY: [CGFloat]
         let opacity: Double
     }
 
@@ -1732,45 +1768,120 @@ struct ListsDisclosureCurtain: Equatable {
         }
     }
 
-    /// Animation driving the outer tree and disclosure chevron for a branch toggle: `.move` on expand, `.leave` on
-    /// collapse, and `nil` (instant height/chevron change) under Reduce Motion.
+    /// Animation driving the outer tree and disclosure chevron for a branch toggle: symmetric `.bouncy` spring under
+    /// normal motion and `nil` (instant height/chevron change) under Reduce Motion.
     static func treeAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation? {
         if reduceMotion { return nil }
-        return isExpanding ? .move : .leave
+        return .bouncy(duration: Westron.Transition.move.duration)
     }
 
-    /// Animation driving `SubtreeCurtain`'s `progress`: `.move` on expand, `.leave` on collapse, and `.fade` for
-    /// opacity under Reduce Motion.
+    /// Animation driving the curtain and lower-sibling rebound `progress`: symmetric `.bouncy` spring under normal
+    /// motion for velocity-preserving mid-flight reversals, and `.fade` for opacity under Reduce Motion.
     static func curtainAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation {
         if reduceMotion { return .fade }
-        return isExpanding ? .move : .leave
+        return .bouncy(duration: Westron.Transition.move.duration)
     }
 
     /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
-    /// completion callbacks, composed strictly from westron transition tokens.
+    /// completion callbacks, composed strictly from westron transition tokens and longer than the full `.removed`
+    /// bouncy settle tail.
     static func fallbackSettleDuration(isExpanding: Bool, reduceMotion: Bool) -> Double {
         if reduceMotion {
             return Westron.Transition.fade.duration
         }
-        let primary = isExpanding ? Westron.Transition.move.duration : Westron.Transition.leave.duration
-        return primary + Westron.Transition.fade.duration
+        return Westron.Transition.move.duration + Westron.Transition.reveal.duration
     }
 
-    /// Computes clipped curtain height, vertical glide offset beneath the parent seam, and opacity for a given
-    /// interpolated `progress`. Allows light spring overshoot (`progress > 1`) on height without clipping the bottom
-    /// or pulling children away from the parent seam, and switches to instant height with zero slide under Reduce Motion.
-    static func metrics(
-        fullHeight: CGFloat,
+    /// Computes curtain opacity from `progress`: linear under Reduce Motion, and a crisp 2× ramp under normal motion so
+    /// emerging rows read solid quickly and collapsing rows stay legible before tucking under the parent seam.
+    static func opacity(progress: CGFloat, reduceMotion: Bool) -> Double {
+        let clamped = min(max(progress, 0), 1)
+        if reduceMotion {
+            return Double(clamped)
+        }
+        return Double(min(1, clamped * 2))
+    }
+
+    /// Computes clipped curtain height, per-row vertical drawer/accordion positions, and opacity for a given interpolated
+    /// `progress`. For `progress <= 1`, rows slide as a physical drawer behind the parent seam; for `progress > 1`,
+    /// rows fan elastically across the overshoot cushion without clipping the bottom child; under Reduce Motion, height
+    /// snaps immediately with zero vertical slide and linear opacity fade.
+    static func layoutMetrics(
+        rowHeights: [CGFloat],
         progress: CGFloat,
         isExpanded: Bool,
-        slideDistance: CGFloat,
         reduceMotion: Bool
-    ) -> GeometryMetrics {
-        let clamped = min(max(progress, 0), 1)
-        let heightFraction: CGFloat = reduceMotion ? (isExpanded ? 1 : 0) : max(0, progress)
-        let height = max(0, fullHeight * heightFraction)
-        let offsetY: CGFloat = reduceMotion ? 0 : -(1 - clamped) * min(fullHeight, slideDistance)
-        return GeometryMetrics(height: height, offsetY: offsetY, opacity: Double(clamped))
+    ) -> LayoutMetrics {
+        let opacity = opacity(progress: progress, reduceMotion: reduceMotion)
+        guard !rowHeights.isEmpty else {
+            return LayoutMetrics(height: 0, rowOffsetsY: [], opacity: opacity)
+        }
+        var naturalOffsetsY: [CGFloat] = []
+        naturalOffsetsY.reserveCapacity(rowHeights.count)
+        var fullHeight: CGFloat = 0
+        for rowHeight in rowHeights {
+            naturalOffsetsY.append(fullHeight)
+            fullHeight += max(0, rowHeight)
+        }
+        if reduceMotion {
+            return LayoutMetrics(
+                height: isExpanded ? fullHeight : 0,
+                rowOffsetsY: naturalOffsetsY,
+                opacity: opacity
+            )
+        }
+        let firstHeight = max(0, rowHeights[0])
+        let fourRows = firstHeight * 4
+        let pullTravel = min(fullHeight, fourRows)
+        let bounceSpan = min(max(fullHeight, firstHeight * 3), fourRows)
+
+        var rowOffsetsY: [CGFloat] = []
+        rowOffsetsY.reserveCapacity(rowHeights.count)
+        if progress <= 1 {
+            let clampedProgress = max(0, progress)
+            let height = fullHeight * clampedProgress
+            let drawerShift = -(1 - clampedProgress) * pullTravel
+            for naturalY in naturalOffsetsY {
+                rowOffsetsY.append(naturalY + drawerShift)
+            }
+            return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY, opacity: opacity)
+        } else {
+            let overshoot = (progress - 1) * bounceSpan
+            let height = fullHeight + overshoot
+            let denominator = CGFloat(rowHeights.count + 1)
+            for index in naturalOffsetsY.indices {
+                let fraction = CGFloat(index + 1) / denominator
+                rowOffsetsY.append(naturalOffsetsY[index] + overshoot * fraction)
+            }
+            return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY, opacity: opacity)
+        }
+    }
+
+    /// Iteratively collects the `.row` IDs appearing strictly after `.curtain` in `drawn` so only lower siblings receive
+    /// the collapse rebound cushion (`O(N)`, no recursion).
+    static func followerRowIDs<Row>(in drawn: [ListsBrowsingDrag.Drawn<Row>]) -> Set<ViewID> {
+        var result: Set<ViewID> = []
+        var seenCurtain = false
+        for entry in drawn {
+            switch entry {
+            case .curtain:
+                seenCurtain = true
+            case .row(let row):
+                if seenCurtain {
+                    result.insert(row.id)
+                }
+            case .slot:
+                break
+            }
+        }
+        return result
+    }
+
+    /// Computes the vertical spring rebound cushion applied to lower-sibling rows after a collapsing curtain crosses
+    /// zero (`progress < 0`), returning zero during expand/travel or under Reduce Motion.
+    static func followerOffsetY(progress: CGFloat, reboundSpan: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion, progress < 0 else { return 0 }
+        return progress * max(0, reboundSpan)
     }
 
     /// Iteratively finds the contiguous range of descendants immediately following `parentIndex` at `parentLevel`.
@@ -1992,64 +2103,47 @@ struct ListsDisclosureCurtain: Equatable {
 }
 
 /// Clipped subtree curtain container rendered directly beneath an expanding or collapsing branch parent (#289).
-private struct SubtreeCurtain<Content: View>: View {
+private struct SubtreeCurtain<Content: View>: View, Animatable {
+    nonisolated var progress: CGFloat
     let isExpanded: Bool
-    let generation: UInt64
-    let slideDistance: CGFloat
     let reduceMotion: Bool
-    let onSettled: (UInt64) -> Void
-    @ViewBuilder let content: () -> Content
+    let content: Content
 
-    @State private var progress: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     init(
+        progress: CGFloat,
         isExpanded: Bool,
-        generation: UInt64,
-        slideDistance: CGFloat,
         reduceMotion: Bool,
-        onSettled: @escaping (UInt64) -> Void,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: () -> Content
     ) {
+        self.progress = progress
         self.isExpanded = isExpanded
-        self.generation = generation
-        self.slideDistance = slideDistance
         self.reduceMotion = reduceMotion
-        self.onSettled = onSettled
-        self.content = content
-        _progress = State(initialValue: isExpanded ? 0 : 1)
+        self.content = content()
     }
 
     var body: some View {
-        content()
-            .modifier(SubtreeCurtainModifier(
-                progress: progress,
-                isExpanded: isExpanded,
-                slideDistance: slideDistance,
-                reduceMotion: reduceMotion
-            ))
-            .onAppear {
-                animate(to: isExpanded, token: generation)
-            }
-            .onChange(of: generation) { _, newGeneration in
-                animate(to: isExpanded, token: newGeneration)
-            }
-    }
-
-    private func animate(to expanded: Bool, token: UInt64) {
-        let target: CGFloat = expanded ? 1 : 0
-        let animation = ListsDisclosureCurtain.curtainAnimation(isExpanding: expanded, reduceMotion: reduceMotion)
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            progress = target
-        } completion: {
-            onSettled(token)
+        SubtreeCurtainLayout(
+            progress: progress,
+            isExpanded: isExpanded,
+            reduceMotion: reduceMotion
+        ) {
+            content
         }
+        .clipped()
+        .opacity(ListsDisclosureCurtain.opacity(progress: progress, reduceMotion: reduceMotion))
     }
 }
 
-private struct SubtreeCurtainModifier: ViewModifier, Animatable {
+/// Applies the upward spring rebound cushion to rows strictly below a collapsing curtain when `progress < 0` (#289).
+private struct SubtreeFollowerModifier: ViewModifier, Animatable {
     nonisolated var progress: CGFloat
-    let isExpanded: Bool
-    let slideDistance: CGFloat
+    let isFollower: Bool
+    let reboundSpan: CGFloat
     let reduceMotion: Bool
 
     nonisolated var animatableData: CGFloat {
@@ -2058,55 +2152,66 @@ private struct SubtreeCurtainModifier: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        let clamped = min(max(progress, 0), 1)
-        SubtreeCurtainLayout(
-            progress: progress,
-            isExpanded: isExpanded,
-            slideDistance: slideDistance,
-            reduceMotion: reduceMotion
-        ) {
-            content
-                .opacity(clamped)
-        }
-        .clipped()
+        let offsetY = isFollower
+            ? ListsDisclosureCurtain.followerOffsetY(
+                progress: progress,
+                reboundSpan: reboundSpan,
+                reduceMotion: reduceMotion
+            )
+            : 0
+        content.offset(y: offsetY)
     }
 }
 
 private struct SubtreeCurtainLayout: Layout {
     let progress: CGFloat
     let isExpanded: Bool
-    let slideDistance: CGFloat
     let reduceMotion: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let full = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        let metrics = ListsDisclosureCurtain.metrics(
-            fullHeight: full.height,
+        guard !subviews.isEmpty else { return .zero }
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        var rowHeights: [CGFloat] = []
+        rowHeights.reserveCapacity(subviews.count)
+        var maxWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            rowHeights.append(size.height)
+            if size.width > maxWidth {
+                maxWidth = size.width
+            }
+        }
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights,
             progress: progress,
             isExpanded: isExpanded,
-            slideDistance: slideDistance,
             reduceMotion: reduceMotion
         )
-        let width = isExpanded ? full.width : (proposal.width ?? full.width)
+        let width = isExpanded ? maxWidth : (proposal.width ?? maxWidth)
         return CGSize(width: width, height: metrics.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let child = subviews.first else { return }
-        let full = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-        let metrics = ListsDisclosureCurtain.metrics(
-            fullHeight: full.height,
+        guard !subviews.isEmpty else { return }
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var rowHeights: [CGFloat] = []
+        rowHeights.reserveCapacity(subviews.count)
+        for subview in subviews {
+            rowHeights.append(subview.sizeThatFits(childProposal).height)
+        }
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: rowHeights,
             progress: progress,
             isExpanded: isExpanded,
-            slideDistance: slideDistance,
             reduceMotion: reduceMotion
         )
-        child.place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY + metrics.offsetY),
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: full.height)
-        )
+        for index in subviews.indices {
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + metrics.rowOffsetsY[index]),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: rowHeights[index])
+            )
+        }
     }
 }
 

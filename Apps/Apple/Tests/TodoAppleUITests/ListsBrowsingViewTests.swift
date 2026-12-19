@@ -913,48 +913,124 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "slice larger than maxItems must stay flat instead of mounting an eager curtain"
     )
 
-    // 7. Curtain geometry math: normal motion (including spring overshoot > 1) and Reduce Motion fallback.
-    let closed = ListsDisclosureCurtain.metrics(
-        fullHeight: 144, progress: 0, isExpanded: false, slideDistance: 24, reduceMotion: false
+    // 7. Curtain layout metrics: drawer pull-out (0...1), elastic accordion overshoot (> 1), collapse undershoot
+    //    (< 0), 1-row and >4-row span clamping, empty slice, and Reduce Motion fallback.
+    let emptyNormal = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: [], progress: 0.25, isExpanded: true, reduceMotion: false
     )
-    #expect(closed == .init(height: 0, offsetY: -24, opacity: 0))
-
-    let mid = ListsDisclosureCurtain.metrics(
-        fullHeight: 144, progress: 0.5, isExpanded: true, slideDistance: 24, reduceMotion: false
+    #expect(emptyNormal == .init(height: 0, rowOffsetsY: [], opacity: 0.5))
+    let emptyReduced = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: [], progress: 0.25, isExpanded: true, reduceMotion: true
     )
-    #expect(mid == .init(height: 72, offsetY: -12, opacity: 0.5))
+    #expect(emptyReduced == .init(height: 0, rowOffsetsY: [], opacity: 0.25))
 
-    let overshoot = ListsDisclosureCurtain.metrics(
-        fullHeight: 144, progress: 1.05, isExpanded: true, slideDistance: 24, reduceMotion: false
+    let threeRows: [CGFloat] = [48, 48, 48]
+    let closed = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0, isExpanded: false, reduceMotion: false
+    )
+    #expect(closed == .init(height: 0, rowOffsetsY: [-144, -96, -48], opacity: 0))
+
+    let quarter = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.25, isExpanded: true, reduceMotion: false
+    )
+    #expect(quarter == .init(height: 36, rowOffsetsY: [-108, -60, -12], opacity: 0.5))
+    #expect(abs((quarter.rowOffsetsY[2] + threeRows[2]) - quarter.height) < 0.01)
+
+    let mid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.5, isExpanded: true, reduceMotion: false
+    )
+    #expect(mid == .init(height: 72, rowOffsetsY: [-72, -24, 24], opacity: 1))
+    #expect(abs((mid.rowOffsetsY[2] + threeRows[2]) - mid.height) < 0.01, "bottom child stays flush with curtain height")
+    #expect(abs((mid.rowOffsetsY[1] - mid.rowOffsetsY[0]) - threeRows[0]) < 0.01, "adjacent rows never overlap")
+    #expect(abs((mid.rowOffsetsY[2] - mid.rowOffsetsY[1]) - threeRows[1]) < 0.01, "adjacent rows never overlap")
+
+    let undershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: -0.05, isExpanded: false, reduceMotion: false
+    )
+    #expect(undershoot == .init(height: 0, rowOffsetsY: [-144, -96, -48], opacity: 0))
+
+    let sixRows: [CGFloat] = [48, 48, 48, 48, 48, 48]
+    let sixMid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: sixRows, progress: 0.5, isExpanded: true, reduceMotion: false
+    )
+    #expect(abs(sixMid.height - 144) < 0.01)
+    #expect(sixMid.rowOffsetsY == [-96, -48, 0, 48, 96, 144], "pullTravel caps at 4 * firstHeight without row overlap")
+
+    let overshoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 1.05, isExpanded: true, reduceMotion: false
     )
     #expect(abs(overshoot.height - 151.2) < 0.01)
-    #expect(overshoot.offsetY == 0, "overshoot must not pull child rows below parent seam")
     #expect(overshoot.opacity == 1)
+    let expectedOvershootOffsets: [CGFloat] = [1.8, 51.6, 101.4]
+    #expect(overshoot.rowOffsetsY.count == 3)
+    for index in 0..<3 {
+        #expect(abs(overshoot.rowOffsetsY[index] - expectedOvershootOffsets[index]) < 0.01)
+    }
+    let overshootDeltas = zip(overshoot.rowOffsetsY, [CGFloat(0), 48, 96]).map(-)
+    #expect(overshootDeltas[0] > 0 && overshootDeltas[1] > overshootDeltas[0] && overshootDeltas[2] > overshootDeltas[1])
+    #expect(overshoot.rowOffsetsY[2] + threeRows[2] <= overshoot.height + 0.001, "bottom child is never clipped")
 
-    let shortSlide = ListsDisclosureCurtain.metrics(
-        fullHeight: 12, progress: 0, isExpanded: true, slideDistance: 24, reduceMotion: false
+    let singleRowOvershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: [48], progress: 1.05, isExpanded: true, reduceMotion: false
     )
-    #expect(shortSlide.offsetY == -12, "slide offset clamps to fullHeight when subtree is shorter than slideDistance")
+    #expect(abs(singleRowOvershoot.height - 55.2) < 0.01, "1-row folder gets minimum 3 * firstHeight bounce span")
+    #expect(singleRowOvershoot.rowOffsetsY.count == 1)
+    #expect(abs(singleRowOvershoot.rowOffsetsY[0] - 3.6) < 0.01)
+    #expect(singleRowOvershoot.rowOffsetsY[0] + 48 <= singleRowOvershoot.height + 0.001)
 
-    let reducedExpandStart = ListsDisclosureCurtain.metrics(
-        fullHeight: 144, progress: 0, isExpanded: true, slideDistance: 24, reduceMotion: true
+    let tenRows = Array(repeating: CGFloat(48), count: 10)
+    let tenRowOvershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: tenRows, progress: 1.05, isExpanded: true, reduceMotion: false
     )
-    #expect(reducedExpandStart == .init(height: 144, offsetY: 0, opacity: 0))
+    #expect(abs(tenRowOvershoot.height - 489.6) < 0.01, "large folder caps bounceSpan at 4 * firstHeight")
+    #expect(tenRowOvershoot.rowOffsetsY[9] + 48 <= tenRowOvershoot.height + 0.001)
 
-    let reducedCollapseMid = ListsDisclosureCurtain.metrics(
-        fullHeight: 144, progress: 0.5, isExpanded: false, slideDistance: 24, reduceMotion: true
+    let reducedExpandStart = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0, isExpanded: true, reduceMotion: true
     )
-    #expect(reducedCollapseMid == .init(height: 0, offsetY: 0, opacity: 0.5))
+    #expect(reducedExpandStart == .init(height: 144, rowOffsetsY: [0, 48, 96], opacity: 0))
 
-    // 8. Reduce Motion animation selection: expand/collapse use .fade for curtain opacity and instant (nil) for tree/chevron.
+    let reducedCollapseMid = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 0.5, isExpanded: false, reduceMotion: true
+    )
+    #expect(reducedCollapseMid == .init(height: 0, rowOffsetsY: [0, 48, 96], opacity: 0.5))
+
+    let reducedOvershoot = ListsDisclosureCurtain.layoutMetrics(
+        rowHeights: threeRows, progress: 1.05, isExpanded: true, reduceMotion: true
+    )
+    #expect(reducedOvershoot == .init(height: 144, rowOffsetsY: [0, 48, 96], opacity: 1))
+
+    // 8. Follower row selection and upward collapse cushion: only rows strictly below `.curtain`, active only for
+    //    `progress < 0` under normal motion.
+    let flatEntries: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] = initialItems.map { .row($0) }
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: flatEntries).isEmpty)
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: collapsedEntries) == Set([archive, q4, spare]))
+    #expect(ListsDisclosureCurtain.followerRowIDs(in: expandedEntries) == Set([archive, q4, spare]))
+
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0.5, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 1.05, reboundSpan: 100, reduceMotion: false) == 0)
+    #expect(
+        abs(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: false) + 4.6)
+            < 0.001
+    )
+    #expect(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: true) == 0)
+
+    // 9. Animation and fallback settle selection: symmetric bouncy spring under normal motion, instant height + `.fade`
+    //    opacity under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
+    let expectedBouncy = Animation.bouncy(duration: 0.35)
     #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: true, reduceMotion: true) == nil)
     #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: false, reduceMotion: true) == nil)
-    #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: true, reduceMotion: false) == .move)
-    #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: false, reduceMotion: false) == .leave)
+    #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: true, reduceMotion: false) == expectedBouncy)
+    #expect(ListsDisclosureCurtain.treeAnimation(isExpanding: false, reduceMotion: false) == expectedBouncy)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: true) == .fade)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: true) == .fade)
-    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: false) == .move)
-    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) == .leave)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: false) == expectedBouncy)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) == expectedBouncy)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(isExpanding: true, reduceMotion: false) - 0.85) < 0.001)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(isExpanding: false, reduceMotion: false) - 0.85) < 0.001)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(isExpanding: true, reduceMotion: true) - 0.2) < 0.001)
+    #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(isExpanding: false, reduceMotion: true) - 0.2) < 0.001)
 }
 
 /// Collapsing a branch in `ListsBrowsingView` removes its departed descendants from `geometry.frames` without letting
@@ -996,7 +1072,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     harness.pump()
     #expect(geometry.frames[core] == nil, "collapsing Core leaked a frame into geometry while curtain was active")
     #expect(geometry.frames[design] == nil, "collapsing Design leaked a frame into geometry while curtain was active")
-    for _ in 0..<14 {
+    for _ in 0..<20 {
         harness.pump()
     }
     #expect(geometry.frames[core] == nil, "collapsing Core leaked a frame into geometry after curtain settled")
@@ -1013,7 +1089,7 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
 
     // Re-expand Project: live children return with accurate frames in order above Spare.
     harness.send(.disclosureTapped(project))
-    for _ in 0..<16 {
+    for _ in 0..<20 {
         harness.pump()
     }
     let coreBack = try #require(geometry.frames[core], "re-expanded Core reported no frame")
@@ -1121,8 +1197,8 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "new child field inside collapsed parent did not scroll into view: y = \(scrollView.documentVisibleRect.minY)"
     )
 
-    // Pump past the full 0.35s + 0.2s curtain settle window and verify the TextField was never torn down.
-    for _ in 0..<14 {
+    // Pump past the full 0.35s + 0.5s curtain settle window and verify the TextField was never torn down.
+    for _ in 0..<20 {
         harness.pump()
     }
     #expect(harness.model.browsing.renaming == createdID, "new child rename closed prematurely after curtain window")

@@ -742,12 +742,12 @@ final class CardWalks: Walk {
 
         // (b) Collapse Project cleanly.
         projectDisclosure.tap()
-        settle(0.6)
+        settle(0.9)
         assertChildrenCollapsedCleanly(phase: "after collapse")
 
         // (c) Expand Project cleanly back in order above Spare.
         projectDisclosure.tap()
-        settle(0.7)
+        settle(0.9)
         XCTAssertEqual(projectDisclosure.value as? String, "Expanded", "Project did not re-expand")
         assertChildrenExpandedInOrder(phase: "after expand")
 
@@ -755,18 +755,18 @@ final class CardWalks: Walk {
         projectDisclosure.tap()
         settle(0.08)
         projectDisclosure.tap()
-        settle(0.8)
+        settle(1.0)
         XCTAssertEqual(projectDisclosure.value as? String, "Expanded", "rapid double-tap did not settle Expanded")
         assertChildrenExpandedInOrder(phase: "after rapid double-tap from expanded")
 
         // (e) Rapid double-tap mid-flight interruption from collapsed -> expand -> reverse back to collapsed.
         projectDisclosure.tap()
-        settle(0.6)
+        settle(0.9)
         assertChildrenCollapsedCleanly(phase: "collapsed before second double-tap")
         projectDisclosure.tap()
         settle(0.08)
         projectDisclosure.tap()
-        settle(0.6)
+        settle(0.9)
         assertChildrenCollapsedCleanly(phase: "after rapid double-tap from collapsed")
     }
 
