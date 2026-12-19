@@ -978,32 +978,47 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "pullTravel caps at 8 * firstHeight for >8-row folders without row overlap"
     )
 
-    let overshoot = ListsDisclosureCurtain.layoutMetrics(
-        rowHeights: threeRows, progress: 1.05, isExpanded: true, reduceMotion: false
-    )
-    #expect(abs(overshoot.height - 151.2) < 0.01)
-    let expectedOvershootOffsets: [CGFloat] = [1.8, 51.6, 101.4]
-    #expect(overshoot.rowOffsetsY.count == 3)
-    for index in 0..<3 {
-        #expect(abs(overshoot.rowOffsetsY[index] - expectedOvershootOffsets[index]) < 0.01)
+    // 7b. Contiguous elastic row vertical padding at overshoot (`progress > 1`): zero at `progress <= 1`, under Reduce
+    //     Motion, or for empty/non-positive inputs; exact `overshoot / (2 * K)` for 1-row, 3-row, and 6-row slices so
+    //     `sum(stretchedRowHeights) == restFullHeight + overshoot` while `layoutMetrics` keeps 0.000 pt gaps.
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: -0.05, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 0, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 0.5, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1, rowCount: 3, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 3, rowUnit: 50, reduceMotion: true) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 0, rowUnit: 50, reduceMotion: false) == 0)
+    #expect(ListsDisclosureCurtain.extraRowVerticalPadding(progress: 1.05, rowCount: 3, rowUnit: 0, reduceMotion: false) == 0)
+
+    let overshootProgress: CGFloat = 1.05
+    let rowUnit: CGFloat = 50
+    let restRowHeight: CGFloat = 48
+    let overshootCases: [(rowCount: Int, expectedOvershoot: CGFloat)] = [
+        (1, 0.05 * 3 * rowUnit),
+        (3, 0.05 * 3 * rowUnit),
+        (6, 0.05 * 4 * rowUnit),
+    ]
+    for (rowCount, expectedOvershoot) in overshootCases {
+        let extra = ListsDisclosureCurtain.extraRowVerticalPadding(
+            progress: overshootProgress, rowCount: rowCount, rowUnit: rowUnit, reduceMotion: false
+        )
+        let expectedExtra = expectedOvershoot / CGFloat(rowCount * 2)
+        #expect(abs(extra - expectedExtra) < 0.0001)
+        let stretchedHeights = Array(repeating: restRowHeight + extra * 2, count: rowCount)
+        let restFullHeight = restRowHeight * CGFloat(rowCount)
+        #expect(abs(stretchedHeights.reduce(0, +) - (restFullHeight + expectedOvershoot)) < 0.001)
+
+        let metrics = ListsDisclosureCurtain.layoutMetrics(
+            rowHeights: stretchedHeights, progress: overshootProgress, isExpanded: true, reduceMotion: false
+        )
+        #expect(metrics.rowOffsetsY.count == rowCount)
+        #expect(metrics.rowOffsetsY[0] == 0, "first child stays flush with parent bottom edge (0 pt guide gap)")
+        for index in 0..<(rowCount - 1) {
+            let delta = metrics.rowOffsetsY[index + 1] - metrics.rowOffsetsY[index]
+            #expect(abs(delta - stretchedHeights[index]) < 0.0001, "adjacent children stay contiguous (0 pt guide gap)")
+        }
+        #expect(abs(metrics.height - stretchedHeights.reduce(0, +)) < 0.0001)
+        #expect(abs((metrics.rowOffsetsY[rowCount - 1] + stretchedHeights[rowCount - 1]) - metrics.height) < 0.0001)
     }
-    let overshootDeltas = zip(overshoot.rowOffsetsY, [CGFloat(0), 48, 96]).map(-)
-    #expect(overshootDeltas[0] > 0 && overshootDeltas[1] > overshootDeltas[0] && overshootDeltas[2] > overshootDeltas[1])
-    #expect(overshoot.rowOffsetsY[2] + threeRows[2] <= overshoot.height + 0.001, "bottom child is never clipped")
-
-    let singleRowOvershoot = ListsDisclosureCurtain.layoutMetrics(
-        rowHeights: [48], progress: 1.05, isExpanded: true, reduceMotion: false
-    )
-    #expect(abs(singleRowOvershoot.height - 55.2) < 0.01, "1-row folder gets minimum 3 * firstHeight bounce span")
-    #expect(singleRowOvershoot.rowOffsetsY.count == 1)
-    #expect(abs(singleRowOvershoot.rowOffsetsY[0] - 3.6) < 0.01)
-    #expect(singleRowOvershoot.rowOffsetsY[0] + 48 <= singleRowOvershoot.height + 0.001)
-
-    let tenRowOvershoot = ListsDisclosureCurtain.layoutMetrics(
-        rowHeights: tenRows, progress: 1.05, isExpanded: true, reduceMotion: false
-    )
-    #expect(abs(tenRowOvershoot.height - 489.6) < 0.01, "large folder caps bounceSpan at 4 * firstHeight")
-    #expect(tenRowOvershoot.rowOffsetsY[9] + 48 <= tenRowOvershoot.height + 0.001)
 
     let reducedExpandStart = ListsDisclosureCurtain.layoutMetrics(
         rowHeights: threeRows, progress: 0, isExpanded: true, reduceMotion: true
@@ -1039,8 +1054,8 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     // 9. Animation and fallback settle selection: symmetric bouncy spring under normal motion, instant height + `.fade`
     //    opacity under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
     let expectedBouncy = Animation.bouncy(duration: 0.35)
-    #expect(ListsDisclosureCurtain.treeAnimation(reduceMotion: true) == nil)
-    #expect(ListsDisclosureCurtain.treeAnimation(reduceMotion: false) == expectedBouncy)
+    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: true) == nil)
+    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: false) == expectedBouncy)
     #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: true) == .fade)
     #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: false) == expectedBouncy)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
@@ -1112,6 +1127,94 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(coreBack.minY >= projectCollapsed.maxY - 1)
     #expect(designBack.minY >= coreBack.maxY - 1)
     #expect(spareBack.minY >= designBack.maxY - 1)
+}
+
+/// Deep 4-level hierarchy (`Today` [level 0] → `Trash` [level 1] → `Logbook` [level 2] → `Upcoming` [level 3] + area
+/// `JEJSJSBS` below) in `NSHostingView`: collapsing `Logbook` to idle, expanding from collapsed idle via
+/// `SubtreeCurtain.onAppear`, and mid-flight reversals on the same `parentID` via `SubtreeCurtain.onChange` all settle
+/// with contiguous resting frames and no stranded geometry (#289).
+@MainActor
+@Test func listsBrowsingViewDeepHierarchyExpandFromIdleAndMidFlightReversal() throws {
+    let store = try makeBrowsingStore()
+    let today = try store.createView(NewTaskView(title: "Today", color: .blue, icon: "star"))
+    let trash = try store.createView(NewTaskView(title: "Trash", parent: today, color: .indigo, icon: "trash"))
+    let logbook = try store.createView(NewTaskView(title: "Logbook", parent: trash, color: .green, icon: "book"))
+    let upcoming = try store.createView(NewTaskView(title: "Upcoming", parent: logbook, color: .orange, icon: "calendar"))
+    let area = try store.createView(NewTaskView(title: "JEJSJSBS", kind: .area))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let todayExpanded = try #require(geometry.frames[today])
+    let trashExpanded = try #require(geometry.frames[trash])
+    let logbookExpanded = try #require(geometry.frames[logbook])
+    let upcomingExpanded = try #require(geometry.frames[upcoming])
+    let areaExpanded = try #require(geometry.frames[area])
+    #expect(abs(trashExpanded.minY - todayExpanded.maxY) <= 1)
+    #expect(abs(logbookExpanded.minY - trashExpanded.maxY) <= 1)
+    #expect(abs(upcomingExpanded.minY - logbookExpanded.maxY) <= 1)
+    #expect(areaExpanded.minY > upcomingExpanded.maxY)
+
+    // 1. Collapse Logbook and settle to idle.
+    harness.send(.disclosureTapped(logbook))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(geometry.frames[upcoming] == nil, "collapsed Upcoming leaked a frame after settle")
+    let logbookCollapsed = try #require(geometry.frames[logbook])
+    let areaCollapsed = try #require(geometry.frames[area])
+    #expect(
+        abs((areaExpanded.minY - areaCollapsed.minY) - upcomingExpanded.height) <= 2,
+        "area did not rise by Upcoming's height after Logbook collapsed"
+    )
+
+    // 2. Expand Logbook from collapsed idle and settle.
+    harness.send(.disclosureTapped(logbook))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let upcomingAfterExpand = try #require(geometry.frames[upcoming], "expanded Upcoming reported no frame")
+    let areaAfterExpand = try #require(geometry.frames[area])
+    #expect(abs(upcomingAfterExpand.minY - logbookCollapsed.maxY) <= 1)
+    #expect(abs(upcomingAfterExpand.height - upcomingExpanded.height) <= 1)
+    #expect(abs(areaAfterExpand.minY - areaExpanded.minY) <= 2)
+
+    // 3. Mid-flight reversal from expanded: collapse -> reverse back to expand -> settle.
+    harness.send(.disclosureTapped(logbook))
+    harness.pump()
+    harness.pump()
+    harness.send(.disclosureTapped(logbook))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    let upcomingAfterReExpand = try #require(geometry.frames[upcoming], "Upcoming missing after mid-flight re-expand")
+    let areaAfterReExpand = try #require(geometry.frames[area])
+    #expect(abs(upcomingAfterReExpand.minY - logbookCollapsed.maxY) <= 1)
+    #expect(abs(upcomingAfterReExpand.height - upcomingExpanded.height) <= 1)
+    #expect(abs(areaAfterReExpand.minY - areaExpanded.minY) <= 2)
+
+    // 4. Mid-flight reversal from collapsed idle: collapse -> settle -> expand -> reverse back to collapse -> settle.
+    harness.send(.disclosureTapped(logbook))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    harness.send(.disclosureTapped(logbook))
+    harness.pump()
+    harness.pump()
+    harness.send(.disclosureTapped(logbook))
+    for _ in 0..<20 {
+        harness.pump()
+    }
+    #expect(geometry.frames[upcoming] == nil, "Upcoming leaked a frame after mid-flight re-collapse")
+    let areaAfterReCollapse = try #require(geometry.frames[area])
+    #expect(abs(areaAfterReCollapse.minY - areaCollapsed.minY) <= 2)
 }
 
 /// Unfolding a collapsed parent via `New list` (which expands the parent and opens the new child's `.listField` in the

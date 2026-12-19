@@ -88,12 +88,6 @@ struct ListsBrowsingView: View {
                 naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
                 reconcileCurtain(from: oldItems, to: newItems)
             }
-            .onChange(of: curtain?.generation) { _, newGeneration in
-                guard let newGeneration, let activeCurtain = curtain, activeCurtain.generation == newGeneration else {
-                    return
-                }
-                animateCurtain(to: activeCurtain.isExpanding, token: newGeneration)
-            }
             .onChange(of: browsing.dragsRows) { _, dragsRows in
                 if !dragsRows {
                     settleTask?.cancel()
@@ -139,10 +133,7 @@ struct ListsBrowsingView: View {
     }
 
     private var treeAnimation: Animation? {
-        if curtain != nil {
-            return ListsDisclosureCurtain.treeAnimation(reduceMotion: reduceMotion)
-        }
-        return reduceMotion ? .fade : .move
+        curtain != nil ? nil : (reduceMotion ? .fade : .move)
     }
 
     /// Structural state of the tree that drives westron motion — changes on mode switch, reorder, insert/delete,
@@ -376,8 +367,12 @@ struct ListsBrowsingView: View {
             case .curtain(_, let curtainItems, let isExpanding):
                 SubtreeCurtain(
                     progress: curtainProgress,
+                    generation: curtain?.generation ?? 0,
+                    itemCount: curtainItems.count,
+                    bounceRowUnit: .size.control.l,
                     isExpanded: isExpanding,
-                    reduceMotion: reduceMotion
+                    reduceMotion: reduceMotion,
+                    onReadyToAnimate: animateCurtain(generation:)
                 ) {
                     ForEach(curtainItems) { child in
                         self.item(
@@ -562,8 +557,8 @@ struct ListsBrowsingView: View {
         return curtainGeneration
     }
 
-    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 and shares the exact bouncy
-    /// transaction (or instant toggle under Reduce Motion) with the chevron and lower siblings.
+    /// Handles an interactive disclosure chevron tap so the curtain mounts on Frame 0 and the parent's
+    /// `DisclosureChevron` rotates on the matching bouncy spring (or instant toggle under Reduce Motion).
     private func toggleDisclosure(of parentID: ViewID, action: TaskViewList.UserAction, expanding: Bool) {
         guard drag == nil && settling == nil else {
             send(action)
@@ -578,7 +573,7 @@ struct ListsBrowsingView: View {
         )
         pendingInteractiveToggle = InteractiveToggle(parentID: parentID, expanding: expanding)
         setCurtainWithoutAnimation(nextCurtain)
-        let toggleAnimation = ListsDisclosureCurtain.treeAnimation(reduceMotion: reduceMotion)
+        let toggleAnimation = ListsDisclosureCurtain.chevronAnimation(reduceMotion: reduceMotion)
         var transaction = Transaction(animation: toggleAnimation)
         transaction.disablesAnimations = reduceMotion
         withTransaction(transaction) {
@@ -647,7 +642,9 @@ struct ListsBrowsingView: View {
         }
     }
 
-    private func animateCurtain(to expanded: Bool, token: UInt64) {
+    private func animateCurtain(generation token: UInt64) {
+        guard let activeCurtain = curtain, activeCurtain.generation == token else { return }
+        let expanded = activeCurtain.isExpanding
         let animation = ListsDisclosureCurtain.curtainAnimation(reduceMotion: reduceMotion)
         withAnimation(animation, completionCriteria: .removed) {
             snapCurtainProgress = false
@@ -1495,6 +1492,7 @@ private struct ListsBrowsingListItem: View {
     private let send: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var listTitlePaddingVertical: CGFloat = .space100
     #endif
@@ -1594,7 +1592,9 @@ private struct ListsBrowsingListItem: View {
                 .fontWeight(list.isSelected ? nil : .medium)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 #if os(iOS)
-                .padding(.vertical, listTitlePaddingVertical)
+                .padding(.vertical, listTitlePaddingVertical + curtainExtraVerticalPadding)
+                #else
+                .padding(.vertical, curtainExtraVerticalPadding)
                 #endif
         } leading: {
             IconTile(list.icon)
@@ -1763,9 +1763,9 @@ struct ListsDisclosureCurtain: Equatable {
         }
     }
 
-    /// Animation driving the outer tree and disclosure chevron for a branch toggle: symmetric `.bouncy` spring under
-    /// normal motion and `nil` (instant height/chevron change) under Reduce Motion.
-    static func treeAnimation(reduceMotion: Bool) -> Animation? {
+    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: symmetric `.bouncy` spring under normal
+    /// motion and `nil` (instant chevron change) under Reduce Motion.
+    static func chevronAnimation(reduceMotion: Bool) -> Animation? {
         if reduceMotion { return nil }
         return .bouncy(duration: Westron.Transition.move.duration)
     }
@@ -1797,10 +1797,27 @@ struct ListsDisclosureCurtain: Equatable {
         return Double(min(1, clamped * 2))
     }
 
-    /// Computes clipped curtain height and per-row vertical drawer/accordion positions for a given interpolated
-    /// `progress`. For `progress <= 1`, rows slide as a physical drawer behind the parent seam; for `progress > 1`,
-    /// rows fan elastically across the overshoot cushion without clipping the bottom child; under Reduce Motion, height
-    /// snaps immediately with zero vertical slide.
+    /// Computes per-row top and bottom vertical padding added during the bouncy expand overshoot (`progress > 1`) so
+    /// child rows absorb the elastic bounce inside their own contiguous frames (`sum(rowHeights) == restFullHeight +
+    /// overshoot`) without opening vertical breaks in `ListRow`'s `border.guide` lines.
+    static func extraRowVerticalPadding(
+        progress: CGFloat,
+        rowCount: Int,
+        rowUnit: CGFloat,
+        reduceMotion: Bool
+    ) -> CGFloat {
+        guard !reduceMotion, progress > 1, rowCount > 0, rowUnit > 0 else { return 0 }
+        let clampedRows = min(max(rowCount, 3), 4)
+        let bounceSpan = CGFloat(clampedRows) * rowUnit
+        let overshoot = (progress - 1) * bounceSpan
+        return overshoot / CGFloat(rowCount * 2)
+    }
+
+    /// Computes clipped curtain height and per-row vertical drawer positions for a given interpolated `progress`.
+    /// For `progress <= 1`, rows slide as a physical drawer behind the parent seam; for `progress > 1`, child rows
+    /// already include `extraRowVerticalPadding` in their measured heights, so `layoutMetrics` keeps rows strictly
+    /// edge-to-edge contiguous with zero gaps in ancestor `border.guide` lines; under Reduce Motion, height snaps
+    /// immediately with zero vertical slide.
     static func layoutMetrics(
         rowHeights: [CGFloat],
         progress: CGFloat,
@@ -1823,30 +1840,20 @@ struct ListsDisclosureCurtain: Equatable {
                 rowOffsetsY: naturalOffsetsY
             )
         }
+        if progress > 1 {
+            return LayoutMetrics(height: fullHeight, rowOffsetsY: naturalOffsetsY)
+        }
         let firstHeight = max(0, rowHeights[0])
         let pullTravel = min(fullHeight, firstHeight * 8)
-        let bounceSpan = min(max(fullHeight, firstHeight * 3), firstHeight * 4)
-
+        let clampedProgress = max(0, progress)
+        let height = fullHeight * clampedProgress
+        let drawerShift = -(1 - clampedProgress) * pullTravel
         var rowOffsetsY: [CGFloat] = []
         rowOffsetsY.reserveCapacity(rowHeights.count)
-        if progress <= 1 {
-            let clampedProgress = max(0, progress)
-            let height = fullHeight * clampedProgress
-            let drawerShift = -(1 - clampedProgress) * pullTravel
-            for naturalY in naturalOffsetsY {
-                rowOffsetsY.append(naturalY + drawerShift)
-            }
-            return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY)
-        } else {
-            let overshoot = (progress - 1) * bounceSpan
-            let height = fullHeight + overshoot
-            let denominator = CGFloat(rowHeights.count + 1)
-            for index in naturalOffsetsY.indices {
-                let fraction = CGFloat(index + 1) / denominator
-                rowOffsetsY.append(naturalOffsetsY[index] + overshoot * fraction)
-            }
-            return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY)
+        for naturalY in naturalOffsetsY {
+            rowOffsetsY.append(naturalY + drawerShift)
         }
+        return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY)
     }
 
     /// Iteratively collects the `.row` IDs appearing strictly after `.curtain` in `drawn` so only lower siblings receive
@@ -2094,11 +2101,19 @@ struct ListsDisclosureCurtain: Equatable {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var listsCurtainRowExtraVerticalPadding: CGFloat = 0
+}
+
 /// Clipped subtree curtain container rendered directly beneath an expanding or collapsing branch parent (#289).
 private struct SubtreeCurtain<Content: View>: View, Animatable {
     nonisolated var progress: CGFloat
+    let generation: UInt64
+    let itemCount: Int
+    let bounceRowUnit: CGFloat
     let isExpanded: Bool
     let reduceMotion: Bool
+    let onReadyToAnimate: (UInt64) -> Void
     let content: Content
 
     nonisolated var animatableData: CGFloat {
@@ -2108,26 +2123,51 @@ private struct SubtreeCurtain<Content: View>: View, Animatable {
 
     init(
         progress: CGFloat,
+        generation: UInt64,
+        itemCount: Int,
+        bounceRowUnit: CGFloat,
         isExpanded: Bool,
         reduceMotion: Bool,
+        onReadyToAnimate: @escaping (UInt64) -> Void,
         @ViewBuilder content: () -> Content
     ) {
         self.progress = progress
+        self.generation = generation
+        self.itemCount = itemCount
+        self.bounceRowUnit = bounceRowUnit
         self.isExpanded = isExpanded
         self.reduceMotion = reduceMotion
+        self.onReadyToAnimate = onReadyToAnimate
         self.content = content()
     }
 
     var body: some View {
+        let extraVerticalPadding = ListsDisclosureCurtain.extraRowVerticalPadding(
+            progress: progress,
+            rowCount: itemCount,
+            rowUnit: bounceRowUnit,
+            reduceMotion: reduceMotion
+        )
         SubtreeCurtainLayout(
             progress: progress,
             isExpanded: isExpanded,
             reduceMotion: reduceMotion
         ) {
             content
+                .environment(\.listsCurtainRowExtraVerticalPadding, extraVerticalPadding)
+                .transaction { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
         }
         .clipped()
         .opacity(ListsDisclosureCurtain.opacity(progress: progress, reduceMotion: reduceMotion))
+        .onAppear {
+            onReadyToAnimate(generation)
+        }
+        .onChange(of: generation) { _, newGeneration in
+            onReadyToAnimate(newGeneration)
+        }
     }
 }
 
