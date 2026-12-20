@@ -80,11 +80,13 @@ struct ListsBrowsingView: View {
 
     /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
     /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
-    /// and animates smoothly instead of snapping in a single frame (#287).
-    @State private var renamingReveal = ListsRenamingReveal()
+    /// and animates smoothly instead of snapping in a single frame (#287, #299).
+    @State private var renamingReveal: ListsRenamingReveal
     #if os(iOS)
     @State private var scrollViewport = BrowsingScrollViewport()
     @State private var scrollInsetHeight: CGFloat = 0
+    @State private var initialRevealFallbackTask: Task<Void, Never>?
+    @State private var menuCreationTask: Task<Void, Never>?
     #endif
     #if os(macOS)
     @State private var macClipShrinkHeight: CGFloat = 0
@@ -127,6 +129,11 @@ struct ListsBrowsingView: View {
         self.send = send
         _mountedItems = State(initialValue: MountedItemsTracker(items: browsing.items))
         _geometry = State(initialValue: geometry)
+        #if os(iOS)
+        _renamingReveal = State(initialValue: ListsRenamingReveal(defersInitialRevealForKeyboard: true))
+        #else
+        _renamingReveal = State(initialValue: ListsRenamingReveal())
+        #endif
         self.driver = driver
     }
 
@@ -163,6 +170,11 @@ struct ListsBrowsingView: View {
                 curtainCleanupTask = nil
                 insertionCleanupTask?.cancel()
                 insertionCleanupTask = nil
+                #if os(iOS)
+                cancelInitialRevealFallback()
+                menuCreationTask?.cancel()
+                menuCreationTask = nil
+                #endif
                 #if os(macOS)
                 cancelMacShrinkReveal()
                 #endif
@@ -194,8 +206,8 @@ struct ListsBrowsingView: View {
         let expanding: Bool
     }
 
-    private var treeAnimation: Animation? {
-        curtain != nil ? nil : (reduceMotion ? .fade : .move)
+    private func treeAnimation(isInserting: Bool) -> Animation? {
+        (curtain != nil || isInserting) ? nil : (reduceMotion ? .fade : .move)
     }
 
     /// Structural state of the tree that drives westron motion — changes on mode switch, reorder, insert/delete,
@@ -235,6 +247,9 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    #if os(iOS)
+                    scheduleInitialRevealFallbackIfNeeded(with: scroller)
+                    #endif
                 }
                 .onChange(of: browsing.renaming) { _, id in
                     #if os(macOS)
@@ -248,6 +263,9 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    #if os(iOS)
+                    scheduleInitialRevealFallbackIfNeeded(with: scroller)
+                    #endif
                 }
                 .onChange(of: viewport) { oldViewport, newViewport in
                     #if os(macOS)
@@ -266,6 +284,11 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    #if os(iOS)
+                    if renamingReveal.awaitsInitialKeyboardShrinkID == nil {
+                        cancelInitialRevealFallback()
+                    }
+                    #endif
                     #if os(macOS)
                     if oldViewport.height > 0,
                        newViewport.height < oldViewport.height,
@@ -307,10 +330,17 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    if renamingReveal.awaitsInitialKeyboardShrinkID == nil {
+                        cancelInitialRevealFallback()
+                    }
                 }
                 #endif
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
-                    if let id = browsing.renaming, viewport.height > 0, (naturalRowWidths[id] ?? 0) > viewport.width {
+                    if let id = browsing.renaming,
+                       renamingReveal.pendingInsetRevealID != id,
+                       viewport.height > 0,
+                       (naturalRowWidths[id] ?? 0) > viewport.width
+                    {
                         renamingReveal.noteWideReveal(for: id)
                         scrollToRenaming(id, isWide: true, with: scroller)
                     }
@@ -335,6 +365,35 @@ struct ListsBrowsingView: View {
             renamingReveal.scrollHeightChanged(to: height, viewport: viewport, renaming: browsing.renaming),
             with: scroller
         )
+        if renamingReveal.awaitsInitialKeyboardShrinkID == nil {
+            cancelInitialRevealFallback()
+        }
+    }
+
+    private func cancelInitialRevealFallback() {
+        initialRevealFallbackTask?.cancel()
+        initialRevealFallbackTask = nil
+    }
+
+    /// Fallback reveal for hardware-keyboard sessions where no software keyboard rises to shrink
+    /// `UIScrollView.adjustedContentInset`, cancelled as soon as keyboard shrink arrives or renaming ends (#299).
+    private func scheduleInitialRevealFallbackIfNeeded(with scroller: ScrollViewProxy) {
+        cancelInitialRevealFallback()
+        guard let id = renamingReveal.awaitsInitialKeyboardShrinkID else { return }
+        let delay = Westron.Transition.enter.duration
+        initialRevealFallbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            initialRevealFallbackTask = nil
+            performReveal(
+                renamingReveal.fallbackReveal(
+                    for: id,
+                    viewport: viewport,
+                    scrollVisibleHeight: currentScrollVisibleHeight
+                ),
+                with: scroller
+            )
+        }
     }
     #endif
 
@@ -560,11 +619,6 @@ struct ListsBrowsingView: View {
                     }
                 }
                 .opacity(settling?.id == item.id ? 0 : 1)
-                .transaction { transaction in
-                    if isInsertedRow && snapInsertionProgress {
-                        transaction.animation = nil
-                    }
-                }
                 .transition(.identity)
             case .slot:
                 if let drag {
@@ -606,7 +660,7 @@ struct ListsBrowsingView: View {
                     LazyVStack(alignment: .leading, spacing: 0) { rows }
                 }
             }
-            .animation(treeAnimation, value: treeMotion)
+            .animation(treeAnimation(isInserting: activeInsertion != nil && !insertionSettled), value: treeMotion)
             if let activeInsertion {
                 InsertedRowScrollSpacer(
                     naturalHeight: effectiveInsertionNaturalHeight(for: activeInsertion),
@@ -698,7 +752,16 @@ struct ListsBrowsingView: View {
         }
         #endif
         #if os(iOS)
-        .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
+        .background {
+            BrowsingScrollViewportAnchor(viewport: scrollViewport) {
+                guard browsing.renaming != nil,
+                      let height = scrollViewport.visibleHeight,
+                      height > 0,
+                      height != scrollInsetHeight
+                else { return }
+                scrollInsetHeight = height
+            }
+        }
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
@@ -783,7 +846,7 @@ struct ListsBrowsingView: View {
                 reportsGeometry: !isOutgoing,
                 treeSpace: Self.treeSpace,
                 geometry: geometry,
-                send: send
+                send: sendMenuAction
             )
             .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry, enabled: !isOutgoing)
             .padding(.top, .space.betweenGroups)
@@ -803,7 +866,7 @@ struct ListsBrowsingView: View {
                     treeSpace: Self.treeSpace,
                     geometry: geometry,
                     onToggleDisclosure: toggleDisclosure,
-                    send: send
+                    send: sendMenuAction
                 )
                 if !isOutgoing {
                     naturalWidthProbe(of: item.id)
@@ -1217,6 +1280,29 @@ struct ListsBrowsingView: View {
         }
     }
 
+    /// Dispatches a menu action, delaying `.newListMenuItemChosen` and `.newAreaMenuItemChosen` on iOS by
+    /// `Westron.Transition.fade.duration` so UIKit's popup menu dismisses before the new row unfolds and raises the
+    /// keyboard without a pre-keyboard snap (#299).
+    private func sendMenuAction(_ action: TaskViewList.UserAction) {
+        #if os(iOS)
+        switch action {
+        case .newListMenuItemChosen, .newAreaMenuItemChosen:
+            menuCreationTask?.cancel()
+            let delay = Westron.Transition.fade.duration
+            menuCreationTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                menuCreationTask = nil
+                send(action)
+            }
+        default:
+            send(action)
+        }
+        #else
+        send(action)
+        #endif
+    }
+
     /// One stage of the long press or immediate grip pan, handed to the drag, whose release sends its drop immediately
     /// and glides the floating card smoothly into the landed slot.
     private func pressChanged(_ phase: ListsDrag.Phase, indent: CGFloat) {
@@ -1231,6 +1317,10 @@ struct ListsBrowsingView: View {
             guard let next else { return }
             clearCurtainImmediately()
             clearInsertionImmediately()
+            #if os(iOS)
+            menuCreationTask?.cancel()
+            menuCreationTask = nil
+            #endif
             dragSession += 1
             dragSidewaysOffset = geometry.sidewaysOffset
             #if os(iOS)
@@ -1321,7 +1411,7 @@ struct ListsBrowsingView: View {
             ToolbarItem(placement: .bottomBar) {
                 ListsBottomBar(
                     bar: browsing.bar,
-                    send: send
+                    send: sendMenuAction
                 )
                 .frame(width: barWidth, height: .size.control.l)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1335,10 +1425,10 @@ struct ListsBrowsingView: View {
                         legacyToolbarMenu(more, send: legacySendInMotion)
                     }
                     legacySearchItem(bar.search)
-                    legacyToolbarMenu(bar.add, send: legacySendInMotion)
+                    legacyToolbarMenu(bar.add, send: sendMenuAction)
                 case .editing(let bar):
                     Spacer()
-                    legacyToolbarMenu(bar.add, send: legacySendInMotion)
+                    legacyToolbarMenu(bar.add, send: sendMenuAction)
                     legacyDoneButton(bar.done)
                 }
             }
@@ -1446,10 +1536,6 @@ private struct ListsBottomBar: View {
         withAnimation(barAnimation) { send(action) }
     }
 
-    private func sendCreationInMotion(_ action: TaskViewList.UserAction) {
-        withAnimation(reduceMotion ? .fade : .enter) { send(action) }
-    }
-
     var body: some View {
         GlassEffectContainer(spacing: .space50) {
             HStack(spacing: .space.withinGroup) {
@@ -1469,7 +1555,7 @@ private struct ListsBottomBar: View {
                         .glassEffectTransition(morphGlassTransition)
                 case .editing(let editingBar):
                     Spacer(minLength: 0)
-                    barMenu(editingBar.add, send: sendCreationInMotion)
+                    barMenu(editingBar.add, send: send)
                         .transition(slotContentTransition)
                         .glassEffect(.regular.interactive(), in: Capsule())
                         .glassEffectID(GlassID.morphSearchToAdd, in: glassNamespace)
@@ -1487,7 +1573,7 @@ private struct ListsBottomBar: View {
         Group {
             switch bar {
             case .browsing(let browsingBar):
-                barMenu(browsingBar.add, send: sendCreationInMotion)
+                barMenu(browsingBar.add, send: send)
                     .transition(inPlaceContentTransition)
             case .editing(let editingBar):
                 barDone(editingBar.done)
@@ -1705,12 +1791,6 @@ private struct BrowsingContextMenu: ViewModifier {
     let menu: TaskViewList.Model.Browsing.ContextMenu?
     let send: (TaskViewList.UserAction) -> Void
 
-    #if !os(watchOS)
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
-    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
-    #endif
-
     func body(content: Content) -> some View {
         #if os(watchOS)
         content
@@ -1718,14 +1798,7 @@ private struct BrowsingContextMenu: ViewModifier {
         if let menu {
             content
                 .contextMenu {
-                    BrowsingMenuItems(menu: menu) { action in
-                        switch action {
-                        case .newListMenuItemChosen, .newAreaMenuItemChosen:
-                            withAnimation(reduceMotion ? .fade : .enter) { send(action) }
-                        default:
-                            send(action)
-                        }
-                    }
+                    BrowsingMenuItems(menu: menu, send: send)
                 }
         } else {
             content
@@ -2879,32 +2952,71 @@ private struct InsertedRowScrollSpacer: View, Animatable {
 /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
 /// updates so iOS never calls `ScrollViewProxy.scrollTo` while `UIScrollView.adjustedContentInset` still holds its
 /// pre-keyboard height (which causes `SwiftUI.HostingScrollView.updateAnimationTarget` to snap `contentOffset` in a
-/// single un-animated frame; #287).
+/// single un-animated frame, or snaps a newly created row onto the pre-keyboard bottom before the keyboard rises;
+/// #287, #299).
 struct ListsRenamingReveal {
     enum Action: Equatable {
         case none
         case reveal(ViewID, height: CGFloat)
     }
 
+    private enum Pending: Equatable {
+        case awaitingKeyboardShrink(id: ViewID, baselineHeight: CGFloat)
+        case awaitingInsetCatchUp(id: ViewID)
+
+        var id: ViewID {
+            switch self {
+            case .awaitingKeyboardShrink(let id, _), .awaitingInsetCatchUp(let id):
+                id
+            }
+        }
+    }
+
+    private let defersInitialRevealForKeyboard: Bool
+    private var activeRenamingID: ViewID?
     private var revealedID: ViewID?
-    private(set) var pendingInsetRevealID: ViewID?
+    private var pending: Pending?
     private var lastObservedScrollHeight: CGFloat = 0
     private var lastScrollTriggeredHeight: CGFloat?
 
+    init(defersInitialRevealForKeyboard: Bool = false) {
+        self.defersInitialRevealForKeyboard = defersInitialRevealForKeyboard
+    }
+
+    var pendingInsetRevealID: ViewID? {
+        pending?.id
+    }
+
+    var awaitsInitialKeyboardShrinkID: ViewID? {
+        if case .awaitingKeyboardShrink(let id, _) = pending {
+            return id
+        }
+        return nil
+    }
+
     mutating func renamingChanged(to id: ViewID?, viewport: CGSize, scrollVisibleHeight: CGFloat?) -> Action {
         guard let id else {
+            activeRenamingID = nil
             revealedID = nil
-            pendingInsetRevealID = nil
+            pending = nil
             lastScrollTriggeredHeight = nil
             return .none
         }
+        let hadSettledKeyboard = activeRenamingID != nil && revealedID != nil && pending == nil
+        activeRenamingID = id
         if let scrollVisibleHeight, scrollVisibleHeight > 0 {
             lastObservedScrollHeight = scrollVisibleHeight
         }
         let height = effectiveHeight(viewportHeight: viewport.height, scrollVisibleHeight: scrollVisibleHeight)
+        if defersInitialRevealForKeyboard && !hadSettledKeyboard {
+            revealedID = nil
+            pending = .awaitingKeyboardShrink(id: id, baselineHeight: height)
+            lastScrollTriggeredHeight = nil
+            return .none
+        }
         guard height > 0 else { return .none }
         revealedID = id
-        pendingInsetRevealID = nil
+        pending = nil
         lastScrollTriggeredHeight = nil
         return .reveal(id, height: height)
     }
@@ -2917,14 +3029,37 @@ struct ListsRenamingReveal {
         scrollVisibleHeight: CGFloat?
     ) -> Action {
         guard let id, newViewport.height > 0 else { return .none }
-        let needsInitialReveal = revealedID != id
-        let heightShrank = oldViewport.height > 0 && newViewport.height < oldViewport.height
+        let heightShrank = oldViewport.height > 0 && newViewport.height < oldViewport.height - 1
         let widthChangedWhileWide = newViewport.width != oldViewport.width && isWide
+
+        if case .awaitingKeyboardShrink(let pendingID, let baseline) = pending, pendingID == id {
+            let shrankFromBaseline = baseline > 0 && newViewport.height < baseline - 1
+            if heightShrank || shrankFromBaseline {
+                if let scrollVisibleHeight, scrollVisibleHeight > newViewport.height + 1 {
+                    pending = .awaitingInsetCatchUp(id: id)
+                    return .none
+                }
+                revealedID = id
+                pending = nil
+                lastScrollTriggeredHeight = newViewport.height
+                return .reveal(id, height: newViewport.height)
+            }
+            if baseline <= 0 {
+                let nextBaseline = effectiveHeight(
+                    viewportHeight: newViewport.height,
+                    scrollVisibleHeight: scrollVisibleHeight
+                )
+                pending = .awaitingKeyboardShrink(id: id, baselineHeight: nextBaseline)
+            }
+            return .none
+        }
+
+        let needsInitialReveal = revealedID != id
         guard needsInitialReveal || heightShrank || widthChangedWhileWide else { return .none }
 
-        if heightShrank && !needsInitialReveal && !widthChangedWhileWide {
+        if heightShrank && !widthChangedWhileWide {
             if let scrollVisibleHeight, scrollVisibleHeight > newViewport.height + 1 {
-                pendingInsetRevealID = id
+                pending = .awaitingInsetCatchUp(id: id)
                 return .none
             }
             if let triggered = lastScrollTriggeredHeight, abs(triggered - newViewport.height) <= 1 {
@@ -2932,7 +3067,7 @@ struct ListsRenamingReveal {
             }
         }
         revealedID = id
-        pendingInsetRevealID = nil
+        pending = nil
         lastScrollTriggeredHeight = newViewport.height
         return .reveal(id, height: newViewport.height)
     }
@@ -2946,16 +3081,35 @@ struct ListsRenamingReveal {
         let shrank = lastObservedScrollHeight > 0 && scrollVisibleHeight < lastObservedScrollHeight - 1
         lastObservedScrollHeight = scrollVisibleHeight
         guard let id else {
-            pendingInsetRevealID = nil
+            pending = nil
             return .none
         }
-        let pendingReady = pendingInsetRevealID == id
-            && (viewport.height <= 0 || scrollVisibleHeight <= viewport.height + 1)
-        guard pendingReady || shrank else { return .none }
+        switch pending {
+        case .awaitingKeyboardShrink(let pendingID, let baseline) where pendingID == id:
+            let shrankBelowBaseline = baseline > 0 && scrollVisibleHeight < baseline - 1
+            guard shrank || shrankBelowBaseline else { return .none }
+        case .awaitingInsetCatchUp(let pendingID) where pendingID == id:
+            let caughtUp = viewport.height <= 0 || scrollVisibleHeight <= viewport.height + 1
+            guard caughtUp || shrank else { return .none }
+        default:
+            guard shrank else { return .none }
+        }
         revealedID = id
-        pendingInsetRevealID = nil
+        pending = nil
         lastScrollTriggeredHeight = scrollVisibleHeight
         return .reveal(id, height: scrollVisibleHeight)
+    }
+
+    /// Reveals `id` if it is still awaiting an initial keyboard shrink (e.g. when a hardware keyboard is attached and
+    /// no software keyboard rises to shrink the viewport).
+    mutating func fallbackReveal(for id: ViewID, viewport: CGSize, scrollVisibleHeight: CGFloat?) -> Action {
+        guard case .awaitingKeyboardShrink(let pendingID, _) = pending, pendingID == id else { return .none }
+        let height = effectiveHeight(viewportHeight: viewport.height, scrollVisibleHeight: scrollVisibleHeight)
+        guard height > 0 else { return .none }
+        revealedID = id
+        pending = nil
+        lastScrollTriggeredHeight = height
+        return .reveal(id, height: height)
     }
 
     mutating func noteWideReveal(for id: ViewID) {
@@ -2986,18 +3140,22 @@ private final class BrowsingScrollViewport {
     }
 }
 
-/// Attaches `BrowsingScrollViewport` to the tree's enclosing `UIScrollView` once mounted in a window.
+/// Attaches `BrowsingScrollViewport` to the tree's enclosing `UIScrollView` once mounted in a window and forwards
+/// safe-area inset updates (such as the rising iOS software keyboard) without firing during steady-state scrolling.
 private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
     let viewport: BrowsingScrollViewport
+    let onInsetChange: () -> Void
 
     func makeUIView(context: Context) -> AnchorView {
         let view = AnchorView()
         view.viewport = viewport
+        view.onInsetChange = onInsetChange
         return view
     }
 
     func updateUIView(_ uiView: AnchorView, context: Context) {
         uiView.viewport = viewport
+        uiView.onInsetChange = onInsetChange
         if uiView.window != nil {
             viewport.scrollView = uiView.enclosingScrollView
         }
@@ -3005,10 +3163,16 @@ private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
 
     final class AnchorView: UIView {
         var viewport: BrowsingScrollViewport?
+        var onInsetChange: (() -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             viewport?.scrollView = window != nil ? enclosingScrollView : nil
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            onInsetChange?()
         }
     }
 }

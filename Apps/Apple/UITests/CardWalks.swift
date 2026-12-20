@@ -645,6 +645,132 @@ final class CardWalks: Walk {
         settle(0.4)
     }
 
+    /// On a screenful (15+ rows) Lists screen, tapping bottom-right `+ -> New list` must scroll the newly created row
+    /// upward smoothly in one motion synchronized with the rising software keyboard — never snapping onto the bottom
+    /// of the pre-keyboard viewport first and pausing before rising with the keyboard — and selects `"New list"` so
+    /// immediate typing replaces it cleanly (#299).
+    func testListsScreenNewListScrollsWithKeyboardWithoutSnap() throws {
+        let inbox = listNamed("Inbox")
+        XCTAssertTrue(inbox.waitForExistence(timeout: 2), "Inbox row is missing")
+
+        let add = app.buttons["Add"].firstMatch
+        let newList = app.buttons["New list"].firstMatch
+        let field = app.textFields.matching(NSPredicate(format: "label == %@", "List name")).firstMatch
+        let keyboard = app.keyboards.firstMatch
+
+        // Default seed has 13 rows; add 2 more lists so 15 rows fill the iPhone screen down to the bottom toolbar.
+        for index in 1...2 {
+            XCTAssertTrue(add.waitForExistence(timeout: 2), "Add button missing before Fill \(index)")
+            add.tap()
+            XCTAssertTrue(newList.waitForExistence(timeout: 2), "Add menu missing New list before Fill \(index)")
+            newList.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 2), "New list field missing for Fill \(index)")
+            app.typeText("Fill \(index)\n")
+            XCTAssertTrue(listNamed("Fill \(index)").waitForExistence(timeout: 3), "Fill \(index) row missing")
+        }
+        settle(0.6)
+
+        // Ensure scrolled to top so row #16 will be created right at the bottom edge of the screen.
+        if !inbox.isHittable || inbox.frame.minY < 40 {
+            app.swipeDown()
+            settle(0.5)
+        }
+        let inboxBefore = inbox.frame
+        let screenHeight = app.windows.firstMatch.frame.height
+        let screenWidth = app.windows.firstMatch.frame.width
+        let beforeImage = XCUIScreen.main.screenshot().image
+        let beforeStrip = try captureDeepTileStrip(from: beforeImage)
+
+        // Tap `+` -> wait for menu -> tap `New list` via SpringBoard coordinates so XCUITest does not wait for
+        // animations before our frame sampler begins.
+        XCTAssertTrue(add.waitForExistence(timeout: 2), "Add button missing")
+        add.tap()
+        XCTAssertTrue(newList.waitForExistence(timeout: 2), "Add menu offers no New list")
+        let menuOpenImage = XCUIScreen.main.screenshot().image
+        let newListPoint = onScreen(newList)
+        newListPoint.tap()
+
+        struct FrameSample {
+            let ms: Int
+            let dy: Int
+            let kbVisible: Bool
+        }
+        var samples: [FrameSample] = []
+        let start = CFAbsoluteTimeGetCurrent()
+        while CFAbsoluteTimeGetCurrent() - start < 1.1 {
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            let shot = XCUIScreen.main.screenshot().image
+            let strip = try captureDeepTileStrip(from: shot)
+            let dy = bestDeepVerticalScrollOffset(from: beforeStrip, to: strip)
+            let kbVisible = try isKeyboardVisibleInBottomStrip(
+                of: shot,
+                comparedTo: menuOpenImage,
+                screenWidth: screenWidth,
+                screenHeight: screenHeight
+            )
+            samples.append(FrameSample(ms: elapsedMs, dy: dy, kbVisible: kbVisible))
+        }
+
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "New list did not open List name field")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 2), "New list did not raise software keyboard")
+        settle(0.2)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "new-list-settled-above-keyboard"
+        attachment.lifetime = .keepAlways
+        self.add(attachment)
+
+        let fieldFrame = field.frame
+        let keyboardFrame = keyboard.frame
+        XCTAssertLessThanOrEqual(
+            fieldFrame.maxY, keyboardFrame.minY,
+            "New list field \(fieldFrame) stayed covered by keyboard \(keyboardFrame)"
+        )
+        XCTAssertTrue(field.isHittable, "New list field is not hittable above keyboard")
+
+        let finalDy = Int((inboxBefore.minY - inbox.frame.minY).rounded())
+        let trace = samples.map { "\($0.ms)ms:dy=\($0.dy),kb=\($0.kbVisible ? 1 : 0)" }.joined(separator: ", ")
+        XCTContext.runActivity(named: "New list scroll samples (finalDy=\(finalDy), field=\(fieldFrame), kb=\(keyboardFrame)): \(trace)") { _ in }
+        XCTAssertGreaterThanOrEqual(finalDy, 80, "New list at bottom of screenful did not scroll upward: finalDy=\(finalDy)")
+
+        // (a) Zero pre-keyboard snap while the popup menu is still dismissing (first sample stays stationary).
+        let firstDy = samples.first?.dy ?? 0
+        XCTAssertLessThanOrEqual(
+            firstDy, 5,
+            "list snapped upward by \(firstDy) pt immediately on menu tap before keyboard could rise: [\(trace)]"
+        )
+
+        // (b) Smooth single-phase animated scroll (multiple intermediate frames strictly between 10% and 90% of
+        //     finalDy, monotonic progression without bouncing backward, and completing within one motion window once
+        //     upward movement begins).
+        let lowerBound = Int((Double(finalDy) * 0.1).rounded())
+        let upperBound = Int((Double(finalDy) * 0.9).rounded())
+        let intermediate = samples.filter { $0.dy > lowerBound && $0.dy < upperBound }
+        XCTAssertFalse(
+            intermediate.isEmpty,
+            "new list scroll jumped without animation (0 intermediate frames strictly between \(lowerBound) and \(upperBound) pt, finalDy=\(finalDy)): [\(trace)]"
+        )
+        var maxSeenDy = 0
+        for sample in samples {
+            XCTAssertGreaterThanOrEqual(
+                sample.dy, maxSeenDy - 8,
+                "new list scroll regressed backward from \(maxSeenDy) to \(sample.dy) pt at \(sample.ms)ms: [\(trace)]"
+            )
+            maxSeenDy = max(maxSeenDy, sample.dy)
+        }
+        if let firstMove = samples.first(where: { $0.dy >= 10 }),
+           let settledMove = samples.first(where: { $0.dy >= upperBound })
+        {
+            XCTAssertLessThanOrEqual(
+                settledMove.ms - firstMove.ms, 550,
+                "new list scroll stalled in two phases (started at \(firstMove.ms)ms, reached 90% at \(settledMove.ms)ms): [\(trace)]"
+            )
+        }
+
+        // (c) Confirm immediate typing replaces selected "New list" cleanly.
+        app.typeText("Synced\n")
+        XCTAssertTrue(listNamed("Synced").waitForExistence(timeout: 3), "typing after New list did not replace default name")
+    }
+
     /// On the Lists screen, single-line list rows render at the comfortable ~48 pt height at default Dynamic Type,
     /// collapsing a branch (`Project`) hides its 6 descendants cleanly beneath the clipped curtain without stranding
     /// ghost buttons so `Spare` moves right below `Project`, re-expanding restores all 6 descendants in order above
@@ -1525,6 +1651,101 @@ final class CardWalks: Walk {
             }
         }
         return bestDy
+    }
+
+    /// A 2D vertical RGB strip (`x = 24..<184`, covering both IconTiles and row title glyphs across `y = 64..<540`)
+    /// for measuring larger upward scroll distances (`0...330 pt`) without 48 pt periodic aliasing when creating a
+    /// row at the bottom of a full screen (#299).
+    private struct DeepTileStrip {
+        static let originY = 64
+        static let height = 476
+        static let targetWidth = 16
+        static let sampleMinY = 396
+        static let sampleMaxY = 524
+        /// Packed RGB bytes (`height * targetWidth * 3`).
+        let rgb: [UInt8]
+    }
+
+    private func captureDeepTileStrip(from image: UIImage) throws -> DeepTileStrip {
+        let cgImage = try XCTUnwrap(image.cgImage, "screenshot has no CGImage")
+        let scale = image.scale
+        let cropX = Int((24 * scale).rounded())
+        let cropW = max(1, Int((160 * scale).rounded()))
+        let cropY = Int((CGFloat(DeepTileStrip.originY) * scale).rounded())
+        let cropH = Int((CGFloat(DeepTileStrip.height) * scale).rounded())
+        let rect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH)
+        let cropped = try XCTUnwrap(cgImage.cropping(to: rect), "could not crop deep tile strip")
+        let targetW = DeepTileStrip.targetWidth
+        let targetH = DeepTileStrip.height
+        var rgba = [UInt8](repeating: 0, count: targetW * targetH * 4)
+        let drew = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let base = buffer.baseAddress,
+                  let ctx = CGContext(
+                      data: base, width: targetW, height: targetH, bitsPerComponent: 8, bytesPerRow: targetW * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else { return false }
+            ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            return true
+        }
+        XCTAssertTrue(drew, "could not render deep tile strip")
+        var rgb: [UInt8] = []
+        rgb.reserveCapacity(targetW * targetH * 3)
+        for offset in stride(from: 0, to: rgba.count, by: 4) {
+            rgb.append(rgba[offset])
+            rgb.append(rgba[offset + 1])
+            rgb.append(rgba[offset + 2])
+        }
+        return DeepTileStrip(rgb: rgb)
+    }
+
+    private func bestDeepVerticalScrollOffset(from before: DeepTileStrip, to current: DeepTileStrip) -> Int {
+        let startIdx = DeepTileStrip.sampleMinY - DeepTileStrip.originY
+        let endIdx = DeepTileStrip.sampleMaxY - DeepTileStrip.originY
+        let rowStride = DeepTileStrip.targetWidth * 3
+        var bestDy = 0
+        var bestScore = Int.max
+        for dy in 0...startIdx {
+            var score = 0
+            for idx in startIdx..<endIdx {
+                let aBase = idx * rowStride
+                let bBase = (idx - dy) * rowStride
+                for col in 0..<rowStride {
+                    score += abs(Int(before.rgb[aBase + col]) - Int(current.rgb[bBase + col]))
+                }
+                if score >= bestScore { break }
+            }
+            if score < bestScore {
+                bestScore = score
+                bestDy = dy
+            }
+        }
+        return bestDy
+    }
+
+    /// Detects whether the software keyboard has risen into the lower key-cap band (`y = screenHeight - 100`) by
+    /// comparing pixel RGB deltas against the menu-open baseline screenshot.
+    private func isKeyboardVisibleInBottomStrip(
+        of image: UIImage,
+        comparedTo baseline: UIImage,
+        screenWidth: CGFloat,
+        screenHeight: CGFloat
+    ) throws -> Bool {
+        let cgCurrent = try XCTUnwrap(image.cgImage, "current screenshot has no CGImage")
+        let cgBase = try XCTUnwrap(baseline.cgImage, "baseline screenshot has no CGImage")
+        let scale = image.scale
+        let y = screenHeight - 100
+        var changed = 0
+        for step in 0..<8 {
+            let x = 20 + CGFloat(step) * (screenWidth * 0.04)
+            let a = try pixelRGB(in: cgBase, at: CGPoint(x: x, y: y), scale: scale)
+            let b = try pixelRGB(in: cgCurrent, at: CGPoint(x: x, y: y), scale: scale)
+            let diff = abs(Int(a.r) - Int(b.r)) + abs(Int(a.g) - Int(b.g)) + abs(Int(a.b) - Int(b.b))
+            if diff > 14 {
+                changed += 1
+            }
+        }
+        return changed >= 3
     }
 
     private func pixelRGB(
