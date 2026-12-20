@@ -1919,32 +1919,22 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         "non-field inserted .list row must not trigger active-field insertion reveal"
     )
 
-    // 5. Opacity, revealed height, scroll height conservation, animation tokens, and Reduce Motion.
-    #expect(ListsInsertedRow.opacity(progress: -0.05) == 0)
-    #expect(ListsInsertedRow.opacity(progress: 0) == 0)
-    #expect(ListsInsertedRow.opacity(progress: 0.5) == 0.5)
-    #expect(ListsInsertedRow.opacity(progress: 1) == 1)
-    #expect(ListsInsertedRow.opacity(progress: 1.05) == 1)
-
+    // 5. Scroll height compensation, animation tokens, and Reduce Motion.
     let natural: CGFloat = 48
-    for sample in [CGFloat(0), 0.25, 0.5, 0.75, 1] {
-        let revealed = ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: sample, reduceMotion: false)
-        let spacer = ListsInsertedRow.scrollCompensationHeight(
-            naturalHeight: natural, progress: sample, reduceMotion: false
-        )
-        #expect(abs((revealed + spacer) - natural) < 0.0001, "scroll height conservation failed at progress=\(sample)")
-    }
-    #expect(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: -0.05, reduceMotion: false) == 0)
-    #expect(
-        abs(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: 1.02, reduceMotion: false) - 48.96)
-            < 0.001
-    )
+    #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: 0, reduceMotion: false) == natural)
+    #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: 0.5, reduceMotion: false) == 24)
+    #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: 1, reduceMotion: false) == 0)
     #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: 1.02, reduceMotion: false) == 0)
+    #expect(
+        ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: -0.05, reduceMotion: false)
+            == natural
+    )
 
-    // Reduce Motion keeps full natural height with zero vertical travel and zero compensation spacer.
+    // Reduce Motion keeps zero compensation spacer.
     for sample in [CGFloat(0), 0.5, 1, 1.05] {
-        #expect(ListsInsertedRow.revealedHeight(naturalHeight: natural, progress: sample, reduceMotion: true) == natural)
-        #expect(ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: sample, reduceMotion: true) == 0)
+        #expect(
+            ListsInsertedRow.scrollCompensationHeight(naturalHeight: natural, progress: sample, reduceMotion: true) == 0
+        )
     }
 
     #expect(ListsInsertedRow.revealAnimation(reduceMotion: false) == .enter)

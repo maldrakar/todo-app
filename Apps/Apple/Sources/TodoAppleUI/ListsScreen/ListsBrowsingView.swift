@@ -1692,7 +1692,12 @@ private struct BrowsingContextMenu: ViewModifier {
             content
                 .contextMenu {
                     BrowsingMenuItems(menu: menu) { action in
-                        withAnimation(reduceMotion ? .fade : .move) { send(action) }
+                        switch action {
+                        case .newListMenuItemChosen, .newAreaMenuItemChosen:
+                            withAnimation(reduceMotion ? .fade : .enter) { send(action) }
+                        default:
+                            send(action)
+                        }
                     }
                 }
         } else {
@@ -2015,7 +2020,7 @@ private struct ListsBrowsingListItem: View {
     init(
         id: ViewID,
         kind: Kind,
-        isInsertedField: Bool = false,
+        isInsertedField: Bool,
         isDragging: Bool,
         reportsGeometry: Bool,
         treeSpace: String,
@@ -2803,22 +2808,6 @@ struct ListsInsertedRow: Equatable {
         reduceMotion
             ? Westron.Transition.fade.duration
             : Westron.Transition.enter.duration + Westron.Transition.reveal.duration
-    }
-
-    /// Clamped opacity `[0, 1]` for a given `progress`, guarding against spring overshoot above `1` or undershoot
-    /// below `0`.
-    static func opacity(progress: CGFloat) -> Double {
-        Double(min(max(progress, 0), 1))
-    }
-
-    /// Revealed container height for a row of `naturalHeight` at `progress`: full `naturalHeight` immediately under
-    /// Reduce Motion (zero vertical travel), and `naturalHeight * max(0, progress)` under normal motion.
-    static func revealedHeight(naturalHeight: CGFloat, progress: CGFloat, reduceMotion: Bool) -> CGFloat {
-        let clampedNatural = max(0, naturalHeight)
-        if reduceMotion {
-            return clampedNatural
-        }
-        return clampedNatural * max(0, progress)
     }
 
     /// Bottom scroll-content spacer height compensating for the unrevealed portion of an inserting row so
