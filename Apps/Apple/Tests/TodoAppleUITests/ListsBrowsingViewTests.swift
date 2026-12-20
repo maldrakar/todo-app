@@ -1043,9 +1043,9 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     #expect(reducedOvershoot == .init(height: 144, rowOffsetsY: [0, 48, 96]))
 
     // 8. Animation and fallback settle selection: bouncy `.fold` on expand, critically damped non-bouncy `.smooth`
-    //    with `Westron.Transition.fold.duration` on collapse, instant chevron + `.fade` under Reduce Motion, and
+    //    with `Westron.Transition.toggle.duration` on collapse, instant chevron + `.fade` under Reduce Motion, and
     //    fallback delay long enough not to preempt `.removed` overshoot settle.
-    let smoothCollapse = Animation.smooth(duration: Westron.Transition.fold.duration)
+    let smoothCollapse = Animation.smooth(duration: Westron.Transition.toggle.duration)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: true) == nil)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: true) == nil)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: false) == .fold)

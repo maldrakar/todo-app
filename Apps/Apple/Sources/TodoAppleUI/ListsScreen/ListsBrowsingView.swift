@@ -1905,21 +1905,21 @@ struct ListsDisclosureCurtain: Equatable {
     }
 
     /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's bouncy `.fold` spring when
-    /// expanding, a critically damped non-bouncy `.smooth` spring of `Westron.Transition.fold.duration` when
+    /// expanding, a critically damped non-bouncy `.smooth` spring of `Westron.Transition.toggle.duration` when
     /// collapsing, and `nil` (instant chevron change) under Reduce Motion (#294).
     static func chevronAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : foldAnimation(isExpanding: isExpanding)
     }
 
     /// Animation driving the curtain `progress`: westron's bouncy `.fold` spring when expanding, a critically damped
-    /// non-bouncy `.smooth` spring of `Westron.Transition.fold.duration` when collapsing (preserving velocity on
+    /// non-bouncy `.smooth` spring of `Westron.Transition.toggle.duration` when collapsing (preserving velocity on
     /// mid-flight reversals without rebound), and `.fade` for opacity under Reduce Motion (#294).
     static func curtainAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation {
         reduceMotion ? .fade : foldAnimation(isExpanding: isExpanding)
     }
 
     private static func foldAnimation(isExpanding: Bool) -> Animation {
-        isExpanding ? .fold : .smooth(duration: Westron.Transition.fold.duration)
+        isExpanding ? .fold : .smooth(duration: Westron.Transition.toggle.duration)
     }
 
     /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
