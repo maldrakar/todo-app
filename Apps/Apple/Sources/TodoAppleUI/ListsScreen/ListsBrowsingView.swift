@@ -436,7 +436,7 @@ struct ListsBrowsingView: View {
     /// past the screen's edge, its row is as wide as its indent and its field need, wider than the screen, and the
     /// scroll brings the row's trailing edge, the field's end, into sight, again as the row is laid out and as it grows
     /// with what is typed. A scroll to the row with no anchor slid a tree wider than the screen sideways to its end,
-    /// since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
+    /// since such a row is never wholly in view (`ListsBrowsingView`, the iOS 26.3 simulator, 2026-10-29).
     private func performReveal(_ action: ListsRenamingReveal.Action, with scroller: ScrollViewProxy) {
         guard case .reveal(let id, let height) = action else { return }
         let isWide = (naturalRowWidths[id] ?? 0) > viewport.width

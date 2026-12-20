@@ -202,8 +202,8 @@ private struct ListsHuggingWidth: Layout {
     }
 }
 
-/// The name field itself, a view of its own so that each field watches its own focus, as `TitleField` does for the
-/// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
+/// The name field itself, a view of its own so that each field watches its own focus (for both the Lists screen and the
+/// sidebar): it opens with the caret in it and its text selected where its model says so (#192), sends its model's
 /// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
 /// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Framed
 /// list name fields use `WestronUI`'s `.textFieldStyle(.framed)` with `.textFieldAnimatesFromRow(_:)` (#287), and inline
@@ -255,7 +255,13 @@ private struct ListsNameField: View {
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         #if os(macOS)
-        .background { MacFocusAnchor(isOpen: isOpen, refocusGeneration: refocusGeneration) }
+        .background {
+            MacFocusAnchor(
+                isOpen: isOpen,
+                refocusGeneration: refocusGeneration,
+                expectedAccessibilityLabel: field.accessibilityLabel
+            )
+        }
         #endif
         .onSubmit {
             send(field.submitted)
@@ -306,6 +312,7 @@ private struct ListsNameField: View {
 private struct MacFocusAnchor: NSViewRepresentable {
     let isOpen: Bool
     let refocusGeneration: UInt64
+    let expectedAccessibilityLabel: String
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -317,6 +324,7 @@ private struct MacFocusAnchor: NSViewRepresentable {
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
         context.coordinator.isOpen = isOpen
+        context.coordinator.expectedAccessibilityLabel = expectedAccessibilityLabel
         if isOpen {
             if nsView.window != nil {
                 context.coordinator.ensureInitialFocusIfNeeded(from: nsView)
@@ -349,6 +357,7 @@ private struct MacFocusAnchor: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var isOpen = true
+        var expectedAccessibilityLabel = ""
         private var hasAcquiredInitialFocus = false
         private var handledRefocusGeneration: UInt64 = 0
         private var isDismantled = false
@@ -431,6 +440,7 @@ private struct MacFocusAnchor: NSViewRepresentable {
                 if let textField = firstEditableTextField(in: container, excluding: anchorView) {
                     return textField
                 }
+                if container is NSScrollView { break }
                 current = container.superview
                 level += 1
             }
@@ -440,16 +450,28 @@ private struct MacFocusAnchor: NSViewRepresentable {
         private func firstEditableTextField(in root: NSView, excluding excluded: NSView) -> NSTextField? {
             var queue: [NSView] = [root]
             var index = 0
+            var fallback: NSTextField?
             while index < queue.count {
                 let view = queue[index]
                 index += 1
                 if view === excluded { continue }
-                if let textField = view as? NSTextField, textField.isEditable {
-                    return textField
+                if let textField = view as? NSTextField,
+                   textField.isEditable,
+                   textField.isEnabled,
+                   textField.accessibilityLabel() != "Search"
+                {
+                    if !expectedAccessibilityLabel.isEmpty,
+                       textField.accessibilityLabel() == expectedAccessibilityLabel
+                    {
+                        return textField
+                    }
+                    if fallback == nil {
+                        fallback = textField
+                    }
                 }
                 queue.append(contentsOf: view.subviews)
             }
-            return nil
+            return fallback
         }
     }
 }

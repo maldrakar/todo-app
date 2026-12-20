@@ -5,8 +5,8 @@ import TaskListFeature
 
 #if os(macOS)
 /// The Mac's drag of a row or a column's card by the pointer, over the content of the list or of the board, in the
-/// content's own coordinates, which the rows report their frames in, as the sidebar's drag is (`ListsTree`'s
-/// `pointerDrag(among:)`): a drag of the pointer with its primary button, which starts past SwiftUI's default distance,
+/// content's own coordinates, which the rows report their frames in, as the sidebar's drag is (`ListsBrowsingView`'s
+/// pointer drag): a drag of the pointer with its primary button, which starts past SwiftUI's default distance,
 /// so that a click is still the row's tap and a secondary click its menu, lifts the row the press began on, as
 /// `RowPointerPress` reads it, moves the slot as the pointer moves and reports the drop once, on the release, each
 /// stage through `RowLift` as the system's drag's is on iOS; the slot is marked as there, by the line in the block the

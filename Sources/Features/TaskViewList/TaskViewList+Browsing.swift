@@ -392,8 +392,8 @@ extension TaskViewList {
 
     private static let browsingAddMenuWithoutEditMode = makeBrowsingAddMenu(
         variant: .secondary,
-        newTaskShortcut: .init(key: "n", modifiers: [.command]),
-        newListShortcut: .init(key: "n", modifiers: [.shift, .command])
+        newTaskShortcut: AddMenuShortcuts.newTask.browsing,
+        newListShortcut: AddMenuShortcuts.newList.browsing
     )
 
     private static func makeBrowsingAddMenu(

@@ -42,8 +42,8 @@ extension TaskViewList {
     private static let addMenuWithoutShortcuts = makeAddMenu(newTask: nil, newList: nil)
 
     private static let addMenuWithShortcuts = makeAddMenu(
-        newTask: .init(key: "n", modifiers: [.command]),
-        newList: .init(key: "n", modifiers: [.shift, .command])
+        newTask: AddMenuShortcuts.newTask.menuModel,
+        newList: AddMenuShortcuts.newList.menuModel
     )
 
     private static func makeAddMenu(
@@ -73,5 +73,47 @@ extension TaskViewList {
         static let newArea = "New Area"
         static let delete = "Delete"
         static let cancel = "Cancel"
+    }
+}
+
+extension TaskViewList {
+    /// Shared shortcut definitions for the "+" / New Item menu so the menu bar (`TaskViewList.addMenu`) and the Mac
+    /// sidebar bottom bar (`Model.Browsing`) never drift.
+    enum AddMenuShortcuts {
+        enum Modifier {
+            case command, shift
+        }
+
+        struct Spec {
+            let key: Character
+            let modifiers: [Modifier]
+
+            var browsing: Model.Browsing.ContextMenu.Item.Shortcut {
+                .init(
+                    key: key,
+                    modifiers: modifiers.map { modifier in
+                        switch modifier {
+                        case .command: .command
+                        case .shift: .shift
+                        }
+                    }
+                )
+            }
+
+            var menuModel: MenuModel<UserAction>.Item.Shortcut {
+                .init(
+                    key: key,
+                    modifiers: modifiers.map { modifier in
+                        switch modifier {
+                        case .command: .command
+                        case .shift: .shift
+                        }
+                    }
+                )
+            }
+        }
+
+        static let newTask = Spec(key: "n", modifiers: [.command])
+        static let newList = Spec(key: "n", modifiers: [.shift, .command])
     }
 }
