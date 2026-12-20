@@ -53,7 +53,6 @@ struct ListsBrowsingView: View {
     /// Active clipped subtree curtain for a single expanding or collapsing branch (#289).
     @State private var curtain: ListsDisclosureCurtain?
     @State private var curtainProgress: CGFloat = 0
-    @State private var snapCurtainProgress = false
     @State private var curtainGeneration: UInt64 = 0
     @State private var animatedCurtainGeneration: UInt64 = 0
     @State private var curtainCleanupTask: Task<Void, Never>?
@@ -366,7 +365,6 @@ struct ListsBrowsingView: View {
             } else {
                 browsing.items.map { .row($0) }
             }
-        let followerIDs = ListsDisclosureCurtain.followerRowIDs(in: drawn)
         var pinnedGrips: [ViewID: Int] = [:]
         if widens {
             for entry in drawn {
@@ -395,21 +393,8 @@ struct ListsBrowsingView: View {
         let rows = ForEach(drawn) { entry in
             switch entry {
             case .row(let item):
-                let isFollower = followerIDs.contains(item.id)
                 self.item(item, widens: widens, screenRowWidth: screenRowWidth, spacing: spacing, isOutgoing: false)
                     .opacity(settling?.id == item.id ? 0 : 1)
-                    .modifier(
-                        SubtreeFollowerModifier(
-                            progress: isFollower ? curtainProgress : 0,
-                            reboundSpan: .size.control.l * 2,
-                            reduceMotion: reduceMotion
-                        )
-                    )
-                    .transaction { transaction in
-                        if snapCurtainProgress {
-                            transaction.animation = nil
-                        }
-                    }
             case .slot:
                 if let drag {
                     openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
@@ -701,11 +686,9 @@ struct ListsBrowsingView: View {
             curtain = next
             if let next {
                 if previousParentID != next.parentID {
-                    snapCurtainProgress = true
                     curtainProgress = next.isExpanding ? 0 : 1
                 }
             } else {
-                snapCurtainProgress = false
                 curtainProgress = 0
                 animatedCurtainGeneration = 0
             }
@@ -727,9 +710,8 @@ struct ListsBrowsingView: View {
         else { return }
         animatedCurtainGeneration = token
         let expanded = activeCurtain.isExpanding
-        let animation = ListsDisclosureCurtain.curtainAnimation(reduceMotion: reduceMotion)
+        let animation = ListsDisclosureCurtain.curtainAnimation(isExpanding: expanded, reduceMotion: reduceMotion)
         withAnimation(animation, completionCriteria: .removed) {
-            snapCurtainProgress = false
             curtainProgress = expanded ? 1 : 0
         } completion: {
             settleCurtain(generation: token)
@@ -1721,7 +1703,10 @@ private struct ListsBrowsingListItem: View {
             } label: {
                 row(list)
             }
-            .animation(ListsDisclosureCurtain.chevronAnimation(reduceMotion: reduceMotion), value: list.isExpanded)
+            .animation(
+                ListsDisclosureCurtain.chevronAnimation(isExpanding: list.isExpanded, reduceMotion: reduceMotion),
+                value: list.isExpanded
+            )
         } else {
             row(list)
         }
@@ -1919,16 +1904,22 @@ struct ListsDisclosureCurtain: Equatable {
         }
     }
 
-    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's `.fold` spring under normal
-    /// motion and `nil` (instant chevron change) under Reduce Motion.
-    static func chevronAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .fold
+    /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's bouncy `.fold` spring when
+    /// expanding, a critically damped non-bouncy `.smooth` spring of `Westron.Transition.fold.duration` when
+    /// collapsing, and `nil` (instant chevron change) under Reduce Motion (#294).
+    static func chevronAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : foldAnimation(isExpanding: isExpanding)
     }
 
-    /// Animation driving the curtain and lower-sibling rebound `progress`: westron's `.fold` spring under normal
-    /// motion for velocity-preserving mid-flight reversals, and `.fade` for opacity under Reduce Motion.
-    static func curtainAnimation(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .fade : .fold
+    /// Animation driving the curtain `progress`: westron's bouncy `.fold` spring when expanding, a critically damped
+    /// non-bouncy `.smooth` spring of `Westron.Transition.fold.duration` when collapsing (preserving velocity on
+    /// mid-flight reversals without rebound), and `.fade` for opacity under Reduce Motion (#294).
+    static func curtainAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation {
+        reduceMotion ? .fade : foldAnimation(isExpanding: isExpanding)
+    }
+
+    private static func foldAnimation(isExpanding: Bool) -> Animation {
+        isExpanding ? .fold : .smooth(duration: Westron.Transition.fold.duration)
     }
 
     /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
@@ -2009,33 +2000,6 @@ struct ListsDisclosureCurtain: Equatable {
             rowOffsetsY.append(naturalY + drawerShift)
         }
         return LayoutMetrics(height: height, rowOffsetsY: rowOffsetsY)
-    }
-
-    /// Iteratively collects the `.row` IDs appearing strictly after `.curtain` in `drawn` so only lower siblings receive
-    /// the collapse rebound cushion (`O(N)`, no recursion).
-    static func followerRowIDs<Row>(in drawn: [ListsBrowsingDrag.Drawn<Row>]) -> Set<ViewID> {
-        var result: Set<ViewID> = []
-        var seenCurtain = false
-        for entry in drawn {
-            switch entry {
-            case .curtain:
-                seenCurtain = true
-            case .row(let row):
-                if seenCurtain {
-                    result.insert(row.id)
-                }
-            case .slot:
-                break
-            }
-        }
-        return result
-    }
-
-    /// Computes the vertical spring rebound cushion applied to lower-sibling rows after a collapsing curtain crosses
-    /// zero (`progress < 0`), returning zero during expand/travel or under Reduce Motion.
-    static func followerOffsetY(progress: CGFloat, reboundSpan: CGFloat, reduceMotion: Bool) -> CGFloat {
-        guard !reduceMotion, progress < 0 else { return 0 }
-        return progress * max(0, reboundSpan)
     }
 
     /// Iteratively finds the contiguous range of descendants immediately following `parentIndex` at `parentLevel`.
@@ -2327,27 +2291,6 @@ private struct SubtreeCurtain<Content: View>: View, Animatable {
         .onChange(of: generation) { _, newGeneration in
             onReadyToAnimate(newGeneration)
         }
-    }
-}
-
-/// Applies the upward spring rebound cushion to rows strictly below a collapsing curtain when `progress < 0` (#289).
-private struct SubtreeFollowerModifier: ViewModifier, Animatable {
-    nonisolated var progress: CGFloat
-    let reboundSpan: CGFloat
-    let reduceMotion: Bool
-
-    nonisolated var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let offsetY = ListsDisclosureCurtain.followerOffsetY(
-            progress: progress,
-            reboundSpan: reboundSpan,
-            reduceMotion: reduceMotion
-        )
-        content.offset(y: offsetY)
     }
 }
 
