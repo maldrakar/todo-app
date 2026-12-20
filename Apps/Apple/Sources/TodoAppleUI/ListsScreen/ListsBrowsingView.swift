@@ -520,19 +520,19 @@ struct ListsBrowsingView: View {
                         updateInsertionNaturalHeight(height, for: rowInsertion)
                     }
                 }
-                .modifier(
-                    InsertedRowRevealModifier(
-                        progress: rowInsertion.map(effectiveInsertionProgress(for:)) ?? 1,
-                        isActive: isInsertedRow,
-                        generation: rowInsertion?.generation ?? 0,
-                        reduceMotion: reduceMotion,
-                        onReadyToAnimate: { _ in
-                            if let rowInsertion {
-                                animateInsertion(rowInsertion)
-                            }
-                        }
-                    )
-                )
+                // Skip insertion unfold when tests force Reduce Motion via `listsReduceMotionOverride`, since
+                // `WestronUI` reads SwiftUI's read-only `accessibilityReduceMotion`.
+                .listRowAnimatesInsertion(isInsertedRow && reduceMotionOverride != true)
+                .onAppear {
+                    if let rowInsertion {
+                        animateInsertion(rowInsertion)
+                    }
+                }
+                .onChange(of: rowInsertion?.generation) { _, _ in
+                    if let rowInsertion {
+                        animateInsertion(rowInsertion)
+                    }
+                }
                 .background(alignment: .topLeading) {
                     if let rowInsertion {
                         Color.clear
@@ -2851,124 +2851,6 @@ struct ListsInsertedRow: Equatable {
             }
         }
         return nil
-    }
-}
-
-/// Unfolds a newly inserted row vertically (`0 -> naturalHeight`, aligned `.top`) with smooth opacity fade (`0 -> 1`)
-/// while preserving unbroken view identity for its `TextField` and reporting its full natural frame from Frame 0.
-/// Inactive rows pass sizing, placement, and opacity straight through with zero vertical clipping.
-private struct InsertedRowRevealModifier: ViewModifier, Animatable {
-    nonisolated var progress: CGFloat
-    let isActive: Bool
-    let generation: UInt64
-    let reduceMotion: Bool
-    let onReadyToAnimate: (UInt64) -> Void
-
-    nonisolated var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        InsertedRowRevealLayout(
-            progress: progress,
-            isActive: isActive,
-            reduceMotion: reduceMotion
-        ) {
-            content
-        }
-        .clipShape(
-            InsertedRowClipShape(
-                clipsVertically: isActive && !reduceMotion,
-                bleed: .space800
-            )
-        )
-        .opacity(isActive ? ListsInsertedRow.opacity(progress: progress) : 1)
-        .onAppear {
-            if isActive {
-                onReadyToAnimate(generation)
-            }
-        }
-        .onChange(of: generation) { _, newGeneration in
-            if isActive {
-                onReadyToAnimate(newGeneration)
-            }
-        }
-    }
-}
-
-/// Clips only vertically `[minY, maxY]` during active row unfold while leaving horizontal bounds generous so westron's
-/// outer focus ring and `IconTile` never clip; expands on all four sides once settled so nothing clips in steady state.
-private struct InsertedRowClipShape: Shape {
-    let clipsVertically: Bool
-    let bleed: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        if clipsVertically {
-            Path(CGRect(
-                x: rect.minX - bleed,
-                y: rect.minY,
-                width: rect.width + bleed + bleed,
-                height: max(0, rect.height)
-            ))
-        } else {
-            Path(rect.insetBy(dx: -bleed, dy: -bleed))
-        }
-    }
-}
-
-private struct InsertedRowRevealLayout: Layout {
-    struct Cache {
-        var width: CGFloat?
-        var naturalSize: CGSize?
-    }
-
-    let progress: CGFloat
-    let isActive: Bool
-    let reduceMotion: Bool
-
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache = Cache()
-    }
-
-    private func measureNatural(width: CGFloat?, child: LayoutSubview, cache: inout Cache) -> CGSize {
-        if let cached = cache.naturalSize, cache.width == width {
-            return cached
-        }
-        let size = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
-        cache.width = width
-        cache.naturalSize = size
-        return size
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        guard isActive else {
-            return child.sizeThatFits(proposal)
-        }
-        let natural = measureNatural(width: proposal.width, child: child, cache: &cache)
-        let height = ListsInsertedRow.revealedHeight(
-            naturalHeight: natural.height,
-            progress: progress,
-            reduceMotion: reduceMotion
-        )
-        return CGSize(width: natural.width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        guard let child = subviews.first else { return }
-        guard isActive else {
-            child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
-            return
-        }
-        let natural = measureNatural(width: bounds.width, child: child, cache: &cache)
-        child.place(
-            at: bounds.origin,
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: natural.height)
-        )
     }
 }
 
