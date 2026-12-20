@@ -647,9 +647,9 @@ final class CardWalks: Walk {
 
     /// On a screenful (15+ rows) Lists screen, tapping bottom-right `+ -> New list` must scroll the newly created row
     /// upward smoothly in one motion synchronized with the rising software keyboard — never snapping onto the bottom
-    /// of the pre-keyboard viewport first and pausing before rising with the keyboard — and must not display floating
-    /// blue UIKit selection grabber handles above/below `"New list"` after programmatic select-all (#299).
-    func testListsScreenNewListScrollsWithKeyboardWithoutSnapOrSelectionHandles() throws {
+    /// of the pre-keyboard viewport first and pausing before rising with the keyboard — and selects `"New list"` so
+    /// immediate typing replaces it cleanly (#299).
+    func testListsScreenNewListScrollsWithKeyboardWithoutSnap() throws {
         let inbox = listNamed("Inbox")
         XCTAssertTrue(inbox.waitForExistence(timeout: 2), "Inbox row is missing")
 
@@ -766,16 +766,7 @@ final class CardWalks: Walk {
             )
         }
 
-        // (c) No floating blue UIKit lollipop grabber handles protruding above/below the "New list" field.
-        let settledImage = XCUIScreen.main.screenshot().image
-        let grabber = try selectionHandleBluePixels(around: fieldFrame, in: settledImage)
-        XCTContext.runActivity(named: "Selection handle blue pixels around field \(fieldFrame) kb \(keyboardFrame): \(grabber.count) \(grabber.samples)") { _ in }
-        XCTAssertEqual(
-            grabber.count, 0,
-            "found \(grabber.count) floating blue selection grabber pixels protruding above/below field \(fieldFrame) (kb=\(keyboardFrame)): \(grabber.samples)"
-        )
-
-        // Confirm immediate typing still replaces "New list" cleanly.
+        // (c) Confirm immediate typing replaces selected "New list" cleanly.
         app.typeText("Synced\n")
         XCTAssertTrue(listNamed("Synced").waitForExistence(timeout: 3), "typing after New list did not replace default name")
     }
@@ -1755,40 +1746,6 @@ final class CardWalks: Walk {
             }
         }
         return changed >= 3
-    }
-
-    /// Counts saturated blue pixels (`b > 160 && b - r > 50`) in the exterior bands strictly outside the framed
-    /// `TextField`'s 2 pt focus ring (`minY - 12 ..< minY - 4` and `maxY + 4 ..< maxY + 12`) across the leading
-    /// `"New list"` text span where UIKit's floating lollipop grabber circles protrude.
-    private func selectionHandleBluePixels(
-        around fieldFrame: CGRect,
-        in image: UIImage
-    ) throws -> (count: Int, samples: [String]) {
-        let cgImage = try XCTUnwrap(image.cgImage, "settled screenshot has no CGImage")
-        let scale = image.scale
-        let minX = Int(fieldFrame.minX.rounded())
-        let maxX = Int(min(fieldFrame.maxX, fieldFrame.minX + 130).rounded())
-        guard maxX > minX else { return (0, []) }
-        let bands: [Range<Int>] = [
-            Int((fieldFrame.minY - 12).rounded())..<Int((fieldFrame.minY - 4).rounded()),
-            Int((fieldFrame.maxY + 4).rounded())..<Int((fieldFrame.maxY + 12).rounded()),
-        ]
-        var blueCount = 0
-        var samples: [String] = []
-        for yRange in bands {
-            for y in yRange {
-                for x in stride(from: minX, to: maxX, by: 2) {
-                    let px = try pixelRGB(in: cgImage, at: CGPoint(x: CGFloat(x), y: CGFloat(y)), scale: scale)
-                    if Int(px.b) > 160 && Int(px.b) - Int(px.r) > 50 {
-                        blueCount += 1
-                        if samples.count < 8 {
-                            samples.append("(\(x),\(y):\(px.r),\(px.g),\(px.b))")
-                        }
-                    }
-                }
-            }
-        }
-        return (blueCount, samples)
     }
 
     private func pixelRGB(

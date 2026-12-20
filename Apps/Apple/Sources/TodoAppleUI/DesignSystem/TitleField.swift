@@ -115,24 +115,18 @@ extension View {
 }
 
 /// What `selectsAllOnFocus(_:)` does. SwiftUI can select a field's text from iOS 18 and the app runs on 17, so the
-/// selection is UIKit's, and on the next turn, since a field beginning to edit sets its own caret after this. While
-/// that initial programmatic select-all is active on iOS, `InitialSelectionTintGuard` temporarily clears
-/// `UITextField.tintColor` so UIKit does not pop bright floating lollipop grabber handles (`UITextEffectsWindow`) above
-/// and below `"New list"` on Frame 1, restoring the field's tint immediately on first keystroke, touch, or end-editing
-/// (#299). The Mac's field selects its text as it takes the focus, so there it adds nothing. Once: the notification
-/// names any field, and the first to begin after this one appears is this one, where the field's focus cannot tell,
-/// being false through its own notification and true through another's, so that a card's title tapped after it lost its
-/// text to the next letter (the iOS 26.3 simulator, 2026-11-07); and a field that asks the caret back after a lost
-/// focus (`TitleField`) would select again what the person has typed.
+/// selection is UIKit's, and on the next turn, since a field beginning to edit sets its own caret after this. The Mac's
+/// field selects its text as it takes the focus, so there it adds nothing. Once: the notification names any field, and
+/// the first to begin after this one appears is this one, where the field's focus cannot tell, being false through its
+/// own notification and true through another's, so that a card's title tapped after it lost its text to the next
+/// letter (the iOS 26.3 simulator, 2026-11-07); and a field that asks the caret back after a lost focus (`TitleField`)
+/// would select again what the person has typed.
 private struct SelectingAllOnFocus: ViewModifier {
     let selects: Bool
 
     #if os(iOS)
     /// Whether the field has selected its text on taking the focus, which it does once.
     @State private var hasSelectedAll = false
-    /// Temporarily clears `UITextField.tintColor` during initial programmatic select-all so floating grabber handles
-    /// stay invisible until the user types, touches the field, or ends editing (#299).
-    @State private var tintGuard: InitialSelectionTintGuard?
     #endif
 
     func body(content: Content) -> some View {
@@ -143,108 +137,14 @@ private struct SelectingAllOnFocus: ViewModifier {
                 hasSelectedAll = true
                 DispatchQueue.main.async {
                     guard field.isFirstResponder else { return }
-                    tintGuard?.restore()
-                    tintGuard = InitialSelectionTintGuard(field: field)
                     field.selectedTextRange = field.textRange(
                         from: field.beginningOfDocument,
                         to: field.endOfDocument
                     )
                 }
             }
-            .onDisappear {
-                tintGuard?.restore()
-                tintGuard = nil
-            }
         #else
         content
         #endif
     }
 }
-
-#if os(iOS)
-/// Temporarily sets `UITextField.tintColor = .clear` during the field's one-time programmatic select-all on focus so
-/// UIKit's floating selection lollipop grabber handles stay invisible while `"New list"` remains genuinely selected
-/// for immediate keystroke replacement, then restores the field's original `tintColor` as soon as the person edits
-/// text, touches the field, or ends editing (#299).
-@MainActor
-private final class InitialSelectionTintGuard: NSObject, UIGestureRecognizerDelegate {
-    private weak var field: UITextField?
-    private let savedTintColor: UIColor?
-    private var touchObserver: TouchObserverRecognizer?
-    private var notificationTokens: [NSObjectProtocol] = []
-    private var isRestored = false
-
-    init(field: UITextField) {
-        self.field = field
-        self.savedTintColor = field.tintColor
-        super.init()
-        field.tintColor = .clear
-
-        let observer = TouchObserverRecognizer { [weak self] in
-            self?.restore()
-        }
-        observer.delegate = self
-        field.addGestureRecognizer(observer)
-        touchObserver = observer
-
-        let center = NotificationCenter.default
-        notificationTokens.append(
-            center.addObserver(
-                forName: UITextField.textDidChangeNotification,
-                object: field,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.restore() }
-            }
-        )
-        notificationTokens.append(
-            center.addObserver(
-                forName: UITextField.textDidEndEditingNotification,
-                object: field,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.restore() }
-            }
-        )
-    }
-
-    func restore() {
-        guard !isRestored else { return }
-        isRestored = true
-        for token in notificationTokens {
-            NotificationCenter.default.removeObserver(token)
-        }
-        notificationTokens.removeAll()
-        if let touchObserver, let field {
-            field.removeGestureRecognizer(touchObserver)
-        }
-        touchObserver = nil
-        field?.tintColor = savedTintColor
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        true
-    }
-
-    private final class TouchObserverRecognizer: UIGestureRecognizer {
-        private let onTouch: @MainActor () -> Void
-
-        init(onTouch: @escaping @MainActor () -> Void) {
-            self.onTouch = onTouch
-            super.init(target: nil, action: nil)
-            cancelsTouchesInView = false
-            delaysTouchesBegan = false
-            delaysTouchesEnded = false
-        }
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-            super.touchesBegan(touches, with: event)
-            onTouch()
-            state = .failed
-        }
-    }
-}
-#endif

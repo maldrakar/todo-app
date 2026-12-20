@@ -380,7 +380,7 @@ struct ListsBrowsingView: View {
     private func scheduleInitialRevealFallbackIfNeeded(with scroller: ScrollViewProxy) {
         cancelInitialRevealFallback()
         guard let id = renamingReveal.awaitsInitialKeyboardShrinkID else { return }
-        let delay = Westron.Transition.reveal.duration
+        let delay = Westron.Transition.enter.duration
         initialRevealFallbackTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
@@ -846,8 +846,7 @@ struct ListsBrowsingView: View {
                 reportsGeometry: !isOutgoing,
                 treeSpace: Self.treeSpace,
                 geometry: geometry,
-                send: send,
-                sendMenuAction: sendMenuAction
+                send: sendMenuAction
             )
             .reportsFrame(of: item.id, in: Self.treeSpace, to: geometry, enabled: !isOutgoing)
             .padding(.top, .space.betweenGroups)
@@ -867,8 +866,7 @@ struct ListsBrowsingView: View {
                     treeSpace: Self.treeSpace,
                     geometry: geometry,
                     onToggleDisclosure: toggleDisclosure,
-                    send: send,
-                    sendMenuAction: sendMenuAction
+                    send: sendMenuAction
                 )
                 if !isOutgoing {
                     naturalWidthProbe(of: item.id)
@@ -1413,8 +1411,7 @@ struct ListsBrowsingView: View {
             ToolbarItem(placement: .bottomBar) {
                 ListsBottomBar(
                     bar: browsing.bar,
-                    send: send,
-                    sendCreation: sendMenuAction
+                    send: sendMenuAction
                 )
                 .frame(width: barWidth, height: .size.control.l)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1514,7 +1511,6 @@ private struct ListsBottomBar: View {
 
     let bar: TaskViewList.Model.Browsing.BottomBar
     let send: (TaskViewList.UserAction) -> Void
-    let sendCreation: (TaskViewList.UserAction) -> Void
 
     private var isEditing: Bool {
         if case .editing = bar { true } else { false }
@@ -1559,7 +1555,7 @@ private struct ListsBottomBar: View {
                         .glassEffectTransition(morphGlassTransition)
                 case .editing(let editingBar):
                     Spacer(minLength: 0)
-                    barMenu(editingBar.add, send: sendCreation)
+                    barMenu(editingBar.add, send: send)
                         .transition(slotContentTransition)
                         .glassEffect(.regular.interactive(), in: Capsule())
                         .glassEffectID(GlassID.morphSearchToAdd, in: glassNamespace)
@@ -1577,7 +1573,7 @@ private struct ListsBottomBar: View {
         Group {
             switch bar {
             case .browsing(let browsingBar):
-                barMenu(browsingBar.add, send: sendCreation)
+                barMenu(browsingBar.add, send: send)
                     .transition(inPlaceContentTransition)
             case .editing(let editingBar):
                 barDone(editingBar.done)
@@ -2101,7 +2097,6 @@ private struct ListsBrowsingListItem: View {
     private let geometry: ListsBrowsingDrag.Geometry
     private let onToggleDisclosure: (ViewID, TaskViewList.UserAction, Bool) -> Void
     private let send: (TaskViewList.UserAction) -> Void
-    private let sendMenuAction: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsCurtainRowExtraVerticalPadding) private var curtainExtraVerticalPadding
@@ -2131,8 +2126,7 @@ private struct ListsBrowsingListItem: View {
         treeSpace: String,
         geometry: ListsBrowsingDrag.Geometry,
         onToggleDisclosure: @escaping (ViewID, TaskViewList.UserAction, Bool) -> Void,
-        send: @escaping (TaskViewList.UserAction) -> Void,
-        sendMenuAction: @escaping (TaskViewList.UserAction) -> Void
+        send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.id = id
         self.kind = kind
@@ -2143,7 +2137,6 @@ private struct ListsBrowsingListItem: View {
         self.geometry = geometry
         self.onToggleDisclosure = onToggleDisclosure
         self.send = send
-        self.sendMenuAction = sendMenuAction
         _sawRow = State(initialValue: !kind.isField)
         _exitedFromField = State(initialValue: kind.isField)
     }
@@ -2205,7 +2198,7 @@ private struct ListsBrowsingListItem: View {
     private func row(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
         rowContent(list)
             .selected(list.isSelected)
-            .modifier(BrowsingContextMenu(menu: list.menu, send: sendMenuAction))
+            .modifier(BrowsingContextMenu(menu: list.menu, send: send))
     }
 
     private func rowContent(_ list: TaskViewList.Model.Browsing.ListItem) -> some View {
@@ -2276,7 +2269,6 @@ private struct ListsBrowsingAreaItem: View {
     private let treeSpace: String
     private let geometry: ListsBrowsingDrag.Geometry
     private let send: (TaskViewList.UserAction) -> Void
-    private let sendMenuAction: (TaskViewList.UserAction) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsScrollProbe) private var scrollProbe
@@ -2293,8 +2285,7 @@ private struct ListsBrowsingAreaItem: View {
         reportsGeometry: Bool,
         treeSpace: String,
         geometry: ListsBrowsingDrag.Geometry,
-        send: @escaping (TaskViewList.UserAction) -> Void,
-        sendMenuAction: @escaping (TaskViewList.UserAction) -> Void
+        send: @escaping (TaskViewList.UserAction) -> Void
     ) {
         self.id = id
         self.kind = kind
@@ -2307,7 +2298,6 @@ private struct ListsBrowsingAreaItem: View {
         self.treeSpace = treeSpace
         self.geometry = geometry
         self.send = send
-        self.sendMenuAction = sendMenuAction
         _isExitPoseActive = State(initialValue: kind.isField)
     }
 
@@ -2350,7 +2340,7 @@ private struct ListsBrowsingAreaItem: View {
         .padding(.vertical, areaPaddingVertical)
         .frame(maxWidth: .infinity, minHeight: .size.target.minimum, alignment: .leading)
         .contentShape(Rectangle())
-        .modifier(BrowsingContextMenu(menu: rule.menu, send: sendMenuAction))
+        .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
     }
 
     /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, inheriting the
