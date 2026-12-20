@@ -1,4 +1,7 @@
 // Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsNameFields.swift
+#if os(macOS)
+import AppKit
+#endif
 import SwiftUI
 import TaskViewListFeature
 import WestronUI
@@ -245,6 +248,9 @@ private struct ListsNameField: View {
         )
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
+        #if os(macOS)
+        .background { InitialMacFocusAnchor(isOpen: isOpen) }
+        #endif
         .onSubmit {
             send(field.submitted)
             typed.settled()
@@ -277,3 +283,130 @@ private struct ListsNameField: View {
         .textFieldAnimatesFromRow(animateFromRow)
     }
 }
+
+#if os(macOS)
+/// One-time initial-focus fallback for `ListsNameField` on macOS: when a newly inserted field mounts inside an
+/// `NSWindow` during Frame-0 insertion layout (including off-screen headless windows), SwiftUI's one-shot
+/// `.onAppear { isFocused = true }` can be dropped before the underlying `NSTextField` is ready. Once this anchor
+/// observes that its sibling `NSTextField` has become first responder (either via SwiftUI or via this fallback), it
+/// never touches `firstResponder` again, and it never steals focus from another control.
+private struct InitialMacFocusAnchor: NSViewRepresentable {
+    let isOpen: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        context.coordinator.isOpen = isOpen
+        if isOpen {
+            if nsView.window != nil {
+                context.coordinator.ensureInitialFocusIfNeeded(from: nsView)
+            }
+        } else {
+            context.coordinator.cancelPending()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: AnchorView, coordinator: Coordinator) {
+        coordinator.dismantle()
+    }
+
+    @MainActor
+    final class AnchorView: NSView {
+        weak var coordinator: Coordinator?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                coordinator?.ensureInitialFocusIfNeeded(from: self)
+                coordinator?.scheduleAsyncFocusCheck(from: self)
+            } else {
+                coordinator?.cancelPending()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var isOpen = true
+        private var hasAcquiredInitialFocus = false
+        private var isDismantled = false
+        private var pendingFocusWork: DispatchWorkItem?
+
+        func scheduleAsyncFocusCheck(from anchorView: NSView) {
+            cancelPending()
+            guard !isDismantled, isOpen, !hasAcquiredInitialFocus else { return }
+            let work = DispatchWorkItem { [weak self, weak anchorView] in
+                MainActor.assumeIsolated {
+                    guard let self, let anchorView else { return }
+                    self.ensureInitialFocusIfNeeded(from: anchorView)
+                }
+            }
+            pendingFocusWork = work
+            DispatchQueue.main.async(execute: work)
+        }
+
+        func cancelPending() {
+            pendingFocusWork?.cancel()
+            pendingFocusWork = nil
+        }
+
+        func dismantle() {
+            isDismantled = true
+            cancelPending()
+        }
+
+        func ensureInitialFocusIfNeeded(from anchorView: NSView) {
+            guard !isDismantled, isOpen, !hasAcquiredInitialFocus, let window = anchorView.window else { return }
+            guard let textField = findEditableTextField(from: anchorView) else { return }
+
+            if (window.firstResponder as? NSText)?.delegate === textField {
+                hasAcquiredInitialFocus = true
+                return
+            }
+
+            guard window.firstResponder == nil || window.firstResponder === window else { return }
+            guard textField.window === window, !textField.isHiddenOrHasHiddenAncestor else { return }
+
+            if window.makeFirstResponder(textField),
+               (window.firstResponder as? NSText)?.delegate === textField {
+                hasAcquiredInitialFocus = true
+            }
+        }
+
+        private func findEditableTextField(from anchorView: NSView) -> NSTextField? {
+            let maxLevels = 4
+            var current = anchorView.superview
+            var level = 0
+            while let container = current, level < maxLevels {
+                if let textField = firstEditableTextField(in: container, excluding: anchorView) {
+                    return textField
+                }
+                current = container.superview
+                level += 1
+            }
+            return nil
+        }
+
+        private func firstEditableTextField(in root: NSView, excluding excluded: NSView) -> NSTextField? {
+            var queue: [NSView] = [root]
+            var index = 0
+            while index < queue.count {
+                let view = queue[index]
+                index += 1
+                if view === excluded { continue }
+                if let textField = view as? NSTextField, textField.isEditable {
+                    return textField
+                }
+                queue.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+    }
+}
+#endif

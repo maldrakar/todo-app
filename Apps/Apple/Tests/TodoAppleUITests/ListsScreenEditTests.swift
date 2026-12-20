@@ -78,40 +78,44 @@ extension TypingInAWindow {
     /// unnamed, which an area may be, and says nothing. A tap on a named area in edit mode opens its field on the name
     /// as it is stored.
     @Test func anAreasFieldLeftEmptyLeavesTheAreaUnnamed() async throws {
-        let screen = try ListsScreenWindow(area: "Work")
-        defer { screen.close() }
-        await screen.send(.editMenuItemChosen)
-        await screen.send(.newAreaMenuItemChosen)
-        let field = try #require(screen.textField(placeholder: "AREA"), "the new area's westron field is open")
-        #expect(field.stringValue == "")
-        #expect(screen.fieldHasTheCaret(field), "the new area's field opened with the caret in it")
-        // Pump past the full 0.85 s `.listRowAnimatesInsertion` settle window before Return so settle cannot drop focus.
-        await screen.pump(turns: 45)
-        let settledField = try #require(screen.textField(placeholder: "AREA"), "the new area's field stayed open after settle")
-        #expect(ObjectIdentifier(settledField) == ObjectIdentifier(field), "the new area's field kept its view identity across settle")
-        #expect(screen.fieldHasTheCaret(settledField), "the new area's field kept the caret after insertion settled")
-        await screen.key(36, "\r")
-        #expect(screen.model.renaming == nil)
-        #expect(screen.model.problem == nil)
-        #expect(screen.textField(placeholder: "AREA") == nil)
+        do {
+            let screen = try ListsScreenWindow(area: "Work")
+            defer { screen.close() }
+            await screen.send(.editMenuItemChosen)
+            await screen.send(.newAreaMenuItemChosen)
+            let field = try #require(screen.textField(placeholder: "AREA"), "the new area's westron field is open")
+            #expect(field.stringValue == "")
+            #expect(screen.fieldHasTheCaret(field), "the new area's field opened with the caret in it")
+            // Pump past the full 0.85 s `.listRowAnimatesInsertion` settle window before Return so settle cannot drop focus.
+            await screen.pump(turns: 45)
+            let settledField = try #require(screen.textField(placeholder: "AREA"), "the new area's field stayed open after settle")
+            #expect(ObjectIdentifier(settledField) == ObjectIdentifier(field), "the new area's field kept its view identity across settle")
+            #expect(screen.fieldHasTheCaret(settledField), "the new area's field kept the caret after insertion settled")
+            await screen.key(36, "\r")
+            #expect(screen.model.renaming == nil)
+            #expect(screen.model.problem == nil)
+            #expect(screen.textField(placeholder: "AREA") == nil)
 
-        await screen.send(.rowSelected(screen.area))
-        let named = try #require(screen.textField(placeholder: "AREA"), "the tap opened the area's field")
-        #expect(named.stringValue == "Work", "the field holds the stored name, not its capitals")
+            await screen.send(.rowSelected(screen.area))
+            let named = try #require(screen.textField(placeholder: "AREA"), "the tap opened the area's field")
+            #expect(named.stringValue == "Work", "the field holds the stored name, not its capitals")
+        }
 
         // Verify the Reduce Motion insertion path settles without dropping focus before Return as well.
-        let reducedScreen = try ListsScreenWindow(area: "Work", reduceMotion: true)
-        defer { reducedScreen.close() }
-        await reducedScreen.send(.editMenuItemChosen)
-        await reducedScreen.send(.newAreaMenuItemChosen)
-        let reducedField = try #require(reducedScreen.textField(placeholder: "AREA"), "the reduced-motion area field opened")
-        #expect(reducedScreen.fieldHasTheCaret(reducedField), "the reduced-motion area field opened with the caret")
-        await reducedScreen.pump(turns: 15)
-        let reducedSettled = try #require(reducedScreen.textField(placeholder: "AREA"), "the reduced-motion area field stayed open")
-        #expect(reducedScreen.fieldHasTheCaret(reducedSettled), "the reduced-motion area field kept the caret after settle")
-        await reducedScreen.key(36, "\r")
-        #expect(reducedScreen.model.renaming == nil)
-        #expect(reducedScreen.textField(placeholder: "AREA") == nil)
+        do {
+            let reducedScreen = try ListsScreenWindow(area: "Work", reduceMotion: true)
+            defer { reducedScreen.close() }
+            await reducedScreen.send(.editMenuItemChosen)
+            await reducedScreen.send(.newAreaMenuItemChosen)
+            let reducedField = try #require(reducedScreen.textField(placeholder: "AREA"), "the reduced-motion area field opened")
+            #expect(reducedScreen.fieldHasTheCaret(reducedField), "the reduced-motion area field opened with the caret")
+            await reducedScreen.pump(turns: 15)
+            let reducedSettled = try #require(reducedScreen.textField(placeholder: "AREA"), "the reduced-motion area field stayed open")
+            #expect(reducedScreen.fieldHasTheCaret(reducedSettled), "the reduced-motion area field kept the caret after settle")
+            await reducedScreen.key(36, "\r")
+            #expect(reducedScreen.model.renaming == nil)
+            #expect(reducedScreen.textField(placeholder: "AREA") == nil)
+        }
     }
 
     /// The refusal of an empty name stands under the list's framed field, which the row grows down for, and the field
