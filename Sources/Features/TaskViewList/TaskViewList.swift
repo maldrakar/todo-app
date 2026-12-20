@@ -428,15 +428,29 @@ public final class TaskViewList: Routable {
             state.deleting = nil
             return nil
         case .action(.rowDropped(let id, let after, let depth)):
-            // What a drop means is the module's to read (Lists screen spec, section 5): a parent and a place, among the
-            // rows as they are drawn, where the view drew the slot. A drop that names a row they do not hold, or puts a
-            // row inside itself, moves nothing; any other moves the row, and the sentence and an open field fare as they
-            // do after any write of the tree (`writeAndReread`).
+            // What a drop means is the module's to read (Lists screen spec, section 5): among the rows as they are
+            // drawn, where the view drew the slot. A drop that names a row they do not hold, puts a list inside itself,
+            // drops an area after itself, or leaves an area where it already stands moves nothing; any other moves the
+            // row (or repositions the area's divider line and reassigns the top-level lists it crossed), and the
+            // sentence and an open field fare as they do after any write of the tree (`writeAndReread`).
             let drawn = TaskViewList.unfolded(state.rows, collapsedViews: state.collapsedViews, declared: nil).rows
-            guard let target = TaskViewList.dropTarget(of: id, after: after, depth: depth, in: drawn) else {
-                return nil
+            guard let moved = drawn.first(where: { $0.id == id }) else { return nil }
+            switch moved.kind {
+            case .list:
+                guard let target = TaskViewList.dropTarget(of: id, after: after, depth: depth, in: drawn) else {
+                    return nil
+                }
+                move(id, to: target.parent, at: target.placement)
+            case .area:
+                guard let moves = TaskViewList.areaDropMoves(of: id, after: after, in: drawn), !moves.isEmpty else {
+                    return nil
+                }
+                writeAndReread { () throws(StoreError) in
+                    for move in moves {
+                        try store.move(view: move.view, to: move.parent, at: move.placement)
+                    }
+                }
             }
-            move(id, to: target.parent, at: target.placement)
             return nil
         case .action(.newTaskMenuItemChosen):
             // Quick entry is the root's modal over the window, so the module asks for it, and moves nothing of its own,

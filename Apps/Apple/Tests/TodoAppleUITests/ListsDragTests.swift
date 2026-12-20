@@ -115,25 +115,68 @@ import TodoCore
     #expect(tree.depth(of: tree.f) == 1)
 }
 
-/// An area's slot stands only right before another line or at the end of the tree: over another area's lists, or over
-/// the root's lists above the first line, it stays where it was. Let go before W, it goes to the root right after A, its
-/// lists with it.
-@Test func anAreasSlotStandsOnlyBeforeALineOrAtTheEnd() throws {
+/// An area line lifts by itself (leaving every list stationary where it stands) and its slot lands at depth 0 at the
+/// start, at the end, or between any top-level (`depth == 0`) blocks — treating an expanded parent (`C` with `D` inside)
+/// as one vertical block so the indicator never lands between `C` and `D`. Dropping moves only the divider line and
+/// reassigns the top-level lists it crossed.
+@Test func anAreasSlotLandsAtAnyTopLevelBoundaryAndNeverInsideNestedSublists() throws {
     var tree = try DraggedTree()
     let start = tree.centre(of: tree.h)
     tree.press(.began(start))
-    let atTheEnd = tree.drag?.slot
+    let drawnWhileLifted = try #require(tree.drag?.drawn(tree.items))
+    #expect(
+        drawnWhileLifted.compactMap(\.rowID).suffix(6) == [tree.a, tree.w, tree.c, tree.d, tree.e, tree.f],
+        "lifting H leaves F stationary in place"
+    )
+
+    // Over upper half of C..D block (C's frame): slot snaps before C (after W), never between C and D.
     tree.press(.changed(tree.lowerHalf(of: tree.c)))
-    #expect(tree.drag?.slot == atTheEnd, "among W's lists, the slot stays at the end")
-    tree.press(.changed(tree.upperHalf(of: tree.a)))
-    #expect(tree.drag?.slot == atTheEnd, "above the root's last list, the slot stays too")
-    tree.press(.changed(tree.upperHalf(of: tree.w, x: start.x + 300)))
+    let slotBeforeC = try #require(tree.drag?.slot)
+    #expect(tree.items.filter { $0.rowID != tree.h }[slotBeforeC].rowID == tree.c)
+    #expect(tree.drag?.depth == 0)
+
+    // Over lower half of C..D block (D's frame): slot snaps after D (before E), never between C and D.
+    tree.press(.changed(tree.upperHalf(of: tree.d)))
+    let slotAfterD = try #require(tree.drag?.slot)
+    #expect(tree.items.filter { $0.rowID != tree.h }[slotAfterD].rowID == tree.e)
+    #expect(tree.drag?.depth == 0)
+
+    // Release between C..D and E: H moves between D and E, taking E and F while W keeps C (with D).
+    tree.press(.ended)
+    #expect(tree.drops == [.rowDropped(tree.h, after: tree.d, depth: 0)])
+    tree.sendDrops()
+    #expect(tree.rows(from: tree.a) == [tree.a, tree.w, tree.c, tree.d, tree.h, tree.e, tree.f])
+    #expect(tree.depth(of: tree.d) == 1)
+
+    // Drag H above A (between root lists): A moves into H, W stays below H with C (and D), E, F.
+    tree.press(.began(tree.centre(of: tree.h)))
+    tree.press(.changed(tree.upperHalf(of: tree.a, x: start.x + 300)))
     #expect(tree.drag?.depth == 0)
     tree.press(.ended)
-
-    #expect(tree.drops == [.rowDropped(tree.h, after: tree.a, depth: 0)])
+    #expect(tree.drops.last == .rowDropped(tree.h, after: BuiltInTaskViews.trash, depth: 0))
     tree.sendDrops()
-    #expect(tree.rows(from: tree.a) == [tree.a, tree.h, tree.f, tree.w, tree.c, tree.d, tree.e])
+    #expect(tree.rows(from: BuiltInTaskViews.trash) == [
+        BuiltInTaskViews.trash, tree.h, tree.a, tree.w, tree.c, tree.d, tree.e, tree.f,
+    ])
+
+    // Drag H to the very top (`after: nil`): H leads the tree at index 0.
+    tree.press(.began(tree.centre(of: tree.h)))
+    tree.press(.changed(CGPoint(x: start.x + 200, y: -10)))
+    #expect(tree.drag?.slot == 0)
+    #expect(tree.drag?.depth == 0)
+    tree.press(.ended)
+    #expect(tree.drops.last == .rowDropped(tree.h, after: nil, depth: 0))
+    tree.sendDrops()
+    #expect(tree.rowIDs.first == tree.h)
+
+    // Drag H to the very end (below F): leaves H empty at the bottom.
+    tree.press(.began(tree.centre(of: tree.h)))
+    tree.press(.changed(CGPoint(x: start.x, y: 10_000)))
+    #expect(tree.drag?.depth == 0)
+    tree.press(.ended)
+    #expect(tree.drops.last == .rowDropped(tree.h, after: tree.f, depth: 0))
+    tree.sendDrops()
+    #expect(tree.rowIDs.last == tree.h)
 }
 
 /// A folded list lifts alone, the lists it hides not being drawn, and the module moves them with it.
