@@ -1905,21 +1905,26 @@ struct ListsDisclosureCurtain: Equatable {
     }
 
     /// Animation driving the parent's `DisclosureChevron` for a branch toggle: westron's bouncy `.fold` spring when
-    /// expanding, a critically damped non-bouncy `.smooth` spring of `Westron.Transition.toggle.duration` when
-    /// collapsing, and `nil` (instant chevron change) under Reduce Motion (#294).
+    /// expanding, a non-spring cubic Bézier curve (`Westron.Transition.fade.curve`, `Westron.Transition.leave.duration`)
+    /// when collapsing, and `nil` (instant chevron change) under Reduce Motion (#294).
     static func chevronAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : foldAnimation(isExpanding: isExpanding)
     }
 
-    /// Animation driving the curtain `progress`: westron's bouncy `.fold` spring when expanding, a critically damped
-    /// non-bouncy `.smooth` spring of `Westron.Transition.toggle.duration` when collapsing (preserving velocity on
-    /// mid-flight reversals without rebound), and `.fade` for opacity under Reduce Motion (#294).
+    /// Animation driving the curtain `progress`: westron's bouncy `.fold` spring when expanding, a non-spring cubic
+    /// Bézier curve (`Westron.Transition.fade.curve`, `Westron.Transition.leave.duration`) when collapsing (finishing
+    /// crisply at 200 ms with zero spring settling tail), and `.fade` for opacity under Reduce Motion (#294).
     static func curtainAnimation(isExpanding: Bool, reduceMotion: Bool) -> Animation {
         reduceMotion ? .fade : foldAnimation(isExpanding: isExpanding)
     }
 
+    private static var collapseCurveAnimation: Animation {
+        let curve = Westron.Transition.fade.curve
+        return .timingCurve(curve.x1, curve.y1, curve.x2, curve.y2, duration: Westron.Transition.leave.duration)
+    }
+
     private static func foldAnimation(isExpanding: Bool) -> Animation {
-        isExpanding ? .fold : .smooth(duration: Westron.Transition.toggle.duration)
+        isExpanding ? .fold : collapseCurveAnimation
     }
 
     /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`

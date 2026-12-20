@@ -1042,19 +1042,22 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
     #expect(reducedOvershoot == .init(height: 144, rowOffsetsY: [0, 48, 96]))
 
-    // 8. Animation and fallback settle selection: bouncy `.fold` on expand, critically damped non-bouncy `.smooth`
-    //    with `Westron.Transition.toggle.duration` on collapse, instant chevron + `.fade` under Reduce Motion, and
-    //    fallback delay long enough not to preempt `.removed` overshoot settle.
-    let smoothCollapse = Animation.smooth(duration: Westron.Transition.toggle.duration)
+    // 8. Animation and fallback settle selection: bouncy `.fold` on expand, non-spring 200 ms cubic curve
+    //    (`Westron.Transition.fade.curve`, `Westron.Transition.leave.duration`) on collapse, instant chevron + `.fade`
+    //    under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
+    let curve = Westron.Transition.fade.curve
+    let collapseCurve = Animation.timingCurve(
+        curve.x1, curve.y1, curve.x2, curve.y2, duration: Westron.Transition.leave.duration
+    )
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: true) == nil)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: true) == nil)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: false) == .fold)
-    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: false) == smoothCollapse)
+    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: false) == collapseCurve)
     #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: false) != .fold)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: true) == .fade)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: true) == .fade)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: false) == .fold)
-    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) == smoothCollapse)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) == collapseCurve)
     #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) != .fold)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: true) - 0.2) < 0.001)
