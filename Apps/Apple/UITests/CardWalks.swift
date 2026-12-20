@@ -517,7 +517,8 @@ final class CardWalks: Walk {
 
     /// Renaming a lower-half list row (`Spare`) via its context menu when the iOS software keyboard slides up scrolls
     /// the list upward smoothly with animation (never a 1-frame jump) so the field stands uncovered above the keyboard,
-    /// while renaming an upper row (`Today`) leaves the scroll position stationary (#287).
+    /// renaming an upper row (`Today`) leaves the scroll position stationary (#287), and creating a lower-row list
+    /// (`Tall 8`) via `+ -> New list` reveals the unfolding field above the keyboard (#293).
     func testListsScreenLowerRowRenameScrollsSmoothlyWithKeyboard() throws {
         let inbox = listNamed("Inbox")
         let spare = listNamed("Spare")
@@ -595,6 +596,18 @@ final class CardWalks: Walk {
             XCTAssertTrue(newList.waitForExistence(timeout: 2), "Add menu offers no New list for Tall \(index)")
             newList.tap()
             XCTAssertTrue(field.waitForExistence(timeout: 2), "New list did not open field for Tall \(index)")
+            if index == 8 {
+                XCTAssertTrue(
+                    keyboard.waitForExistence(timeout: 2),
+                    "New list for Tall 8 did not raise the software keyboard"
+                )
+                settle(0.8)
+                XCTAssertLessThanOrEqual(
+                    field.frame.maxY, keyboard.frame.minY,
+                    "Newly created Tall 8 field \(field.frame) stayed covered by keyboard \(keyboard.frame)"
+                )
+                XCTAssertTrue(field.isHittable, "Newly created Tall 8 field is not hittable above keyboard")
+            }
             app.typeText("Tall \(index)\n")
             XCTAssertTrue(listNamed("Tall \(index)").waitForExistence(timeout: 3), "Tall \(index) row did not appear")
         }

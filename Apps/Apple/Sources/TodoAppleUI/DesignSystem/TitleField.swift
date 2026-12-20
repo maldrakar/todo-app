@@ -135,7 +135,13 @@ private struct SelectingAllOnFocus: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
                 guard selects, !hasSelectedAll, let field = note.object as? UITextField else { return }
                 hasSelectedAll = true
-                DispatchQueue.main.async { field.selectAll(nil) }
+                DispatchQueue.main.async {
+                    guard field.isFirstResponder else { return }
+                    field.selectedTextRange = field.textRange(
+                        from: field.beginningOfDocument,
+                        to: field.endOfDocument
+                    )
+                }
             }
         #else
         content

@@ -5,6 +5,8 @@ import TodoCore
 import WestronUI
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Opt-in layout and body-evaluation counter attached via environment in scroll performance tests (`nil` in production
@@ -46,6 +48,9 @@ struct ListsBrowsingView: View {
     @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
     @Environment(\.listsScrollProbe) private var scrollProbe
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    /// Whether `.listRowAnimatesInsertion` skips vertical height unfold: true whenever either OS Reduce Motion
+    /// (`accessibilityReduceMotion`, which `WestronUI` reads directly) or the test override forces Reduce Motion.
+    private var insertionSkipsHeightUnfold: Bool { reduceMotion || systemReduceMotion }
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
@@ -59,6 +64,20 @@ struct ListsBrowsingView: View {
     @State private var curtainCleanupTask: Task<Void, Never>?
     @State private var pendingInteractiveToggle: InteractiveToggle?
 
+    /// Non-observed tracker of item IDs already mounted on prior passes so Frame 0 of a newly created `.listField` or
+    /// `.areaField` starts at `progress == 0` without flashing full height before `.onChange` runs.
+    @State private var mountedItems: MountedItemsTracker
+
+    /// Active single-row reveal for a newly created `.listField` or `.areaField` unfolding on `Westron.Transition.enter`
+    /// (or fading in place on `Westron.Transition.fade` under Reduce Motion).
+    @State private var insertion: ListsInsertedRow?
+    @State private var insertionProgress: CGFloat = 0
+    @State private var insertionSettled = false
+    @State private var snapInsertionProgress = false
+    @State private var animatedInsertionGeneration: UInt64 = 0
+    @State private var insertionNaturalHeight: CGFloat = 0
+    @State private var insertionCleanupTask: Task<Void, Never>?
+
     /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
     /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
     /// and animates smoothly instead of snapping in a single frame (#287).
@@ -66,6 +85,11 @@ struct ListsBrowsingView: View {
     #if os(iOS)
     @State private var scrollViewport = BrowsingScrollViewport()
     @State private var scrollInsetHeight: CGFloat = 0
+    #endif
+    #if os(macOS)
+    @State private var macClipShrinkHeight: CGFloat = 0
+    @State private var macClipShrinkCount: UInt64 = 0
+    @State private var macShrinkRevealTask: Task<Void, Never>?
     #endif
 
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
@@ -101,6 +125,7 @@ struct ListsBrowsingView: View {
     ) {
         self.browsing = browsing
         self.send = send
+        _mountedItems = State(initialValue: MountedItemsTracker(items: browsing.items))
         _geometry = State(initialValue: geometry)
         self.driver = driver
     }
@@ -118,6 +143,7 @@ struct ListsBrowsingView: View {
                 let visibleIDs = Set(newItems.map(\.id))
                 naturalRowWidths = naturalRowWidths.filter { visibleIDs.contains($0.key) }
                 reconcileCurtain(from: oldItems, to: newItems)
+                reconcileInsertion(to: newItems)
             }
             .onChange(of: browsing.dragsRows) { _, dragsRows in
                 if !dragsRows {
@@ -135,6 +161,11 @@ struct ListsBrowsingView: View {
                 settleTask = nil
                 curtainCleanupTask?.cancel()
                 curtainCleanupTask = nil
+                insertionCleanupTask?.cancel()
+                insertionCleanupTask = nil
+                #if os(macOS)
+                cancelMacShrinkReveal()
+                #endif
             }
             .background(.background.canvas)
             .foregroundStyle(.text.primary)
@@ -206,6 +237,9 @@ struct ListsBrowsingView: View {
                     )
                 }
                 .onChange(of: browsing.renaming) { _, id in
+                    #if os(macOS)
+                    cancelMacShrinkReveal()
+                    #endif
                     performReveal(
                         renamingReveal.renamingChanged(
                             to: id,
@@ -216,6 +250,11 @@ struct ListsBrowsingView: View {
                     )
                 }
                 .onChange(of: viewport) { oldViewport, newViewport in
+                    #if os(macOS)
+                    if newViewport.height != oldViewport.height {
+                        cancelMacShrinkReveal()
+                    }
+                    #endif
                     let isWide = browsing.renaming.map { (naturalRowWidths[$0] ?? 0) > newViewport.width } ?? false
                     performReveal(
                         renamingReveal.viewportChanged(
@@ -227,7 +266,34 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    #if os(macOS)
+                    if oldViewport.height > 0,
+                       newViewport.height < oldViewport.height,
+                       let id = browsing.renaming
+                    {
+                        scheduleMacShrinkReveal(for: id, shrunkHeight: newViewport.height, with: scroller)
+                    }
+                    #endif
                 }
+                #if os(macOS)
+                .onChange(of: macClipShrinkCount) {
+                    guard let id = browsing.renaming,
+                          macClipShrinkHeight > 0,
+                          viewport.height > 0
+                    else { return }
+                    let height = min(viewport.height, macClipShrinkHeight)
+                    performReveal(.reveal(id, height: height), with: scroller)
+                    scheduleMacShrinkReveal(for: id, shrunkHeight: height, with: scroller)
+                }
+                .onChange(of: insertionSettled) { _, settled in
+                    guard settled,
+                          let id = insertion?.id,
+                          browsing.renaming == id,
+                          viewport.height > 0
+                    else { return }
+                    performReveal(.reveal(id, height: viewport.height), with: scroller)
+                }
+                #endif
                 #if os(iOS)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
                     syncScrollInsetHeight(with: scroller)
@@ -291,15 +357,59 @@ struct ListsBrowsingView: View {
         scrollToRenaming(id, isWide: isWide, with: scroller)
     }
 
+    private func scrollToTarget(
+        _ id: ViewID,
+        useNaturalTarget: Bool,
+        anchor: UnitPoint,
+        with scroller: ScrollViewProxy
+    ) {
+        if useNaturalTarget {
+            scroller.scrollTo(ListsInsertedRow.ScrollTarget(id: id), anchor: anchor)
+        } else {
+            scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: anchor)
+        }
+    }
+
     private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
+        let useNaturalTarget = drag == nil && settling == nil
+            && ((insertion?.id == id && !insertionSettled) || mountedItems.pendingInsertion?.id == id)
+            && (browsing.items.count <= Self.eagerStackLimit || geometry.frames[id] != nil)
+        let anchor: UnitPoint = isWide ? .trailing : .leading
         #if os(iOS)
         withAnimation(reduceMotion ? nil : .move) {
-            scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: isWide ? .trailing : .leading)
+            scrollToTarget(id, useNaturalTarget: useNaturalTarget, anchor: anchor, with: scroller)
         }
         #else
-        scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: isWide ? .trailing : .leading)
+        scrollToTarget(id, useNaturalTarget: useNaturalTarget, anchor: anchor, with: scroller)
         #endif
     }
+
+    #if os(macOS)
+    private func cancelMacShrinkReveal() {
+        macShrinkRevealTask?.cancel()
+        macShrinkRevealTask = nil
+        macClipShrinkHeight = 0
+    }
+
+    /// Re-verifies reveal on the next main-actor turn after `NSHostingView` commits a shrunk `viewport.height`
+    /// to `NSScrollView`.
+    private func scheduleMacShrinkReveal(
+        for id: ViewID,
+        shrunkHeight: CGFloat,
+        with scroller: ScrollViewProxy
+    ) {
+        macShrinkRevealTask?.cancel()
+        macShrinkRevealTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled,
+                  browsing.renaming == id,
+                  viewport.height > 0,
+                  viewport.height <= shrunkHeight
+            else { return }
+            performReveal(.reveal(id, height: viewport.height), with: scroller)
+        }
+    }
+    #endif
 
     /// The tree's own coordinate space, in which the rows report their frames and the drag's finger is read.
     private nonisolated static let treeSpace = "ListsBrowsingView.tree"
@@ -329,8 +439,10 @@ struct ListsBrowsingView: View {
                 .textRole(.subheadline.regular)
                 .foregroundStyle(.text.secondary)
         } actions: {
-            Button(empty.actionTitle) { send(empty.action) }
-                .buttonStyle(.primary, size: .m)
+            Button(empty.actionTitle) {
+                withAnimation(reduceMotion ? .fade : .enter) { send(empty.action) }
+            }
+            .buttonStyle(.primary, size: .m)
         }
         return ViewThatFits(in: .vertical) {
             state
@@ -373,6 +485,7 @@ struct ListsBrowsingView: View {
             } else {
                 browsing.items.map { .row($0) }
             }
+        let activeInsertion = resolvedInsertion(for: browsing.items)
         var pinnedGrips: [ViewID: ListsBrowsingDrag.Geometry.PinnedGrip] = [:]
         if widens {
             for entry in drawn {
@@ -406,15 +519,53 @@ struct ListsBrowsingView: View {
         let rows = ForEach(drawn) { entry in
             switch entry {
             case .row(let item):
+                let rowInsertion = activeInsertion?.id == item.id ? activeInsertion : nil
+                let isInsertedRow = rowInsertion != nil
                 self.item(
                     item,
                     widens: widens,
                     screenRowWidth: screenRowWidth,
                     areaRuleWidth: areaRuleWidth,
                     spacing: spacing,
-                    isOutgoing: false
+                    isOutgoing: false,
+                    isInsertedField: isInsertedRow
                 )
-                    .opacity(settling?.id == item.id ? 0 : 1)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if let rowInsertion, height > 0 {
+                        updateInsertionNaturalHeight(height, for: rowInsertion)
+                    }
+                }
+                // Skip insertion unfold when tests force Reduce Motion via `listsReduceMotionOverride`, since
+                // `WestronUI` reads SwiftUI's read-only `accessibilityReduceMotion`, and snap settled once
+                // `ListsBrowsingView`'s reveal animation settles so off-screen hosts without display links finish
+                // without unmounting the row's insertion scaffolding mid-edit.
+                .listRowAnimatesInsertion(isInsertedRow && !insertionSettled && reduceMotionOverride != true)
+                .onAppear {
+                    if let rowInsertion {
+                        animateInsertion(rowInsertion)
+                    }
+                }
+                .onChange(of: rowInsertion?.generation) { _, _ in
+                    if let rowInsertion {
+                        animateInsertion(rowInsertion)
+                    }
+                }
+                .background(alignment: .topLeading) {
+                    if let rowInsertion {
+                        Color.clear
+                            .frame(height: effectiveInsertionNaturalHeight(for: rowInsertion))
+                            .id(ListsInsertedRow.ScrollTarget(id: item.id))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .opacity(settling?.id == item.id ? 0 : 1)
+                .transaction { transaction in
+                    if isInsertedRow && snapInsertionProgress {
+                        transaction.animation = nil
+                    }
+                }
+                .transition(.identity)
             case .slot:
                 if let drag {
                     openSlot(depth: drag.depth, height: drag.liftedHeight, isArea: drag.isArea, indent: indent)
@@ -437,7 +588,8 @@ struct ListsBrowsingView: View {
                             screenRowWidth: screenRowWidth,
                             areaRuleWidth: areaRuleWidth,
                             spacing: spacing,
-                            isOutgoing: !isExpanding
+                            isOutgoing: !isExpanding,
+                            isInsertedField: false
                         )
                     }
                 }
@@ -446,14 +598,28 @@ struct ListsBrowsingView: View {
                 .transition(.identity)
             }
         }
-        return Group {
-            if browsing.items.count <= Self.eagerStackLimit {
-                VStack(alignment: .leading, spacing: 0) { rows }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) { rows }
+        return VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if browsing.items.count <= Self.eagerStackLimit {
+                    VStack(alignment: .leading, spacing: 0) { rows }
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                }
+            }
+            .animation(treeAnimation, value: treeMotion)
+            if let activeInsertion {
+                InsertedRowScrollSpacer(
+                    naturalHeight: effectiveInsertionNaturalHeight(for: activeInsertion),
+                    progress: effectiveInsertionProgress(for: activeInsertion),
+                    reduceMotion: insertionSkipsHeightUnfold
+                )
+                .transaction { transaction in
+                    if snapInsertionProgress {
+                        transaction.animation = nil
+                    }
+                }
             }
         }
-        .animation(treeAnimation, value: treeMotion)
         .padding(.top, .space300)
         .padding(.horizontal, .space100)
         .padding(.bottom, .space200)
@@ -522,6 +688,15 @@ struct ListsBrowsingView: View {
                 }
             }
         }
+        #if os(macOS)
+        .background {
+            MacScrollClipHeightObserver { newHeight in
+                guard browsing.renaming != nil else { return }
+                macClipShrinkHeight = newHeight
+                macClipShrinkCount += 1
+            }
+        }
+        #endif
         #if os(iOS)
         .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
@@ -592,7 +767,8 @@ struct ListsBrowsingView: View {
         screenRowWidth: CGFloat?,
         areaRuleWidth: CGFloat?,
         spacing: ListsRowSpacing,
-        isOutgoing: Bool
+        isOutgoing: Bool,
+        isInsertedField: Bool
     ) -> some View {
         switch RowSlot(item.kind) {
         case .area(let area):
@@ -621,6 +797,7 @@ struct ListsBrowsingView: View {
                 ListsBrowsingListItem(
                     id: item.id,
                     kind: list,
+                    isInsertedField: isInsertedField,
                     isDragging: drag != nil,
                     reportsGeometry: !isOutgoing,
                     treeSpace: Self.treeSpace,
@@ -755,6 +932,190 @@ struct ListsBrowsingView: View {
         setCurtainWithoutAnimation(nil)
     }
 
+    // MARK: Inserted row reveal
+
+    @MainActor
+    private final class MountedItemsTracker {
+        var knownIDs: Set<ViewID>
+        var pendingInsertion: ListsInsertedRow?
+        private var nextGeneration: UInt64 = 0
+
+        init(items: [TaskViewList.Model.Browsing.Item]) {
+            knownIDs = Set(items.map(\.id))
+        }
+
+        func mintGeneration() -> UInt64 {
+            nextGeneration += 1
+            return nextGeneration
+        }
+    }
+
+    private func resolvedInsertion(for items: [TaskViewList.Model.Browsing.Item]) -> ListsInsertedRow? {
+        guard drag == nil && settling == nil else { return nil }
+        if let pending = mountedItems.pendingInsertion,
+           items.contains(where: { $0.id == pending.id && ListsInsertedRow.isActiveField($0.kind) })
+        {
+            return pending
+        }
+        if let detected = ListsInsertedRow.detect(
+            in: items,
+            previouslyMountedIDs: mountedItems.knownIDs,
+            isDragging: false,
+            nextGeneration: mountedItems.mintGeneration
+        ) {
+            mountedItems.pendingInsertion = detected
+            return detected
+        }
+        if let current = insertion,
+           items.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) })
+        {
+            return current
+        }
+        return nil
+    }
+
+    private func effectiveInsertionProgress(for target: ListsInsertedRow) -> CGFloat {
+        insertion?.generation == target.generation ? insertionProgress : 0
+    }
+
+    private func effectiveInsertionNaturalHeight(for target: ListsInsertedRow) -> CGFloat {
+        if insertionNaturalHeight > 0,
+           insertion?.generation == target.generation || mountedItems.pendingInsertion?.generation == target.generation
+        {
+            return insertionNaturalHeight
+        }
+        return target.isArea ? .size.target.minimum + .space.betweenGroups : .size.control.l
+    }
+
+    private func reconcileInsertion(to newItems: [TaskViewList.Model.Browsing.Item]) {
+        let pending = mountedItems.pendingInsertion.flatMap { candidate in
+            newItems.contains(where: { $0.id == candidate.id && ListsInsertedRow.isActiveField($0.kind) })
+                ? candidate : nil
+        }
+        let detected = pending ?? ListsInsertedRow.detect(
+            in: newItems,
+            previouslyMountedIDs: mountedItems.knownIDs,
+            isDragging: drag != nil || settling != nil,
+            nextGeneration: mountedItems.mintGeneration
+        )
+        mountedItems.knownIDs = Set(newItems.map(\.id))
+        mountedItems.pendingInsertion = nil
+        if let detected {
+            if insertion?.generation != detected.generation {
+                setInsertionWithoutAnimation(detected)
+            }
+            return
+        }
+        if let current = insertion,
+           !newItems.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) })
+        {
+            setInsertionWithoutAnimation(nil)
+        }
+    }
+
+    private func setInsertionWithoutAnimation(_ next: ListsInsertedRow?) {
+        insertionCleanupTask?.cancel()
+        insertionCleanupTask = nil
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        let preserveHeight = next != nil && insertionNaturalHeight > 0 && mountedItems.pendingInsertion == nil && insertion == nil
+        withTransaction(transaction) {
+            insertion = next
+            insertionSettled = false
+            if next != nil {
+                snapInsertionProgress = true
+                insertionProgress = 0
+                if !preserveHeight {
+                    insertionNaturalHeight = 0
+                }
+            } else {
+                snapInsertionProgress = false
+                insertionProgress = 0
+                animatedInsertionGeneration = 0
+                insertionNaturalHeight = 0
+            }
+        }
+        guard let next else { return }
+        let token = next.generation
+        let fallbackDuration = ListsInsertedRow.fallbackSettleDuration(reduceMotion: insertionSkipsHeightUnfold)
+        insertionCleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(fallbackDuration))
+            guard !Task.isCancelled else { return }
+            settleInsertion(generation: token)
+        }
+    }
+
+    private func updateInsertionNaturalHeight(_ height: CGFloat, for target: ListsInsertedRow) {
+        let matchesActive = (insertion?.generation == target.generation && !insertionSettled)
+            || mountedItems.pendingInsertion?.generation == target.generation
+        guard matchesActive, height > 0, insertionNaturalHeight != height else { return }
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            insertionNaturalHeight = height
+        }
+    }
+
+    private func animateInsertion(_ target: ListsInsertedRow) {
+        let token = target.generation
+        guard animatedInsertionGeneration != token else { return }
+        let needsReset = insertion?.generation != token && insertionProgress != 0
+        if insertion?.generation != token {
+            mountedItems.knownIDs = Set(browsing.items.map(\.id))
+            mountedItems.pendingInsertion = nil
+            setInsertionWithoutAnimation(target)
+        }
+        if needsReset {
+            Task { @MainActor in
+                await Task.yield()
+                startInsertionAnimation(generation: token)
+            }
+        } else {
+            startInsertionAnimation(generation: token)
+        }
+    }
+
+    private func startInsertionAnimation(generation token: UInt64) {
+        guard let activeInsertion = insertion,
+              activeInsertion.generation == token,
+              animatedInsertionGeneration != token
+        else { return }
+        animatedInsertionGeneration = token
+        let animation = ListsInsertedRow.revealAnimation(reduceMotion: insertionSkipsHeightUnfold)
+        withAnimation(animation, completionCriteria: .removed) {
+            snapInsertionProgress = false
+            insertionProgress = 1
+        } completion: {
+            settleInsertion(generation: token)
+        }
+    }
+
+    private func settleInsertion(generation token: UInt64) {
+        guard let current = insertion, current.generation == token else { return }
+        guard browsing.items.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) }) else {
+            setInsertionWithoutAnimation(nil)
+            return
+        }
+        insertionCleanupTask?.cancel()
+        insertionCleanupTask = nil
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            snapInsertionProgress = false
+            insertionProgress = 1
+            insertionSettled = true
+        }
+    }
+
+    private func clearInsertionImmediately() {
+        mountedItems.pendingInsertion = nil
+        guard insertion != nil || insertionCleanupTask != nil else { return }
+        setInsertionWithoutAnimation(nil)
+    }
+
     /// A row's second subview in `NaturalMinWidth`, which reports the row's natural width, with the tree's padding, for
     /// the tree's width. While a drag is active, removing lifted rows from the stack must not erase their widths so
     /// the tree's horizontal width stays steady under the finger.
@@ -869,6 +1230,7 @@ struct ListsBrowsingView: View {
         case .began:
             guard let next else { return }
             clearCurtainImmediately()
+            clearInsertionImmediately()
             dragSession += 1
             dragSidewaysOffset = geometry.sidewaysOffset
             #if os(iOS)
@@ -973,10 +1335,10 @@ struct ListsBrowsingView: View {
                         legacyToolbarMenu(more, send: legacySendInMotion)
                     }
                     legacySearchItem(bar.search)
-                    legacyToolbarMenu(bar.add, send: send)
+                    legacyToolbarMenu(bar.add, send: legacySendInMotion)
                 case .editing(let bar):
                     Spacer()
-                    legacyToolbarMenu(bar.add, send: send)
+                    legacyToolbarMenu(bar.add, send: legacySendInMotion)
                     legacyDoneButton(bar.done)
                 }
             }
@@ -1084,6 +1446,10 @@ private struct ListsBottomBar: View {
         withAnimation(barAnimation) { send(action) }
     }
 
+    private func sendCreationInMotion(_ action: TaskViewList.UserAction) {
+        withAnimation(reduceMotion ? .fade : .enter) { send(action) }
+    }
+
     var body: some View {
         GlassEffectContainer(spacing: .space50) {
             HStack(spacing: .space.withinGroup) {
@@ -1103,7 +1469,7 @@ private struct ListsBottomBar: View {
                         .glassEffectTransition(morphGlassTransition)
                 case .editing(let editingBar):
                     Spacer(minLength: 0)
-                    barMenu(editingBar.add, send: send)
+                    barMenu(editingBar.add, send: sendCreationInMotion)
                         .transition(slotContentTransition)
                         .glassEffect(.regular.interactive(), in: Capsule())
                         .glassEffectID(GlassID.morphSearchToAdd, in: glassNamespace)
@@ -1121,7 +1487,7 @@ private struct ListsBottomBar: View {
         Group {
             switch bar {
             case .browsing(let browsingBar):
-                barMenu(browsingBar.add, send: send)
+                barMenu(browsingBar.add, send: sendCreationInMotion)
                     .transition(inPlaceContentTransition)
             case .editing(let editingBar):
                 barDone(editingBar.done)
@@ -1339,6 +1705,12 @@ private struct BrowsingContextMenu: ViewModifier {
     let menu: TaskViewList.Model.Browsing.ContextMenu?
     let send: (TaskViewList.UserAction) -> Void
 
+    #if !os(watchOS)
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
+    private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    #endif
+
     func body(content: Content) -> some View {
         #if os(watchOS)
         content
@@ -1346,7 +1718,14 @@ private struct BrowsingContextMenu: ViewModifier {
         if let menu {
             content
                 .contextMenu {
-                    BrowsingMenuItems(menu: menu, send: send)
+                    BrowsingMenuItems(menu: menu) { action in
+                        switch action {
+                        case .newListMenuItemChosen, .newAreaMenuItemChosen:
+                            withAnimation(reduceMotion ? .fade : .enter) { send(action) }
+                        default:
+                            send(action)
+                        }
+                    }
                 }
         } else {
             content
@@ -1623,8 +2002,9 @@ private struct BrowsingStatusLine: View {
 
 /// Persistent per-list row across `.list` and `.listField`: keeps `IconTile` and ancestor guides stationary across
 /// inline rename transitions, delegates row-to-field entry animation to `WestronUI`'s `.textFieldAnimatesFromRow(_:)`
-/// (suppressed for brand-new `+ → New list` rows), and delegates field-to-row exit animation to `WestronUI`'s
-/// `.listRowAnimatesFromField(_:)` (#287).
+/// (enabled both for existing rows entering rename and for newly inserted `+ → New list` rows, while suppressed on
+/// initial screen mount), and delegates field-to-row exit animation to `WestronUI`'s `.listRowAnimatesFromField(_:)`
+/// (#287).
 private struct ListsBrowsingListItem: View {
     enum Kind {
         case row(TaskViewList.Model.Browsing.ListItem)
@@ -1637,6 +2017,7 @@ private struct ListsBrowsingListItem: View {
 
     private let id: ViewID
     private let kind: Kind
+    private let isInsertedField: Bool
     private let isDragging: Bool
     private let reportsGeometry: Bool
     private let treeSpace: String
@@ -1653,8 +2034,9 @@ private struct ListsBrowsingListItem: View {
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
     #endif
 
-    /// True once this row has been rendered in its `.row` state, so brand-new `+ → New list` rows open straight into
-    /// their field pose while existing rows animate into the capsule from their resting text alignment.
+    /// True once this row has been rendered in its `.row` state or mounted as a newly inserted row, so existing rows
+    /// entering rename and newly created `+ → New list` rows bloom smoothly into the framed capsule while screens
+    /// mounted directly in `.field` state open immediately in resting pose.
     @State private var sawRow: Bool
 
     /// Primed `true` while `.field` is active so that on the very frame `.field` swaps to `.row`, the freshly mounted
@@ -1665,6 +2047,7 @@ private struct ListsBrowsingListItem: View {
     init(
         id: ViewID,
         kind: Kind,
+        isInsertedField: Bool,
         isDragging: Bool,
         reportsGeometry: Bool,
         treeSpace: String,
@@ -1674,6 +2057,7 @@ private struct ListsBrowsingListItem: View {
     ) {
         self.id = id
         self.kind = kind
+        self.isInsertedField = isInsertedField
         self.isDragging = isDragging
         self.reportsGeometry = reportsGeometry
         self.treeSpace = treeSpace
@@ -1694,7 +2078,7 @@ private struct ListsBrowsingListItem: View {
             case .field(let list):
                 ListsListNameRow(
                     list,
-                    animateFromRow: sawRow,
+                    animateFromRow: sawRow || isInsertedField,
                     send: send
                 )
                 .transition(.identity)
@@ -2396,6 +2780,102 @@ private struct SubtreeCurtainLayout: Layout {
     }
 }
 
+/// Tracks a single newly created active-field row (`.listField` or `.areaField`) unfolding into the tree on
+/// `Westron.Transition.enter` (or fading in place on `Westron.Transition.fade` under Reduce Motion).
+struct ListsInsertedRow: Equatable {
+    /// Scroll anchor placed on the unclipped full-natural-height inner view of an inserting row so
+    /// `ScrollViewProxy.scrollTo` targets `[minY, minY + naturalHeight]` from Frame 0 even while revealed height is 0.
+    struct ScrollTarget: Hashable {
+        let id: ViewID
+    }
+
+    let id: ViewID
+    let isArea: Bool
+    let generation: UInt64
+
+    /// Animation driving the row's reveal `progress` (`0 -> 1`): westron's `.enter` spring under normal motion and
+    /// `.fade` under Reduce Motion.
+    static func revealAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .fade : .enter
+    }
+
+    /// Fallback cleanup delay when a host without live display-link animations does not deliver `withAnimation`
+    /// completion callbacks, composed strictly from westron transition tokens and longer than the full `.removed`
+    /// `motion.enter` settle tail.
+    static func fallbackSettleDuration(reduceMotion: Bool) -> Double {
+        reduceMotion
+            ? Westron.Transition.fade.duration
+            : Westron.Transition.enter.duration + Westron.Transition.reveal.duration
+    }
+
+    /// Bottom scroll-content spacer height compensating for the unrevealed portion of an inserting row so
+    /// `UIScrollView.contentSize` immediately holds the full final scrollable headroom from Frame 0 (`0` under
+    /// Reduce Motion or once `progress >= 1`).
+    static func scrollCompensationHeight(naturalHeight: CGFloat, progress: CGFloat, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion else { return 0 }
+        let clampedNatural = max(0, naturalHeight)
+        let clampedProgress = min(max(progress, 0), 1)
+        return clampedNatural * (1 - clampedProgress)
+    }
+
+    /// Whether `kind` is an open inline name field (`.listField` or `.areaField`).
+    fileprivate static func isActiveField(_ kind: TaskViewList.Model.Browsing.Kind) -> Bool {
+        switch kind {
+        case .listField, .areaField:
+            true
+        case .list, .area, .areaRow:
+            false
+        }
+    }
+
+    /// Detects a newly created active-field item (`.listField` or `.areaField`) in `items` whose `id` was absent from
+    /// `previouslyMountedIDs`. Returns `nil` on initial mount, existing row rename, non-field insertion, or active drag.
+    static func detect(
+        in items: [TaskViewList.Model.Browsing.Item],
+        previouslyMountedIDs: Set<ViewID>,
+        isDragging: Bool,
+        nextGeneration: () -> UInt64
+    ) -> ListsInsertedRow? {
+        guard !isDragging else { return nil }
+        for item in items where !previouslyMountedIDs.contains(item.id) {
+            switch item.kind {
+            case .listField:
+                return ListsInsertedRow(id: item.id, isArea: false, generation: nextGeneration())
+            case .areaField:
+                return ListsInsertedRow(id: item.id, isArea: true, generation: nextGeneration())
+            case .list, .area, .areaRow:
+                continue
+            }
+        }
+        return nil
+    }
+}
+
+/// Compensates the tree's bottom scroll content height by `naturalHeight * (1 - clampedProgress)` while an insertion is
+/// unfolding so `UIScrollView.contentSize` holds full final scrollable headroom from Frame 0.
+private struct InsertedRowScrollSpacer: View, Animatable {
+    let naturalHeight: CGFloat
+    nonisolated var progress: CGFloat
+    let reduceMotion: Bool
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let height = ListsInsertedRow.scrollCompensationHeight(
+            naturalHeight: naturalHeight,
+            progress: progress,
+            reduceMotion: reduceMotion
+        )
+        Color.clear
+            .frame(width: 0, height: height)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Coordinates revealing a renaming row across SwiftUI `viewport` updates and iOS `UIScrollView` safe-area inset
 /// updates so iOS never calls `ScrollViewProxy.scrollTo` while `UIScrollView.adjustedContentInset` still holds its
 /// pre-keyboard height (which causes `SwiftUI.HostingScrollView.updateAnimationTarget` to snap `contentOffset` in a
@@ -2529,6 +3009,86 @@ private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             viewport?.scrollView = window != nil ? enclosingScrollView : nil
+        }
+    }
+}
+#elseif os(macOS)
+/// Observes `NSView.frameDidChangeNotification` on `ListsBrowsingView`'s enclosing `NSScrollView.contentView` so macOS
+/// can re-verify renaming-row reveal once AppKit finishes shrinking the clip view (for example when a shallow tree
+/// clamped by `.frame(minHeight: viewport.height)` becomes scrollable only after resize). Never fires on steady-state
+/// scroll or viewport growth.
+private struct MacScrollClipHeightObserver: NSViewRepresentable {
+    let onShrink: @MainActor (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        context.coordinator.onShrink = onShrink
+        if nsView.window != nil {
+            context.coordinator.attach(to: nsView.enclosingScrollView)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: AnchorView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class AnchorView: NSView {
+        weak var coordinator: Coordinator?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                coordinator?.attach(to: enclosingScrollView)
+            } else {
+                coordinator?.detach()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onShrink: (@MainActor (CGFloat) -> Void)?
+        private weak var contentView: NSView?
+        private var lastHeight: CGFloat = 0
+
+        func attach(to scrollView: NSScrollView?) {
+            let clipView = scrollView?.contentView
+            guard contentView !== clipView else { return }
+            detach()
+            guard let clipView else { return }
+            clipView.postsFrameChangedNotifications = true
+            contentView = clipView
+            lastHeight = clipView.bounds.height
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleFrameChange),
+                name: NSView.frameDidChangeNotification,
+                object: clipView
+            )
+        }
+
+        func detach() {
+            NotificationCenter.default.removeObserver(self)
+            contentView = nil
+            lastHeight = 0
+        }
+
+        @objc private func handleFrameChange(_ notification: Notification) {
+            guard let clipView = contentView else { return }
+            let height = clipView.bounds.height
+            guard height > 0 else { return }
+            let shrank = lastHeight > 0 && height < lastHeight
+            lastHeight = height
+            if shrank {
+                onShrink?(height)
+            }
         }
     }
 }
