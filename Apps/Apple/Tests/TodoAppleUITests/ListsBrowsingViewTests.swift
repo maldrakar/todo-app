@@ -180,9 +180,11 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     #expect(document.frame.height > 120, "the scroll document holds the whole empty state: \(document.frame.height)")
 }
 
-/// How many pixels of the rows of an image differ from its top-left pixel, the screen's ground, by more than a sixth of
-/// a channel's range: what is drawn on the ground there.
-private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
+/// How many pixels of the rows (and optional columns) of an image differ from its top-left pixel, the screen's ground,
+/// by more than `threshold` in any RGB channel: what is drawn on the ground there.
+private func inkedPixels(
+    in image: CGImage, rows: Range<Int>, columns: Range<Int>? = nil, threshold: Int = 42
+) -> Int {
     let width = image.width
     let height = image.height
     var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -194,11 +196,12 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     }
     let ground = Array(bytes[0..<3])
+    let xRange = (columns ?? 0..<width).clamped(to: 0..<width)
     var inked = 0
     for y in rows.clamped(to: 0..<height) {
-        for x in 0..<width {
+        for x in xRange {
             let pixel = (y * width + x) * 4
-            if (0..<3).contains(where: { abs(Int(bytes[pixel + $0]) - Int(ground[$0])) > 42 }) { inked += 1 }
+            if (0..<3).contains(where: { abs(Int(bytes[pixel + $0]) - Int(ground[$0])) > threshold }) { inked += 1 }
         }
     }
     return inked
@@ -1801,6 +1804,65 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     )
 }
 
+/// In edit mode on a wide tree (`contentWidth > viewport.width`), an area row pins its trailing grip inside the visible
+/// viewport so `isInGripTarget` succeeds at the visible trailing edge, while `WestronUI.Rule(row.label)` still draws
+/// its horizontal divider line across the visible row width instead of collapsing into a short stub (#295).
+@MainActor
+@Test func editModeAreaRowKeepsGripReachableAndFullWidthRuleInWideTree() throws {
+    let store = try makeBrowsingStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    var parent: ViewID? = work
+    for depth in 0..<10 {
+        let title = depth == 9 ? "Deeply nested project list with a very long title" : "Branch \(depth)"
+        parent = try store.createView(NewTaskView(title: title, parent: parent))
+    }
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    _ = module.send(.action(.editMenuItemChosen))
+
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 600, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    #expect(geometry.contentWidth > 392 + 100, "deep chain widened tree beyond 392 pt: \(geometry.contentWidth)")
+    let areaFrame = try #require(geometry.frames[work], "Work area row reported its frame")
+    let grips = geometry.gripFrames(in: .leftToRight)
+    let areaGrip = try #require(grips[work], "Work area row reported its pinned grip")
+    #expect(areaGrip.maxX <= 392, "Work area grip \(areaGrip) must stay inside visible 392 pt viewport")
+
+    let entries = ListsBrowsingDrag.entries(of: harness.model.browsing.items)
+    #expect(
+        ListsBrowsingDrag.isInGripTarget(
+            CGPoint(x: areaGrip.midX, y: areaGrip.midY),
+            among: entries,
+            frames: geometry.frames,
+            gripFrames: grips,
+            layoutDirection: .leftToRight,
+            minimumTarget: .size.target.minimum
+        ),
+        "area grip \(areaGrip) must be hit-testable inside visible viewport"
+    )
+
+    // Render the visible viewport bitmap and verify the horizontal rule line of `WestronUI.Rule("Work")` actually draws
+    // ink across the middle of the row (well past the ~50 pt "Work" label and before the pinned grip), proving it did
+    // not collapse into a short stub under `.listRowPinsTrailing()`.
+    let image = try #require(harness.snapshotImage(), "could not snapshot edit-mode wide tree")
+    let scale = CGFloat(image.width) / 392
+    let rowMinY = Int(floor(areaFrame.minY * scale))
+    let rowMaxY = Int(ceil(areaFrame.maxY * scale))
+    let midSpanMinX = Int(floor(160 * scale))
+    let midSpanMaxX = Int(ceil(260 * scale))
+    let ruleInk = inkedPixels(in: image, rows: rowMinY..<rowMaxY, columns: midSpanMinX..<midSpanMaxX, threshold: 8)
+    #expect(
+        ruleInk >= 80,
+        "Work's Rule line collapsed into a stub: only \(ruleInk) inked pixels across x=160...260 in row \(areaFrame)"
+    )
+}
+
 @MainActor @Observable private final class ListsScreenScrollHarness {
     private let module: TaskViewList
     private(set) var height: CGFloat
@@ -1899,6 +1961,14 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
             ) else { return }
             window.sendEvent(event)
         }
+    }
+
+    func snapshotImage() -> CGImage? {
+        guard let host = window.contentView,
+              let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+        else { return nil }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return rep.cgImage
     }
 
     func close() {

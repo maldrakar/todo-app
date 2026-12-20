@@ -125,10 +125,10 @@ extension TaskViewList {
         return moves
     }
 
-    /// Where a row let go after another at a depth goes: its new parent and its place among that parent's lists (Lists
-    /// screen spec, sections 5 and 7). The rows are the drawn ones, the folds applied, since the slot a view draws
-    /// stands between drawn rows, and the answer is nil when the drop names a row they do not hold, or would put a row
-    /// inside itself, `after` being the row moved or a row under it.
+    /// Where a list let go after another row at a depth goes: its new parent and its place among that parent's lists
+    /// (Lists screen spec, sections 5 and 7). The rows are the drawn ones, the folds applied, since the slot a view
+    /// draws stands between drawn rows, and the answer is nil when the drop names a row they do not hold, names an
+    /// area, or would put a list inside itself, `after` being the list moved or a list under it.
     ///
     /// A list's depth is clamped to what the rows allow, since a number a view sends is never trusted: no shallower
     /// than the row that follows `after` once the row moved and the rows under it are passed over, 0 when none follows,
@@ -137,30 +137,121 @@ extension TaskViewList {
     /// right after `after`'s ancestor at that depth, `after` itself at its own, in the ancestor's parent. Under an area
     /// the drawn depths start at its line's, so the ancestor at depth 0 there is a list of the area, never the line.
     ///
-    /// An area moves along the root alone, as one block with its lists, so its depth is not read: no `after` is the
-    /// start of the root, and any other is the root right after the block `after` stands in, its topmost ancestor.
-    ///
-    /// Both walks up the parents end, since a row's parent is a row read before it (`rows(of:)`), and neither recurses.
+    /// The walk up the parents ends, since a row's parent is a row read before it (`rows(of:)`), and never recurses.
     static func dropTarget(
         of id: ViewID, after: ViewID?, depth: Int, in rows: [ReadRow]
     ) -> (parent: ViewID?, placement: Placement)? {
-        guard let moved = rows.first(where: { $0.id == id }) else { return nil }
+        guard let moved = rows.first(where: { $0.id == id }), moved.kind == .list else { return nil }
         guard let after else { return (nil, .start) }
         let inside = subtree(of: id, in: rows)
         guard let index = rows.firstIndex(where: { $0.id == after }), !inside.contains(after) else { return nil }
         let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let above = rows[index]
-        var ancestor = above
-        if moved.kind == .area {
-            while let parent = ancestor.parent.flatMap({ rowsByID[$0] }) { ancestor = parent }
-            return (nil, .after(ancestor.id))
-        }
         if above.kind == .area { return (above.id, .start) }
+        var ancestor = above
         let below = rows[(index + 1)...].first { !inside.contains($0.id) }
         let clamped = min(max(depth, below?.depth ?? 0), above.depth + 1)
         if clamped > above.depth { return (above.id, .start) }
         while ancestor.depth > clamped, let parent = ancestor.parent.flatMap({ rowsByID[$0] }) { ancestor = parent }
         return (ancestor.parent, .after(ancestor.id))
+    }
+
+    /// The minimal ordered moves that reposition an area's divider line after `after` (or to the start when `after` is
+    /// nil) while every list stays in its visual order (Lists screen spec, sections 3 and 7): the line defines the
+    /// area, so top-level (`depth == 0`) lists above the first line belong to the root (`nil`) and top-level lists
+    /// under each line down to the next belong to that area.
+    ///
+    /// `rows` are the drawn rows (folds applied): `unfolded` never hides `depth == 0` rows, and validating `after`
+    /// against `rows` rejects unknown or folded rows. An `after` inside `id`'s current lists is valid (dragging the
+    /// line down across its own lists); only `after == id` or an absent row returns nil. When `after` is nested
+    /// (`depth >= 1`), walking up to its `depth == 0` ancestor places the line right after that parent list's whole
+    /// subtree so a parent list is never split from its nested sublists. Returning `[]` means the line already stands
+    /// there and nothing needs to be written.
+    static func areaDropMoves(
+        of id: ViewID, after: ViewID?, in rows: [ReadRow]
+    ) -> [(view: ViewID, parent: ViewID?, placement: Placement)]? {
+        guard let moved = rows.first(where: { $0.id == id }), moved.kind == .area else { return nil }
+        let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var targetAnchor: ViewID?
+        if let after {
+            guard after != id, var ancestor = rowsByID[after] else { return nil }
+            while ancestor.depth > 0, let parent = ancestor.parent.flatMap({ rowsByID[$0] }) { ancestor = parent }
+            targetAnchor = ancestor.id
+        }
+
+        let topLevel = rows.filter { $0.depth == 0 }
+        var target = topLevel.filter { $0.id != id }
+        if let targetAnchor {
+            guard let anchorIndex = target.firstIndex(where: { $0.id == targetAnchor }) else { return nil }
+            target.insert(moved, at: anchorIndex + 1)
+        } else {
+            target.insert(moved, at: 0)
+        }
+
+        var currentSiblings: [ViewID?: [ViewID]] = [:]
+        for row in topLevel {
+            currentSiblings[row.parent, default: []].append(row.id)
+        }
+
+        var desiredSiblings: [ViewID?: [ViewID]] = [:]
+        var desiredParent: [ViewID: ViewID?] = [:]
+        var parentOrder: [ViewID?] = [nil]
+        var currentArea: ViewID?
+        for row in target {
+            if row.kind == .area {
+                desiredParent[row.id] = .some(nil)
+                desiredSiblings[nil, default: []].append(row.id)
+                currentArea = row.id
+                parentOrder.append(row.id)
+            } else {
+                desiredParent[row.id] = .some(currentArea)
+                desiredSiblings[currentArea, default: []].append(row.id)
+            }
+        }
+
+        var moves: [(view: ViewID, parent: ViewID?, placement: Placement)] = []
+        for parent in parentOrder {
+            guard let desired = desiredSiblings[parent], !desired.isEmpty else { continue }
+            let position = Dictionary(uniqueKeysWithValues: desired.enumerated().map { ($0.element, $0.offset) })
+            let staying = (currentSiblings[parent] ?? []).filter { desiredParent[$0] == .some(parent) }
+            let kept = keptSiblings(staying, excluding: id, position: position)
+            for index in desired.indices {
+                let view = desired[index]
+                guard !kept.contains(view) else { continue }
+                let placement: Placement = index == 0 ? .start : .after(desired[index - 1])
+                moves.append((view: view, parent: parent, placement: placement))
+            }
+        }
+        return moves
+    }
+
+    /// The subset of `staying` siblings already in monotonically increasing `position` order that need no move.
+    /// Keeps every staying sibling when all are in order; otherwise drops `movedID` first so an area dragged past
+    /// another moves itself while untouched areas stay put, falling back to a monotonic prefix if external sync left
+    /// earlier siblings out of order.
+    private static func keptSiblings(
+        _ staying: [ViewID], excluding movedID: ViewID, position: [ViewID: Int]
+    ) -> Set<ViewID> {
+        func isIncreasing(_ ids: [ViewID]) -> Bool {
+            var last = -1
+            for id in ids {
+                guard let pos = position[id], pos > last else { return false }
+                last = pos
+            }
+            return true
+        }
+        if isIncreasing(staying) { return Set(staying) }
+        let withoutMoved = staying.filter { $0 != movedID }
+        if isIncreasing(withoutMoved) { return Set(withoutMoved) }
+        var kept: Set<ViewID> = []
+        var last = -1
+        for id in withoutMoved {
+            if let pos = position[id], pos > last {
+                kept.insert(id)
+                last = pos
+            }
+        }
+        return kept
     }
 }
 

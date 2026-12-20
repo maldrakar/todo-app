@@ -14,16 +14,18 @@ import WestronUI
 ///
 /// The lifted block is removed from the stationary drawn rows (`drawn(_:among:)`) and replaced by one live open slot
 /// whose height matches the lifted row's rendered height (`liftedHeight`). The block is a list with the rows after it
-/// that are deeper than it, or an area's row with every row up to the next area. Vertical hit-testing probes by the
-/// lifted card's visual center (`point.y - grabOffset + liftedHeight / 2`) so swaps happen at the same visual overlap
-/// regardless of where in the row the finger grabbed: while the card's center stays inside the open slot's reported
-/// `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row it swaps once the card's
-/// center penetrates `travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)` from the entry edge (a
-/// quarter of the neighbor's height for equal or shorter rows, widening toward midpoint on tall multi-line rows so a
-/// `liftedHeight / 2` hysteresis deadband always prevents oscillation). A list's depth follows the finger's sideways
-/// travel, a level per step of the tree's indent, clamped between the row after the slot (or 0 at the end) and one past
-/// the row before it (or 0 when there is none or it is an area), while `horizontalOffset` tracks the finger 1:1 without
-/// clamping. An area's slot stands only right before another area or at the end of the tree, always at depth 0.
+/// that are deeper than it, or an area's row alone (leaving all lists stationary where they stand). Vertical
+/// hit-testing probes by the lifted card's visual center (`point.y - grabOffset + liftedHeight / 2`) so swaps happen at
+/// the same visual overlap regardless of where in the row the finger grabbed: while the card's center stays inside the
+/// open slot's reported `slotFrame`, the slot stays put so neighboring rows never oscillate; over a stationary row (or,
+/// for an area, over a top-level `depth == 0` block spanning the parent row and its visible `depth > 0` descendants) it
+/// swaps once the card's center penetrates `travel = max(height / 4, height / 2 - liftedHeight / 4)` from the entry
+/// edge (a quarter of the neighbor's height for equal or shorter rows, widening toward midpoint on tall multi-line rows
+/// and expanded folder blocks so a `liftedHeight / 2` hysteresis deadband always prevents oscillation). A list's depth
+/// follows the finger's sideways travel, a level per step of the tree's indent, clamped between the row after the slot
+/// (or 0 at the end) and one past the row before it (or 0 when there is none or it is an area), while
+/// `horizontalOffset` tracks the finger 1:1 without clamping. An area's slot stands at any top-level (`depth == 0`)
+/// boundary — the top, between top-level blocks, before another area, or at the end — always at depth 0.
 struct ListsBrowsingDrag: Equatable {
     /// What the drag reads of a visible row: its id, its depth, whether it is an area, and whether it has a disclosure
     /// chevron beside its grip.
@@ -211,12 +213,29 @@ struct ListsBrowsingDrag: Equatable {
     ) -> ListsBrowsingDrag {
         guard let block = Self.block(of: id, in: entries) else { return self }
         let rest = Array(entries[..<block.lowerBound] + entries[block.upperBound...])
-        let previous = min(slot, rest.count)
+        var previous = min(slot, rest.count)
+        if isArea, rest.indices.contains(previous), rest[previous].depth > 0 {
+            previous = rest[..<previous].lastIndex(where: { $0.depth == 0 }) ?? 0
+        }
         let cardMidY = point.y - grabOffset + liftedHeight / 2
         let spans: (CGRect) -> Bool = { $0.minY <= cardMidY && cardMidY < $0.maxY }
         var slot = previous
         if let slotFrame, spans(slotFrame) {
             // Over the open slot, it stays put so neighbors never oscillate.
+        } else if isArea {
+            let blocks = ListsDrag.topLevelBlocks(in: rest, depth: \.depth, frame: { frames[$0.id] })
+            if let hit = blocks.first(where: { $0.minY <= cardMidY && cardMidY < $0.maxY }) {
+                let travel = max(hit.height / 4, hit.height / 2 - liftedHeight / 4)
+                if hit.range.lowerBound < previous {
+                    slot = cardMidY < hit.maxY - travel ? hit.range.lowerBound : hit.range.upperBound
+                } else {
+                    slot = cardMidY >= hit.minY + travel ? hit.range.upperBound : hit.range.lowerBound
+                }
+            } else if let first = blocks.first, first.range.lowerBound == 0, cardMidY < first.minY {
+                slot = 0
+            } else if let last = blocks.last, last.range.upperBound == rest.count, cardMidY >= last.maxY {
+                slot = rest.count
+            }
         } else if let index = rest.firstIndex(where: { frames[$0.id].map(spans) ?? false }),
                   let frame = frames[rest[index].id] {
             let travel = max(frame.height / 4, frame.height / 2 - liftedHeight / 4)
@@ -230,7 +249,6 @@ struct ListsBrowsingDrag: Equatable {
         } else if let last = rest.last, let frame = frames[last.id], cardMidY >= frame.maxY {
             slot = rest.count
         }
-        if isArea, rest.indices.contains(slot), !rest[slot].isArea { slot = previous }
         var moved = self
         moved.location = point
         moved.slot = slot
@@ -256,13 +274,14 @@ struct ListsBrowsingDrag: Equatable {
     }
 
     /// Where the lifted row's block stands among the rows, and nil when the row is no longer there, gone by a peer's
-    /// change in the middle of the drag: a list with every row after it deeper than it, or an area with every row up to
-    /// the next area.
+    /// change in the middle of the drag: a list with every row after it deeper than it, or an area row alone (leaving
+    /// all lists stationary where they stand).
     private static func block(of id: ViewID, in entries: [Entry]) -> Range<Int>? {
         guard let start = entries.firstIndex(where: { $0.id == id }) else { return nil }
         let lifted = entries[start]
+        if lifted.isArea { return start..<(start + 1) }
         let end = entries[(start + 1)...].firstIndex { entry in
-            entry.isArea || (!lifted.isArea && entry.depth <= lifted.depth)
+            entry.isArea || entry.depth <= lifted.depth
         } ?? entries.endIndex
         return start..<end
     }
@@ -337,17 +356,24 @@ extension ListsBrowsingDrag {
             }
         }
 
+        /// Layout metadata for one row whose trailing grip is pinned analytically below accessibility sizes: its
+        /// nesting level and whether it has a leading slot (`IconTile` on list rows, none on area rows).
+        struct PinnedGrip: Equatable {
+            let level: Int
+            let hasLeading: Bool
+        }
+
         private var nextOrder: UInt64 = 0
         private var rowCopies: [ViewID: CopySet] = [:]
         private var slotCopies = CopySet()
         private var cardCopies = CopySet()
-        /// Unpinned grips reported directly by view copies (area rows, accessibility-size stacked list rows, and unit
-        /// tests): `ListRow` lays its trailing slot out twice, in the drawn row and in its accessibility representation,
-        /// and each copy reports and forgets its own frame. Pinned list rows below accessibility sizes are instead
-        /// resolved analytically from `frames`, `visibleBounds`, and one shared `pinnedGrip*` measurement so horizontal
+        /// Unpinned grips reported directly by view copies (accessibility-size stacked rows and unit tests): `ListRow`
+        /// lays its trailing slot out twice, in the drawn row and in its accessibility representation, and each copy
+        /// reports and forgets its own frame. Pinned list and area rows below accessibility sizes are instead resolved
+        /// analytically from `frames`, `visibleBounds`, and one shared `pinnedGrip*` measurement so horizontal
         /// scrolling triggers zero per-row grip writes.
         private var gripCopies: [ViewID: [UUID: CopyFrame]] = [:]
-        private var pinnedGripLevels: [ViewID: Int] = [:]
+        private var pinnedGrips: [ViewID: PinnedGrip] = [:]
         private var pinnedGripSpacing: ListsRowSpacing?
 
         private(set) var frames: [ViewID: CGRect] = [:]
@@ -430,14 +456,14 @@ extension ListsBrowsingDrag {
             return frame.minY + contentTop >= 0 && frame.maxY + contentTop <= height && leadingInSight
         }
 
-        func setPinnedGrips(_ levels: [ViewID: Int], spacing: ListsRowSpacing?) {
-            pinnedGripLevels = levels
+        func setPinnedGrips(_ grips: [ViewID: PinnedGrip], spacing: ListsRowSpacing?) {
+            pinnedGrips = grips
             pinnedGripSpacing = spacing
         }
 
-        /// Each row's drawn grip: for unpinned rows (area rows and accessibility-size stacked list rows), the reported
-        /// copy furthest toward the row's end in the layout direction (ties broken by newest active copy); for pinned
-        /// list rows below accessibility sizes, computed directly from the row's stationary frame, `visibleBounds`,
+        /// Each row's drawn grip: for unpinned rows (accessibility-size stacked rows and unit tests), the reported copy
+        /// furthest toward the row's end in the layout direction (ties broken by newest active copy); for pinned list
+        /// and area rows below accessibility sizes, computed directly from the row's stationary frame, `visibleBounds`,
         /// `pinnedGripSpacing`, and the shared tile/grip metrics using the exact `WestronUI.ListRow` pinning rule so
         /// horizontal scrolling causes zero per-row grip frame writes (#290).
         func gripFrames(in layoutDirection: LayoutDirection) -> [ViewID: CGRect] {
@@ -454,7 +480,7 @@ extension ListsBrowsingDrag {
             guard let spacing = pinnedGripSpacing,
                   pinnedGripSize.width > 0,
                   pinnedGripSize.height > 0,
-                  !pinnedGripLevels.isEmpty
+                  !pinnedGrips.isEmpty
             else {
                 return resolved
             }
@@ -462,13 +488,13 @@ extension ListsBrowsingDrag {
             let cellSection = hasCell ? spacing.trailingGap + spacing.disclosureCellWidth : 0
             let trailingClusterWidth = spacing.trailingGap + pinnedGripSize.width + cellSection + spacing.padding
             let gripTrailingInset = spacing.padding + cellSection
-            for (id, level) in pinnedGripLevels where resolved[id] == nil {
+            for (id, grip) in pinnedGrips where resolved[id] == nil {
                 guard let row = frames[id], row.width > 0 else { continue }
                 let visibleInlineEnd: CGFloat? = visibleBounds.map { visible in
                     layoutDirection == .rightToLeft ? row.maxX - visible.minX : visible.maxX - row.minX
                 }
-                let slotStart = spacing.padding + CGFloat(max(0, level)) * spacing.indent
-                let leadingEnd = slotStart + pinnedGripLeadingWidth + spacing.gap
+                let slotStart = spacing.padding + CGFloat(max(0, grip.level)) * spacing.indent
+                let leadingEnd = slotStart + (grip.hasLeading ? pinnedGripLeadingWidth + spacing.gap : 0)
                 let minEnd = min(row.width, leadingEnd + trailingClusterWidth)
                 let pinnedEnd = visibleInlineEnd.map { min(row.width, max(minEnd, $0)) } ?? row.width
                 let gripMinX = layoutDirection == .rightToLeft

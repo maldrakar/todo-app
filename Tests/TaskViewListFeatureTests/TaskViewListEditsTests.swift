@@ -460,29 +460,127 @@ private struct Tree {
     #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
 }
 
-/// An area moves along the root alone, as one block with its lists (Lists screen spec, section 7): let go at the top it
-/// goes to the start of the root, and let go after any other row it goes, at the root, after the block that row stands
-/// in, its topmost ancestor, whatever the depth: after Someday, inside Later's block, Work follows Later, and after
-/// Errands it stands above Later again.
-@Test func anAreaDropsAfterTheBlockOfTheRowAbove() throws {
+/// Dragging a single area's divider line up between root lists moves only the line: lists above the new position stay
+/// at the root and lists below it join the area ahead of its existing lists in their original visual order, while
+/// dragging it down across its own lists graduates those lists back to the root. Dropping to the very top (`after: nil`)
+/// puts every top-level list into the area, and dropping right back where the line stands writes nothing.
+@Test func anAreaDividerLineMovesBetweenRootListsToTopAndDownAcrossItsOwnLists() throws {
+    let store = try makeStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let clients = try store.createView(NewTaskView(title: "Clients", parent: work))
+    let acme = try store.createView(NewTaskView(title: "Acme", parent: clients))
+    let billing = try store.createView(NewTaskView(title: "Billing", parent: work))
+    let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
+
+    // 1. Drag Work up after Upcoming: Inbox, Today, Upcoming stay at root; Logbook, Trash join Work before Clients, Billing.
+    #expect(list.send(.action(.rowDropped(work, after: BuiltInTaskViews.upcoming, depth: 0))) == nil)
+    #expect(try store.children(ofView: nil).map(\.id) == [
+        BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, work,
+    ])
+    #expect(try store.children(ofView: work).map(\.id) == [
+        BuiltInTaskViews.logbook, BuiltInTaskViews.trash, clients, billing,
+    ])
+    #expect(try store.children(ofView: clients).map(\.id) == [acme], "nested sublists stay under their parent list")
+    #expect(list.model == (try sidebarOn(inbox, in: store)))
+
+    // 2. Drop Work right back where it already stands (after Upcoming): zero writes, tree unchanged.
+    let written = try store.journal(after: 0).count
+    let beforeNoOp = list.model
+    #expect(list.send(.action(.rowDropped(work, after: BuiltInTaskViews.upcoming, depth: 0))) == nil)
+    #expect(try store.journal(after: 0).count == written, "no-op area drop wrote to the journal")
+    #expect(list.model == beforeNoOp)
+
+    // 3. Drag Work to the very top (`after: nil`): every top-level list moves into Work in its visual order.
+    #expect(list.send(.action(.rowDropped(work, after: nil, depth: 2))) == nil)
+    #expect(try store.children(ofView: nil).map(\.id) == [work])
+    #expect(try store.children(ofView: work).map(\.id) == [
+        BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming,
+        BuiltInTaskViews.logbook, BuiltInTaskViews.trash, clients, billing,
+    ])
+    #expect(try store.children(ofView: clients).map(\.id) == [acme])
+    #expect(list.model == (try sidebarOn(inbox, in: store)))
+
+    // 4. Drag Work down across its own current child lists (after Clients): lists above graduate to root.
+    #expect(list.send(.action(.rowDropped(work, after: clients, depth: 0))) == nil)
+    #expect(try store.children(ofView: nil).map(\.id) == [
+        BuiltInTaskViews.inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming,
+        BuiltInTaskViews.logbook, BuiltInTaskViews.trash, clients, work,
+    ])
+    #expect(try store.children(ofView: work).map(\.id) == [billing])
+    #expect(try store.children(ofView: clients).map(\.id) == [acme])
+    #expect(list.model == (try sidebarOn(inbox, in: store)))
+}
+
+/// With two areas, dragging either divider line moves only that line while every list keeps its visual order and nested
+/// sublists stay intact: Area 2 up into Area 1's lists, Area 2 above Area 1 (and to the top), Area 1 down into Area 2's
+/// lists, and an area to the very end (leaving it empty). Dropping after a nested list (`depth >= 1`) places the line
+/// right after that list's top-level (`depth == 0`) ancestor so a parent list is never split from its nested sublists.
+@Test func multipleAreaDividerLinesReassignCrossedListsAndNeverSplitNestedSubtrees() throws {
     let tree = try Tree()
     let list = try tree.sidebar()
-    let roots = Array(try tree.children(of: nil).prefix(7))
-    #expect(roots == builtIns + [tree.projects, tree.errands], "this is the setup")
-    #expect(list.send(.action(.rowDropped(tree.work, after: tree.someday, depth: 0))) == nil)
-    #expect(try tree.children(of: nil) == roots + [tree.later, tree.work])
-    #expect(list.send(.action(.rowDropped(tree.work, after: tree.errands, depth: 2))) == nil)
+    let roots = builtIns + [tree.projects, tree.errands]
+
+    // 1. Drag Later up into Work's lists, targeting Acme (depth 1 under Clients): lands after Clients' whole subtree.
+    #expect(list.send(.action(.rowDropped(tree.later, after: tree.acme, depth: 1))) == nil)
     #expect(try tree.children(of: nil) == roots + [tree.work, tree.later])
-    #expect(list.send(.action(.rowDropped(tree.later, after: nil, depth: 1))) == nil)
-    #expect(try tree.children(of: nil) == [tree.later] + roots + [tree.work])
-    #expect(try tree.children(of: tree.work) == [tree.clients, tree.billing], "the lists went with it")
+    #expect(try tree.children(of: tree.work) == [tree.clients])
+    #expect(try tree.children(of: tree.later) == [tree.billing, tree.someday])
+    #expect(try tree.children(of: tree.clients) == [tree.acme], "Clients kept its nested child Acme")
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 2. Drag Later above Work, targeting Seeds (depth 3 under Projects): lands after Projects' whole subtree,
+    //    taking Errands into Later while Work keeps Clients, Billing, Someday.
+    #expect(list.send(.action(.rowDropped(tree.later, after: tree.seeds, depth: 3))) == nil)
+    #expect(try tree.children(of: nil) == builtIns + [tree.projects, tree.later, tree.work])
+    #expect(try tree.children(of: tree.later) == [tree.errands])
+    #expect(try tree.children(of: tree.work) == [tree.clients, tree.billing, tree.someday])
+    #expect(try tree.children(of: tree.projects) == [tree.home, tree.office])
+    #expect(try tree.children(of: tree.home) == [tree.garden])
+    #expect(try tree.children(of: tree.garden) == [tree.seeds])
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 3. Drag Later down across Work into Work's lists (after Billing): Errands graduates to root, Work stands first
+    //    holding Clients + Billing, and Later stands after Billing holding Someday.
+    #expect(list.send(.action(.rowDropped(tree.later, after: tree.billing, depth: 0))) == nil)
+    #expect(try tree.children(of: nil) == roots + [tree.work, tree.later])
+    #expect(try tree.children(of: tree.work) == [tree.clients, tree.billing])
+    #expect(try tree.children(of: tree.later) == [tree.someday])
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 4. Drag Later down across its own child Someday to the very end: Someday joins Work (area above), Later is empty.
+    #expect(list.send(.action(.rowDropped(tree.later, after: tree.someday, depth: 0))) == nil)
+    #expect(try tree.children(of: nil) == roots + [tree.work, tree.later])
+    #expect(try tree.children(of: tree.work) == [tree.clients, tree.billing, tree.someday])
+    #expect(try tree.children(of: tree.later) == [])
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 5. Drag Later to the very top (`after: nil`): all root lists join Later down to Work; Work keeps its lists.
+    #expect(list.send(.action(.rowDropped(tree.later, after: nil, depth: 0))) == nil)
+    #expect(try tree.children(of: nil) == [tree.later, tree.work])
+    #expect(try tree.children(of: tree.later) == roots)
+    #expect(try tree.children(of: tree.work) == [tree.clients, tree.billing, tree.someday])
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 6. Drag Later down into Work's lists (after Acme, depth 1 under Clients): roots graduate back to root, Work holds
+    //    Clients (with Acme), and Later holds Billing and Someday.
+    #expect(list.send(.action(.rowDropped(tree.later, after: tree.acme, depth: 0))) == nil)
+    #expect(try tree.children(of: nil) == roots + [tree.work, tree.later])
+    #expect(try tree.children(of: tree.work) == [tree.clients])
+    #expect(try tree.children(of: tree.later) == [tree.billing, tree.someday])
+    #expect(try tree.children(of: tree.clients) == [tree.acme])
+    #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
+
+    // 7. Drag Work down to the very end (after Someday): Clients graduates to root, Later holds Billing + Someday, Work is empty.
+    #expect(list.send(.action(.rowDropped(tree.work, after: tree.someday, depth: 0))) == nil)
+    #expect(try tree.children(of: nil) == roots + [tree.clients, tree.later, tree.work])
+    #expect(try tree.children(of: tree.later) == [tree.billing, tree.someday])
+    #expect(try tree.children(of: tree.work) == [])
     #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
 }
 
 /// A drop names rows a view drew, and one naming a row the module does not draw moves nothing: an id or an `after` no
-/// row holds, or a row hidden in a folded branch, beside which no slot is drawn. Nor can a row be put inside itself, so
-/// an `after` that is the row being moved, a list inside it, or a list of an area being moved moves nothing too.
-/// Nothing moves, an open field and its sentence included, and nothing is written.
+/// row holds, or a row hidden in a folded branch, beside which no slot is drawn. Nor can a list be put inside itself,
+/// or an area dropped after itself. Nothing moves, an open field and its sentence included, and nothing is written.
 @Test func aDropOfOrOntoARowTheModuleDoesNotHoldMovesNothing() throws {
     let tree = try Tree()
     let list = try tree.sidebar()
@@ -493,7 +591,7 @@ private struct Tree {
     let drops: [(ViewID, ViewID?, Int)] = [
         (ViewID(), tree.errands, 0), (tree.errands, ViewID(), 0), (tree.errands, tree.garden, 2),
         (tree.garden, tree.office, 1), (tree.projects, tree.projects, 0), (tree.projects, tree.office, 1),
-        (tree.work, tree.acme, 0), (tree.work, tree.work, 0),
+        (tree.work, ViewID(), 0), (tree.work, tree.garden, 0), (tree.work, tree.work, 0),
     ]
     for (id, after, depth) in drops {
         #expect(list.send(.action(.rowDropped(id, after: after, depth: depth))) == nil)
