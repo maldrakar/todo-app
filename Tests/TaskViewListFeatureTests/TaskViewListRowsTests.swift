@@ -1,13 +1,12 @@
 import Testing
 import TestSupport
-import DesignSystem
-import DesignSystemComponents
 import FeatureModule
 import SQLiteKit
 import TaskListFeature
 import TaskScreenFeature
 import TaskViewListFeature
 import TodoCore
+import WestronTokens
 
 /// The Inbox, which a sidebar made on no list declares. Not private, since the edits' tests compare a sidebar on it
 /// too.
@@ -32,16 +31,26 @@ private func stored(_ id: ViewID, in store: Store) throws -> [String?] {
 
 /// The row a field is open on, the one `renaming` names, which is how a test finds the row a New list or a New area
 /// just made. Not private, since the edits' tests find the row a tap in edit mode opened with it too.
-func rowBeingNamed(in model: TaskViewList.Model) throws -> TaskViewList.Model.Row {
-    try #require(model.rows.first { $0.id == model.renaming })
+func rowBeingNamed(in model: TaskViewList.Model) throws -> TaskViewList.Model.Browsing.Item {
+    try #require(model.browsing.items.first { $0.id == model.renaming })
 }
 
 /// The text of the field open on a row, its draft, and nil on a row with no field open, read over its kind as a view
 /// reads it. Not private, since every test of the module reads drafts with it.
-func draft(of row: TaskViewList.Model.Row) -> String? {
-    switch row.kind {
-    case .area(let line): line.field?.text
-    case .list(let list): list.field?.text
+func draft(of item: TaskViewList.Model.Browsing.Item) -> String? {
+    switch item.kind {
+    case .areaField(let field): field.text
+    case .listField(let list): list.field.text
+    case .area, .areaRow, .list: nil
+    }
+}
+
+/// The drawn nesting depth of a visible browsing item.
+func depth(of item: TaskViewList.Model.Browsing.Item) -> Int {
+    switch item.kind {
+    case .list(let list): list.level
+    case .listField(let list): list.level
+    case .area, .areaRow, .areaField: 0
     }
 }
 
@@ -58,162 +67,48 @@ func refusingAName(_ list: TaskViewList) {
     _ = list.send(.action(.titleFieldSubmitted))
 }
 
-/// The list's row a view's row draws, and nil for an area's line: what a test reads a tile, a font and a count off.
-/// Not private, since the edits' and the components' tests read the rows with it too.
-func listRow(_ row: TaskViewList.Model.Row) -> ListRowModel<TaskViewList.UserAction>? {
-    guard case .list(let list) = row.kind else { return nil }
+/// The list's row a browsing item draws, and nil for an area or an open field.
+func listItem(_ item: TaskViewList.Model.Browsing.Item) -> TaskViewList.Model.Browsing.ListItem? {
+    guard case .list(let list) = item.kind else { return nil }
     return list
 }
 
-/// The list's row the model draws for a view, and nil when no row holds the view or its row is an area's line. Not
-/// private, since the edits' and the components' tests read a count, a fold and a row whole off it too.
-func listRow(_ id: ViewID, in model: TaskViewList.Model) -> ListRowModel<TaskViewList.UserAction>? {
-    model.rows.first { $0.id == id }.flatMap(listRow)
+/// The list's row the model draws for a view, and nil when no row holds the view or its row is not a resting list.
+func listItem(_ id: ViewID, in model: TaskViewList.Model) -> TaskViewList.Model.Browsing.ListItem? {
+    model.browsing.items.first { $0.id == id }.flatMap(listItem)
 }
 
-/// The ids of the rows that carry the highlight, read over their kinds as a view drawing row by row reads them, a
-/// list's row on the fill colour: an area's line never does, since an area never opens. Not private, since the
-/// module's tests read the highlight with it too.
+/// The ids of the rows that carry the highlight: an area never does, since an area never opens.
 func highlighted(in model: TaskViewList.Model) -> [ViewID] {
-    model.rows.filter { listRow($0)?.style.background == .fill }.map(\.id)
+    model.browsing.items.filter { listItem($0)?.isSelected == true }.map(\.id)
 }
 
-/// The count a list's row draws, read over its accessories as a view reads them, and empty where it draws none. Not
-/// private, since the edits' and the components' tests read a count with it too.
-func drawnCount(of list: ListRowModel<TaskViewList.UserAction>) -> String {
-    for accessory in list.accessories {
-        if case .text(let count) = accessory { return count.text }
-    }
-    return ""
+/// The count a list's row draws, and empty where it draws none.
+func drawnCount(of list: TaskViewList.Model.Browsing.ListItem) -> String {
+    list.count ?? ""
 }
 
-/// The chevron a list's row draws, read over its accessories as a view reads them, and nil where it draws none. Not
-/// private, since the components' tests read a chevron with it too.
-func drawnChevron(of list: ListRowModel<TaskViewList.UserAction>) -> AccessoryModel<TaskViewList.UserAction>.Chevron? {
-    for accessory in list.accessories {
-        if case .chevron(let chevron) = accessory { return chevron }
-    }
-    return nil
-}
-
-/// Whether the model draws a view's row folded: its chevron turned a quarter left, and false for a row with no
-/// chevron, where no fold is drawn; nil when no list's row holds the view. Not private, since the edits' tests read a
-/// fold with it too.
+/// Whether the model draws a view's row folded: it has a disclosure toggle and is not expanded; nil when no resting
+/// list row holds the view.
 func isFolded(_ id: ViewID, in model: TaskViewList.Model) -> Bool? {
-    listRow(id, in: model).map { drawnChevron(of: $0)?.style.rotation == -90 }
+    listItem(id, in: model).map { $0.toggleAction != nil && !$0.isExpanded }
 }
 
 /// Whether two models agree in all the screen draws beside the tree, the field and the sentence: edit mode, the bar, the
-/// "+" menu, the drag and the delete's confirmation, which a field closing leaves as they were. Not private, since the
-/// list's own tests compare a model after Esc with it too.
+/// "+" menu and the delete's confirmation, which a field closing leaves as they were.
 func agreeBesideTheTree(_ a: TaskViewList.Model, _ b: TaskViewList.Model) -> Bool {
-    a.isEditing == b.isEditing && a.bar == b.bar && a.addMenu == b.addMenu && a.drag == b.drag
+    a.isEditing == b.isEditing && a.browsing.bar == b.browsing.bar && a.addMenu == b.addMenu
         && a.confirmation == b.confirmation
 }
 
-/// Whether a row is an area's line with the label, nil for the line alone.
-private func isAreaLine(_ row: TaskViewList.Model.Row?, labelled label: String?) -> Bool {
-    guard case .area(let line)? = row?.kind else { return false }
-    return line.label?.text == label
-}
-
-/// A tile's three sizes, its side, its corner radius and its glyph's size, in points, which is what the width class
-/// and the drawn depth decide of a tile.
-private func sizes(of row: TaskViewList.Model.Row) -> [Double]? {
-    listRow(row).map { [$0.tile.style.side, $0.tile.style.cornerRadius, $0.tile.style.glyphSize] }
-}
-
-/// Each list's row carries the tile it is drawn with, its colour and its icon read from the store's names as the
-/// design system's, and the count of its open tasks as text, nothing for a count of zero and for a list with no count
-/// (spec section 4); in a narrow window a row at the root's depth has the canvas's 30 pt tile. A name this app does
-/// not know, and no name at all, read as the default glyph and the stone colour, which the module picks so that a
-/// platform draws every value it is given (ADR-0007, amendment of 2026-10-26).
-@Test func theRowsCarryTheirKindTileAndCount() throws {
-    let store = try makeStore()
-    try store.createTask(NewTask(title: "Buy milk"))
-    try store.createTask(NewTask(title: "Call the plumber"))
-    let filed = try store.createTask(NewTask(title: "File the taxes"))
-    try store.update(task: filed, [.status(.done)])
-    let garden = try store.createView(NewTaskView(title: "Garden", color: .green, icon: "watering-can"))
-    let reading = try store.createView(NewTaskView(title: "Reading", icon: "book"))
-    let model = try TaskViewList(
-        store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
-    ).model
-    func tile(_ color: DesignSystem.Color.Components.Tile, _ icon: DesignSystem.Icon) -> TileModel {
-        TileModel(
-            icon: icon,
-            style: TileStyle(color: color, side: 30, cornerRadius: 8, glyphSize: 19, glyphWeight: .medium)
-        )
+/// Whether an item is an area's rule with the label (uppercased as `Browsing.AreaRule` holds it), or nil for an
+/// unnamed area's rule or open area field.
+private func isAreaLine(_ item: TaskViewList.Model.Browsing.Item?, labelled label: String?) -> Bool {
+    switch item?.kind {
+    case .area(let rule): rule.label == label?.uppercased()
+    case .areaField: label == nil
+    case .areaRow, .list, .listField, nil: false
     }
-    #expect(model.rows.map(\.id) == builtIns + [garden, reading])
-    #expect(listRow(inbox, in: model)?.tile == TileModel(
-        icon: .tray,
-        style: TileStyle(color: .blue, side: 30, cornerRadius: 8, glyphSize: 19, glyphWeight: .medium)
-    ))
-    #expect(model.rows.map { listRow($0)?.tile } == [
-        tile(.blue, .tray), tile(.amber, .sun), tile(.rose, .calendar), tile(.green, .logbook), tile(.stone, .trash),
-        tile(.green, .bullets), tile(.stone, .book),
-    ])
-    // The Logbook holds the filed task and counts nothing, since nothing in it is open; the two lists with no rule and
-    // nothing inside have no count at all, and read the same.
-    #expect(model.rows.map { listRow($0).map(drawnCount) } == ["2", "", "", "", "", "", ""])
-}
-
-/// Made wide, the rows take the sidebar's tiles by their drawn depth, 22 pt at the root's depth, an area's lists among
-/// them, and 18 deeper (`Mac.dc.html`, `tileSize`). Told the window narrowed, the rows take the phone's tiles by their
-/// drawn depth, 30 pt at the root's depth and 26 deeper (`Phone.dc.html`, `tileSize`), from what the module holds: a
-/// view written since, with no change sent, is not among the rows, so the width moved the tiles with no read of the
-/// store. Widened again, it is the model it was made with.
-@Test func aWideWindowsRowsCarryTheSidebarsTiles() throws {
-    let store = try makeStore()
-    let work = try store.createView(NewTaskView(title: "Work", color: .indigo, icon: "briefcase"))
-    try store.createView(NewTaskView(title: "Reviews", parent: work, color: .indigo, icon: "pen"))
-    let home = try store.createView(NewTaskView(title: "Home", kind: .area))
-    try store.createView(NewTaskView(title: "Garden", parent: home, color: .green, icon: "house"))
-    let list = try TaskViewList(store: store, route: .init(list: nil), width: .wide, day: testDay, capabilities: iPhone)
-    let wide = list.model
-    let narrow = try TaskViewList(
-        store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
-    ).model
-    #expect(wide.rows.map(sizes(of:)) == Array(repeating: [22, 6, 14], count: 6) + [[18, 5, 12], nil, [22, 6, 14]])
-    try store.createView(NewTaskView(title: "Unseen"))
-    #expect(list.send(.widthChanged(.narrow)) == nil)
-    #expect(list.model == narrow, "the narrow tiles, and no read: the view written since is not among the rows")
-    #expect(list.model.rows.map(sizes(of:)) == Array(repeating: [30, 8, 19], count: 6) + [[26, 7, 16], nil, [30, 8, 19]])
-    #expect(list.send(.widthChanged(.wide)) == nil)
-    #expect(list.model == wide)
-}
-
-/// A row's title is one of the design system's four, chosen by the module (ADR-0007, amendment of 2026-10-26): in a
-/// narrow window the row title at the root's drawn depth, an area's lists among them, and the nested row title deeper,
-/// each emphasized when the row has lists inside it; in a wide window the row title at every depth, which a platform
-/// draws at its sidebar's size, emphasized where the row has lists inside it or is highlighted, as the Inbox is here
-/// (`Mac.dc.html`, the title's weight).
-@Test func aRowsTitleFontFollowsItsDepthAndChildren() throws {
-    let store = try makeStore()
-    let projects = try store.createView(NewTaskView(title: "Projects"))
-    let home = try store.createView(NewTaskView(title: "Home", parent: projects))
-    try store.createView(NewTaskView(title: "Garden", parent: home))
-    try store.createView(NewTaskView(title: "Errands"))
-    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
-    let clients = try store.createView(NewTaskView(title: "Clients", parent: work))
-    try store.createView(NewTaskView(title: "Acme", parent: clients))
-    let builtIns: [DesignSystem.Font?] = Array(repeating: .rowTitle, count: 5)
-    let narrow = try TaskViewList(
-        store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
-    ).model
-    #expect(narrow.rows.dropFirst(5).map { listRow($0)?.title.style.font } == [
-        .rowTitleEmphasized, .nestedRowTitleEmphasized, .nestedRowTitle, .rowTitle, nil, .rowTitleEmphasized,
-        .nestedRowTitle,
-    ])
-    #expect(narrow.rows.prefix(5).map { listRow($0)?.title.style.font } == builtIns)
-    let wide = try TaskViewList(
-        store: store, route: .init(list: nil), width: .wide, day: testDay, capabilities: iPhone
-    ).model
-    #expect(wide.rows.dropFirst(5).map { listRow($0)?.title.style.font } == [
-        .rowTitleEmphasized, .rowTitleEmphasized, .rowTitle, .rowTitle, nil, .rowTitleEmphasized, .rowTitle,
-    ])
-    #expect(wide.rows.prefix(5).map { listRow($0)?.title.style.font } == [.rowTitleEmphasized] + builtIns.dropFirst())
 }
 
 /// An area is a line across the tree, and the lists under it stand at the root's drawn depth, their own lists one
@@ -228,13 +123,13 @@ private func sizes(of row: TaskViewList.Model.Row) -> [Double]? {
     let model = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     ).model
-    let past = model.rows.dropFirst(5)
+    let past = model.browsing.items.dropFirst(5)
     #expect(past.map(\.id) == [work, clients, acme, unnamed], "past the five built-in views")
-    #expect(past.map(\.depth) == [0, 0, 1, 0])
+    #expect(past.map(depth(of:)) == [0, 0, 1, 0])
     #expect(isAreaLine(past.first, labelled: "Work"))
     #expect(isAreaLine(past.last, labelled: nil))
-    #expect(past.map { listRow($0)?.title.text } == [nil, "Clients", "Acme", nil])
-    #expect(past.map { listRow($0).map { drawnChevron(of: $0) != nil } } == [nil, true, false, nil])
+    #expect(past.map { listItem($0)?.title } == [nil, "Clients", "Acme", nil])
+    #expect(past.map { listItem($0).map { $0.toggleAction != nil } } == [nil, true, false, nil])
 }
 
 /// A sidebar made on no list on a day, the device's as the root hands it on.
@@ -251,7 +146,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let onTheDay = try sidebar(store, on: testDay).model
     let onTheDayBefore = try sidebar(store, on: deviceDay(testDay.day.advanced(by: -1))).model
     let counted = { (model: TaskViewList.Model) in
-        [BuiltInTaskViews.today, BuiltInTaskViews.upcoming].map { listRow($0, in: model).map(drawnCount) }
+        [BuiltInTaskViews.today, BuiltInTaskViews.upcoming].map { listItem($0, in: model).map(drawnCount) }
     }
     #expect(counted(onTheDay) == ["1", ""])
     #expect(counted(onTheDayBefore) == ["", "1"])
@@ -269,9 +164,12 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let reference = try sidebar(store, on: testDay)
     refusingAName(reference)
     try store.createView(NewTaskView(title: "Docs"))
+    #expect(listItem(BuiltInTaskViews.upcoming, in: list.model).map(drawnCount) == "1", "Upcoming counts tomorrow's task; this is the setup")
     #expect(list.send(.dayChanged(testDay)) == nil)
-    #expect(listRow(BuiltInTaskViews.today, in: list.model).map(drawnCount) == "1")
+    #expect(listItem(BuiltInTaskViews.upcoming, in: list.model).map(drawnCount) == "")
     #expect(list.model == reference.model, "the count moved, Docs is missing, and the draft and the sentence stayed")
+    _ = list.send(.action(.titleFieldCancelled))
+    #expect(listItem(BuiltInTaskViews.today, in: list.model).map(drawnCount) == "1")
 }
 
 /// The day the sidebar already has, told again, reads nothing: a task written since, with no change sent, is not
@@ -304,7 +202,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     refusingAName(reference)
     try store.createView(NewTaskView(title: "Docs"))
     #expect(list.send(.changed(created)) == nil)
-    #expect(listRow(inbox, in: list.model).map(drawnCount) == "1")
+    #expect(listItem(inbox, in: list.model).map(drawnCount) == "1")
     #expect(list.model == reference.model, "the count moved, Docs is missing, and the draft and the sentence stayed")
 }
 
@@ -326,17 +224,17 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     refusingAName(list)
     let open = list.model
     #expect(list.send(.action(.disclosureTapped(home))) == nil)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, home, office, desk, errands])
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, home, office, desk, errands])
     #expect(isFolded(home, in: list.model) == true)
     #expect(list.send(.action(.disclosureTapped(projects))) == nil)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, errands], "the branch goes whole, and the row after it stays")
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, errands], "the branch goes whole, and the row after it stays")
     #expect(isFolded(projects, in: list.model) == true)
     #expect(try store.deviceState(collapsedViewsKey, as: [String].self).map(Set.init) == [projects.rawValue, home.rawValue])
     let made = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     refusingAName(made)
     #expect(list.model == made.model, "a module made anew reads both folds back")
     #expect(list.send(.action(.disclosureTapped(projects))) == nil)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, home, office, desk, errands], "the fold inside it stays")
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, home, office, desk, errands], "the fold inside it stays")
     #expect(list.send(.action(.disclosureTapped(home))) == nil)
     #expect(list.model == open)
     #expect(try store.deviceState(collapsedViewsKey, as: [String].self) == [])
@@ -377,7 +275,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
         archive.rawValue, projects.rawValue, ViewID().rawValue, "not an id", work.rawValue,
     ])
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, work, clients])
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, work, clients])
     #expect(isFolded(projects, in: list.model) == true)
     #expect(list.send(.action(.disclosureTapped(projects))) == nil)
     #expect(try store.deviceState(collapsedViewsKey, as: [String].self) == [], "the stale ids were dropped when the folds were read")
@@ -401,15 +299,15 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     _ = try store.apply([parent(of: work, .text(projects.rawValue), at: 1_800_000_000_000)])
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(
-        listRow(work, in: list.model).flatMap(drawnChevron) != nil,
+        listItem(work, in: list.model)?.toggleAction != nil,
         "nested, the area reads as a list; this is the setup"
     )
     #expect(list.send(.action(.disclosureTapped(work))) == nil)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, work], "folded as a list")
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, work], "folded as a list")
     let moved = try changeSet(of: store) { _ = try store.apply([parent(of: work, .null, at: 1_800_000_000_001)]) }
     #expect(list.send(.changed(moved)) == nil)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, work, clients, acme])
-    #expect(isAreaLine(list.model.rows.first { $0.id == work }, labelled: "Work"))
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, work, clients, acme])
+    #expect(isAreaLine(list.model.browsing.items.first { $0.id == work }, labelled: "Work"))
 }
 
 /// "+ → New list" puts the list where the line says it belongs (Lists screen spec, section 3): with no area, at the
@@ -422,8 +320,8 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     )
     #expect(atTheRoot.send(.action(.newListMenuItemChosen(in: nil))) == nil)
     let last = try rowBeingNamed(in: atTheRoot.model)
-    #expect(atTheRoot.model.rows.map(\.id) == builtIns + [last.id])
-    #expect(last.depth == 0)
+    #expect(atTheRoot.model.browsing.items.map(\.id) == builtIns + [last.id])
+    #expect(depth(of: last) == 0)
     #expect(try stored(last.id, in: bare) == ["New list", nil, "list", nil, "list"])
 
     let store = try makeStore()
@@ -434,8 +332,8 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(list.send(.action(.newListMenuItemChosen(in: nil))) == nil)
     let made = try rowBeingNamed(in: list.model)
-    #expect(list.model.rows.map(\.id) == builtIns + [work, clients, home, garden, made.id])
-    #expect(made.depth == 0)
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [work, clients, home, garden, made.id])
+    #expect(depth(of: made) == 0)
     #expect(try stored(made.id, in: store) == ["New list", home.rawValue, "list", nil, "list"])
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
@@ -457,14 +355,16 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(isFolded(projects, in: list.model) == true, "the branch is folded; this is the setup")
     #expect(list.send(.action(.newListMenuItemChosen(in: projects))) == nil)
     let made = try rowBeingNamed(in: list.model)
-    #expect(list.model.rows.map(\.id) == builtIns + [projects, home, made.id, errands])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [projects, home, made.id, errands])
     #expect(isFolded(projects, in: list.model) == false)
     #expect(try store.deviceState(collapsedViewsKey, as: [String].self) == [])
-    #expect(made.depth == 1)
-    #expect(listRow(made)?.tile == TileModel(
-        icon: .list,
-        style: TileStyle(color: .teal, side: 26, cornerRadius: 7, glyphSize: 16, glyphWeight: .medium)
-    ))
+    #expect(depth(of: made) == 1)
+    if case .listField(let field) = made.kind {
+        #expect(field.icon == .list)
+        #expect(field.category == .teal)
+    } else {
+        Issue.record("expected listField")
+    }
     #expect(try stored(made.id, in: store) == ["New list", projects.rawValue, "list", "teal", "list"])
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
@@ -483,12 +383,14 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(list.send(.action(.newListMenuItemChosen(in: work))) == nil)
     let made = try rowBeingNamed(in: list.model)
-    #expect(list.model.rows.map(\.id) == builtIns + [work, clients, made.id])
-    #expect(made.depth == 0)
-    #expect(listRow(made)?.tile == TileModel(
-        icon: .list,
-        style: TileStyle(color: .stone, side: 30, cornerRadius: 8, glyphSize: 19, glyphWeight: .medium)
-    ))
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [work, clients, made.id])
+    #expect(depth(of: made) == 0)
+    if case .listField(let field) = made.kind {
+        #expect(field.icon == .list)
+        #expect(field.category == nil)
+    } else {
+        Issue.record("expected listField")
+    }
     #expect(try stored(made.id, in: store) == ["New list", work.rawValue, "list", nil, "list"])
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
@@ -530,9 +432,9 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(list.send(.action(.newAreaMenuItemChosen)) == nil)
     let made = try rowBeingNamed(in: list.model)
-    #expect(list.model.rows.map(\.id) == builtIns + [work, clients, made.id])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [work, clients, made.id])
     #expect(isAreaLine(made, labelled: nil))
-    #expect(made.depth == 0)
+    #expect(depth(of: made) == 0)
     #expect(draft(of: made) == "")
     #expect(try stored(made.id, in: store) == ["", nil, "area", nil, nil])
     #expect(list.destination.pushed == .init(head: .init(view: inbox)))
@@ -551,8 +453,9 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     func selectsAll() throws -> Bool? {
         switch try rowBeingNamed(in: list.model).kind {
-        case .area(let line): line.field?.selectsAllOnFocus
-        case .list(let list): list.field?.selectsAllOnFocus
+        case .areaField(let field): field.selectsAllOnFocus
+        case .listField(let list): list.field.selectsAllOnFocus
+        case .area, .areaRow, .list: nil
         }
     }
     _ = list.send(.action(.newListMenuItemChosen(in: nil)))
@@ -584,18 +487,18 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let area = try rowBeingNamed(in: list.model).id
     #expect(list.send(.action(.titleFieldSubmitted)) == nil)
     #expect(list.model.problem == nil)
-    #expect(list.model.rows.allSatisfy { draft(of: $0) == nil })
-    #expect(isAreaLine(list.model.rows.last, labelled: nil))
+    #expect(list.model.browsing.items.allSatisfy { draft(of: $0) == nil })
+    #expect(isAreaLine(list.model.browsing.items.last, labelled: nil))
     _ = list.send(.action(.renameMenuItemChosen(area)))
     _ = list.send(.action(.titleFieldChanged("Home")))
     #expect(list.send(.action(.titleFieldSubmitted)) == nil)
-    #expect(isAreaLine(list.model.rows.last, labelled: "Home"))
+    #expect(isAreaLine(list.model.browsing.items.last, labelled: "Home"))
     _ = list.send(.action(.renameMenuItemChosen(area)))
     #expect(draft(of: try rowBeingNamed(in: list.model)) == "Home", "the field opens on the area's name")
     _ = list.send(.action(.titleFieldChanged("  ")))
     #expect(list.send(.action(.titleFieldLostFocus)) == nil)
     #expect(list.model.problem == nil)
-    #expect(isAreaLine(list.model.rows.last, labelled: nil))
+    #expect(isAreaLine(list.model.browsing.items.last, labelled: nil))
     #expect(try stored(area, in: store) == ["", nil, "area", nil, nil])
 
     _ = list.send(.action(.newListMenuItemChosen(in: nil)))
@@ -687,15 +590,15 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     #expect(viaChange.send(.changed(deleted)) == nil)
     #expect(viaReturn.send(.action(.titleFieldSubmitted)) == nil)
     #expect(viaChange.model.problem == "The area is no longer there, so the new name was not saved.")
-    #expect(viaChange.model.rows == viaReturn.model.rows)
+    #expect(viaChange.model.browsing.items == viaReturn.model.browsing.items)
     #expect(viaChange.model.problem == viaReturn.model.problem)
     #expect(viaChange.model.renaming == nil && viaReturn.model.renaming == nil)
     #expect(agreeBesideTheTree(viaChange.model, viaReturn.model))
     #expect(!viaChange.model.treeTakesKeysBack && viaReturn.model.treeTakesKeysBack)
     #expect(
-        viaChange.model.rows == (
+        viaChange.model.browsing.items == (
             try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
-        ).model.rows
+        ).model.browsing.items
     )
 }
 
@@ -717,7 +620,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     let garden = try changeSet(of: store) { try store.createView(NewTaskView(title: "Garden", parent: projects)) }
     #expect(list.send(.changed(garden)) == nil)
     #expect(isFolded(projects, in: list.model) == true)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [projects, errands], "the list that came back inside it is folded")
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [projects, errands], "the list that came back inside it is folded")
     #expect(
         list.model == (
             try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
@@ -808,7 +711,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     try store.createTask(NewTask(title: "Buy milk", tags: [errands]))
     let shopping = try store.createView(NewTaskView(title: "Shopping", filter: .hasTag(errands)))
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
-    #expect(listRow(shopping, in: list.model).map(drawnCount) == "1", "the tag's task is counted; this is the setup")
+    #expect(listItem(shopping, in: list.model).map(drawnCount) == "1", "the tag's task is counted; this is the setup")
     let deleted = try changeSet(of: store) { try store.delete(tag: errands) }
     #expect(deleted.tasks.isEmpty && deleted.views.isEmpty, "a change naming the tag alone; this is the setup")
     let reference = try TaskViewList(
@@ -816,7 +719,7 @@ private func sidebar(_ store: Store, on day: DeviceDay) throws -> TaskViewList {
     )
     try store.createView(NewTaskView(title: "Docs"))
     #expect(list.send(.changed(deleted)) == nil)
-    #expect(listRow(shopping, in: list.model).map(drawnCount) == "")
+    #expect(listItem(shopping, in: list.model).map(drawnCount) == "")
     #expect(list.model == reference.model, "the count moved, and Docs is missing")
 }
 

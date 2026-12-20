@@ -119,10 +119,11 @@ import TodoCore
 
     /// The text of the sidebar's open field, a list's row's or an area's line's, and nil with none open.
     var sidebarField: String? {
-        host.model.taskViewList.rows.lazy.compactMap { row -> String? in
-            switch row.kind {
-            case .list(let list): list.field?.text
-            case .area(let line): line.field?.text
+        host.model.taskViewList.browsing.items.lazy.compactMap { item -> String? in
+            switch item.kind {
+            case .listField(let list): list.field.text
+            case .areaField(let field): field.text
+            case .list, .area, .areaRow: nil
             }
         }.first
     }
@@ -166,7 +167,7 @@ import TodoCore
 
 /// Turns the main run loop as `settleTheRunLoop()` does, and lets the main queue run between the turns: a test runs on
 /// that queue, which no turn of the run loop drains under it, and SwiftUI hands work to it, the completion of a
-/// transaction among them, which is where a field asks the caret back (`TitleField`).
+/// transaction among them, which is where a field asks the caret back (`ListsNameFields`).
 @MainActor func settleTheRunLoopAndTheMainQueue() async {
     for _ in 0..<10 {
         turnTheRunLoopOnce()

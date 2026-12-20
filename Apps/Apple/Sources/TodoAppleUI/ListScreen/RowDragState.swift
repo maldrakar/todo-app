@@ -135,7 +135,7 @@ final class RowDragState {
     }
     #elseif os(macOS)
     /// How large the scroll view the content stands in is, below the window's bar, and where the content's top left
-    /// corner stands in it, as the sidebar reads its own (`ListsTree`'s `viewport` and `contentTop`): the one reported
+    /// corner stands in it, as the sidebar reads its own (`ListsBrowsingView`'s `viewport`): the one reported
     /// by the scroll view (`RowDragViewport`), the other by the content (`RowPointerDrag`).
     var viewportSize = CGSize.zero
     var contentOrigin = CGPoint.zero

@@ -1,4 +1,5 @@
 // Apps/Apple/Sources/TodoAppleUI/ListScreen/ListSurface.swift
+import DesignSystem
 import DesignSystemComponents
 import SwiftUI
 import TaskListFeature
@@ -18,7 +19,7 @@ import TaskListFeature
 /// it the blocks and the Done strip's rows stand in lazy stacks, which lay out only the rows in sight, where a plain
 /// stack laid out every row at opening (#196), around each part that holds a field, an open card or a list's name being
 /// typed, which stands outside them, laid out wherever it is: a lazy stack took a field scrolled out of sight out of
-/// the window, and its focus with it (spike #145; `ListsTree`; `ListRuns`). A stack begun at such a part stays begun
+/// the window, and its focus with it (spike #145; `ListsBrowsingView`; `ListRuns`). A stack begun at such a part stays begun
 /// there once its field has closed, for as long as the list is shown, so that closing a card moves no row (`ListCuts`).
 ///
 /// A tap on what stands behind the controls is one action, `backgroundTapped`, which closes an open card: a gesture on
@@ -278,12 +279,22 @@ struct ListSurface<Buttons: ViewModifier>: View {
         }
     }
 
-    /// What went wrong, drawn as the sidebar's sentence is, across the bottom of the screen, under the content.
+    /// What went wrong, drawn across the bottom of the screen, under the content.
     @ViewBuilder private var sentence: some View {
         if let problem = model.problem {
             Text(problem)
                 .listsSentence(on: model.style.background)
         }
+    }
+}
+
+private extension Text {
+    /// The sentence under a list screen's rows, across the width, in the ink, on the colour of the chrome it stands in.
+    func listsSentence(on background: DesignSystem.Color) -> some View {
+        foregroundStyle(Color(.ink))
+            .padding()
+            .frame(maxWidth: .infinity)
+            .background(Color(background))
     }
 }
 

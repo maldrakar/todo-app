@@ -11,7 +11,7 @@ import SwiftUI
 /// What is typed goes up only while the field has the focus: a field writes its text back through its binding as it
 /// goes too, and that echo, after a card has closed, names no card and would land on the one opened since. What it
 /// shows is its own (`TypedText`), since a model drawn before the last keystroke would take that letter back. It is not
-/// `TitleField`, which asks the caret back when it stays open after a lost focus and cannot stand beside another field
+/// `ListsNameField`, which asks the caret back when it stays open after a lost focus and cannot stand beside another field
 /// that stays open with it. Whether it takes
 /// the focus when it appears, and takes it back after Return, is its caller's, which is the view's own focus: a new
 /// task's title does and a stored one does not, and on the Mac a `TextField` ends editing on a Return, so that the next
@@ -102,6 +102,65 @@ struct PlainField<Action: Equatable & Sendable>: View {
     /// What the field shows with nothing typed, in its model's colour.
     private var prompt: Text {
         Text(model.placeholder).foregroundStyle(Color(model.style.placeholder))
+    }
+}
+
+extension View {
+    /// A field that selects what it holds as it first takes the focus where its model says so (`TextFieldModel`), so
+    /// that a list's name, "New list" or the one a rename opens on, is replaced as a name is typed (`Phone.dc.html`, the
+    /// name inputs' `selectAll`; #192).
+    func selectsAllOnFocus<Action>(_ field: TextFieldModel<Action>) -> some View {
+        selectsAllOnFocus(field.selectsAllOnFocus)
+    }
+
+    /// A field that selects what it holds as it first takes the focus where `selects` says so, as the Lists screen's
+    /// westron name fields do (#270), whose model says it in westron's vocabulary rather than a `TextFieldModel`.
+    func selectsAllOnFocus(_ selects: Bool) -> some View {
+        modifier(SelectingAllOnFocus(selects: selects))
+    }
+
+    /// A field in its model's look (`TextFieldModel`): its text in the model's font and colour, or the colour given, as
+    /// a task's title has while its row leaves (`TaskLeavingStyle`), `padding` in from either end, at least `height`
+    /// high, more for a field that grows down as it is typed in, on its background rounded by `cornerRadius`, with the
+    /// ring along that edge.
+    func fieldLook<Action>(_ field: TextFieldModel<Action>, color: DesignSystem.Color? = nil) -> some View {
+        font(Font(field.style.font))
+            .foregroundStyle(Color(color ?? field.style.color))
+            .padding(.horizontal, field.style.padding)
+            .frame(minHeight: field.style.height)
+            .background(Color(field.style.background), in: .rect(cornerRadius: field.style.cornerRadius))
+            .overlay { RoundedRectangle(cornerRadius: field.style.cornerRadius).stroke(field.style.ring) }
+    }
+}
+
+/// What `selectsAllOnFocus(_:)` does. SwiftUI can select a field's text from iOS 18 and the app runs on 17, so the
+/// selection is UIKit's, and on the next turn, since a field beginning to edit sets its own caret after this. The Mac's
+/// field selects its text as it takes the focus, so there it adds nothing.
+private struct SelectingAllOnFocus: ViewModifier {
+    let selects: Bool
+
+    #if os(iOS)
+    /// Whether the field has selected its text on taking the focus, which it does once.
+    @State private var hasSelectedAll = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+                guard selects, !hasSelectedAll, let field = note.object as? UITextField else { return }
+                hasSelectedAll = true
+                DispatchQueue.main.async {
+                    guard field.isFirstResponder else { return }
+                    field.selectedTextRange = field.textRange(
+                        from: field.beginningOfDocument,
+                        to: field.endOfDocument
+                    )
+                }
+            }
+        #else
+        content
+        #endif
     }
 }
 

@@ -54,7 +54,7 @@ private struct Tree {
     }
 
     func drag(
-        _ phases: [ListsDrag.Phase],
+        _ phases: [ListsBrowsingDrag.Phase],
         slotFrame: CGRect? = nil
     ) -> (drag: ListsBrowsingDrag?, drops: [TaskViewList.UserAction]) {
         var drag: ListsBrowsingDrag?
@@ -164,7 +164,7 @@ private struct Tree {
 @Test func rtlSidewaysTravelNestsInwardLeftAndUnnestsOutwardRight() throws {
     let tree = Tree()
     let rowFrames = frames(tree.entries)
-    func rtlDrag(_ phases: [ListsDrag.Phase]) -> (drag: ListsBrowsingDrag?, drops: [TaskViewList.UserAction]) {
+    func rtlDrag(_ phases: [ListsBrowsingDrag.Phase]) -> (drag: ListsBrowsingDrag?, drops: [TaskViewList.UserAction]) {
         var drag: ListsBrowsingDrag?
         var drops: [TaskViewList.UserAction] = []
         for phase in phases {
@@ -759,4 +759,150 @@ private struct Tree {
     #expect(!inGrip(780, row(1) + 22), "the wide row's far end, past the pinned grip, starts the drag")
     #expect(inGrip(768, row(2) + 22))
     #expect(!inGrip(462, row(2) + 22), "the bare line of the area's rule at the screen's end starts the drag")
+}
+
+/// On macOS (`hasEditMode == false`), rows drag without edit mode: `dragsRows` is true while browsing, and
+/// `ListsBrowsingDrag.entries(of:)` includes lists at their depths plus both named and unnamed `.area(AreaRule)`
+/// dividers at depth 0 (#301).
+@Test func macSidebarDragReadsListsAndNamedAndUnnamedAreasWithoutEditMode() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work))
+    let design = try store.createView(NewTaskView(title: "Design", parent: projects))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let home = try store.createView(NewTaskView(title: "Home", parent: unnamed))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .wide,
+        day: DeviceDay(day: try Day("2026-12-12"), began: 0),
+        capabilities: WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+    )
+    #expect(!module.model.isEditing)
+    #expect(module.model.browsing.dragsRows)
+
+    let entries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    #expect(
+        entries.suffix(5) == [
+            entry(work, 0, area: true),
+            entry(projects, 0, hasDisclosure: true),
+            entry(design, 1),
+            entry(unnamed, 0, area: true),
+            entry(home, 0),
+        ]
+    )
+}
+
+/// On macOS without edit mode (`hasEditMode == false`), pointer dragging at compact 28 pt sidebar row height moves
+/// lists (changing parent/depth), named and unnamed `.area(AreaRule)` divider lines between top-level blocks without
+/// splitting nested sublists, and folded branches along with their hidden children; cancelling drops nothing (#301).
+@Test func macSidebarPointerDragMovesListsNamedAndUnnamedAreasAndFoldedBranches() throws {
+    let store = try Store.openInMemory(device: Store.newDeviceID(), now: { 0 })
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work))
+    let design = try store.createView(NewTaskView(title: "Design", parent: projects))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let home = try store.createView(NewTaskView(title: "Home", parent: unnamed))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .wide,
+        day: DeviceDay(day: try Day("2026-12-12"), began: 0),
+        capabilities: WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+    )
+    let compactHeight: CGFloat = 28
+    let macIndent: CGFloat = 20
+
+    func compactFrames(_ entries: [ListsBrowsingDrag.Entry]) -> [ViewID: CGRect] {
+        var result: [ViewID: CGRect] = [:]
+        for (index, entry) in entries.enumerated() {
+            result[entry.id] = CGRect(x: 0, y: CGFloat(index) * compactHeight, width: 260, height: compactHeight)
+        }
+        return result
+    }
+
+    func runDrag(
+        from start: CGPoint,
+        to end: CGPoint,
+        cancel: Bool = false
+    ) -> [TaskViewList.UserAction] {
+        let entries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+        let rowFrames = compactFrames(entries)
+        var drag: ListsBrowsingDrag?
+        var drops: [TaskViewList.UserAction] = []
+        let phases: [ListsBrowsingDrag.Phase] = cancel
+            ? [.began(start), .changed(end), .cancelled, .ended]
+            : [.began(start), .changed(end), .ended]
+        for phase in phases {
+            let next = ListsBrowsingDrag.after(
+                phase, from: drag, among: entries, frames: rowFrames, slotFrame: nil, indent: macIndent
+            )
+            drag = next.drag
+            if let drop = next.drop { drops.append(drop) }
+        }
+        return drops
+    }
+
+    // 1. Cancel drops nothing.
+    let initialEntries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    let homeIndex = try #require(initialEntries.firstIndex { $0.id == home })
+    let projectsIndex = try #require(initialEntries.firstIndex { $0.id == projects })
+    let cancelledDrops = runDrag(
+        from: CGPoint(x: 80, y: CGFloat(homeIndex) * compactHeight + 14),
+        to: CGPoint(x: 80 + macIndent, y: CGFloat(projectsIndex) * compactHeight + 21),
+        cancel: true
+    )
+    #expect(cancelledDrops.isEmpty)
+
+    // 2. Drag Home under Projects at depth 1 (nested sibling before Design).
+    let listDrops = runDrag(
+        from: CGPoint(x: 80, y: CGFloat(homeIndex) * compactHeight + 14),
+        to: CGPoint(x: 80 + macIndent, y: CGFloat(projectsIndex) * compactHeight + 21)
+    )
+    #expect(listDrops == [.rowDropped(home, after: projects, depth: 1)])
+    _ = module.send(.action(listDrops[0]))
+    let afterListMove = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    #expect(afterListMove.first { $0.id == home }?.depth == 1)
+
+    // 3. Drag the unnamed area divider above the named Work area divider.
+    let unnamedIndex = try #require(afterListMove.firstIndex { $0.id == unnamed })
+    let workIndex = try #require(afterListMove.firstIndex { $0.id == work })
+    let unnamedDrops = runDrag(
+        from: CGPoint(x: 80, y: CGFloat(unnamedIndex) * compactHeight + 14),
+        to: CGPoint(x: 80 + macIndent * 2, y: CGFloat(workIndex) * compactHeight + 4)
+    )
+    #expect(unnamedDrops.count == 1)
+    if case .rowDropped(let movedID, _, let depth) = unnamedDrops[0] {
+        #expect(movedID == unnamed)
+        #expect(depth == 0, "unnamed area divider always stays at depth 0")
+    } else {
+        Issue.record("expected rowDropped for unnamed area divider")
+    }
+    _ = module.send(.action(unnamedDrops[0]))
+    let afterUnnamedMove = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    let unnamedPos = try #require(afterUnnamedMove.firstIndex { $0.id == unnamed })
+    let workPos = try #require(afterUnnamedMove.firstIndex { $0.id == work })
+    #expect(unnamedPos < workPos, "unnamed area divider moved above Work")
+
+    // 4. Drag the named Work area divider to the very end, below every list.
+    let namedDrops = runDrag(
+        from: CGPoint(x: 80, y: CGFloat(workPos) * compactHeight + 14),
+        to: CGPoint(x: 80, y: CGFloat(afterUnnamedMove.count) * compactHeight + 20)
+    )
+    #expect(namedDrops == [.rowDropped(work, after: design, depth: 0)])
+    _ = module.send(.action(namedDrops[0]))
+    #expect(ListsBrowsingDrag.entries(of: module.model.browsing.items).last?.id == work)
+
+    // 5. Collapse Projects (which holds Home and Design) and drag it to the top: children move with it.
+    _ = module.send(.action(.disclosureTapped(projects)))
+    let foldedEntries = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    #expect(!foldedEntries.contains { $0.id == home || $0.id == design }, "collapsed children are hidden")
+    let foldedProjectsIndex = try #require(foldedEntries.firstIndex { $0.id == projects })
+    let foldedDrops = runDrag(
+        from: CGPoint(x: 80, y: CGFloat(foldedProjectsIndex) * compactHeight + 14),
+        to: CGPoint(x: 80, y: 4)
+    )
+    #expect(foldedDrops == [.rowDropped(projects, after: nil, depth: 0)])
+    _ = module.send(.action(foldedDrops[0]))
+    _ = module.send(.action(.disclosureTapped(projects)))
+    let reopened = ListsBrowsingDrag.entries(of: module.model.browsing.items)
+    #expect(reopened.prefix(3).map(\.id) == [projects, home, design])
 }

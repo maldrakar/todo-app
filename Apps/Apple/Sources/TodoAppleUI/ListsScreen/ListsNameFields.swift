@@ -202,8 +202,8 @@ private struct ListsHuggingWidth: Layout {
     }
 }
 
-/// The name field itself, a view of its own so that each field watches its own focus, as `TitleField` does for the
-/// sidebar: it opens with the caret in it and its text selected where its model says so (#192), sends its model's
+/// The name field itself, a view of its own so that each field watches its own focus (for both the Lists screen and the
+/// sidebar): it opens with the caret in it and its text selected where its model says so (#192), sends its model's
 /// actions for Return, Esc and a lost focus, and `titleFieldChanged` for the text as it is typed. What it shows is kept in
 /// `TypedText` (#250), so that a render drawn from an earlier prefix never takes back the letters typed after it. Framed
 /// list name fields use `WestronUI`'s `.textFieldStyle(.framed)` with `.textFieldAnimatesFromRow(_:)` (#287), and inline
@@ -224,6 +224,12 @@ private struct ListsNameField: View {
 
     /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
     @State private var typed: TypedText
+
+    #if os(macOS)
+    /// Incremented whenever the field stays open after losing focus (empty name refused) so `MacFocusAnchor` restores
+    /// AppKit first-responder status reliably even in non-key headless windows (#248, #301).
+    @State private var refocusGeneration: UInt64 = 0
+    #endif
 
     init(
         _ field: TaskViewList.Model.Browsing.Field,
@@ -249,7 +255,13 @@ private struct ListsNameField: View {
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         #if os(macOS)
-        .background { InitialMacFocusAnchor(isOpen: isOpen) }
+        .background {
+            MacFocusAnchor(
+                isOpen: isOpen,
+                refocusGeneration: refocusGeneration,
+                expectedAccessibilityLabel: field.accessibilityLabel
+            )
+        }
         #endif
         .onSubmit {
             send(field.submitted)
@@ -273,7 +285,12 @@ private struct ListsNameField: View {
             // takes it back (#248).
             var transaction = Transaction()
             transaction.addAnimationCompletion {
-                if isOpen { isFocused = true }
+                if isOpen {
+                    isFocused = true
+                    #if os(macOS)
+                    refocusGeneration += 1
+                    #endif
+                }
             }
             withTransaction(transaction) { send(field.lostFocus) }
             typed.settled()
@@ -285,13 +302,17 @@ private struct ListsNameField: View {
 }
 
 #if os(macOS)
-/// One-time initial-focus fallback for `ListsNameField` on macOS: when a newly inserted field mounts inside an
-/// `NSWindow` during Frame-0 insertion layout (including off-screen headless windows), SwiftUI's one-shot
-/// `.onAppear { isFocused = true }` can be dropped before the underlying `NSTextField` is ready. Once this anchor
-/// observes that its sibling `NSTextField` has become first responder (either via SwiftUI or via this fallback), it
-/// never touches `firstResponder` again, and it never steals focus from another control.
-private struct InitialMacFocusAnchor: NSViewRepresentable {
+/// Initial-focus and refused-name refocus helper for `ListsNameField` on macOS: when a newly inserted field mounts
+/// inside an `NSWindow` during Frame-0 insertion layout (including off-screen headless windows), SwiftUI's one-shot
+/// `.onAppear { isFocused = true }` can be dropped before the underlying `NSTextField` is ready; and when a field
+/// stays open after losing focus because an empty name was refused, SwiftUI's `isFocused = true` can fail to reclaim
+/// AppKit first responder while `WestronUI`'s framed field finishes resigning (#248, #301). Initial focus runs once
+/// and never steals focus from another control; explicit refocus runs only when `refocusGeneration` advances while
+/// `isOpen` remains true.
+private struct MacFocusAnchor: NSViewRepresentable {
     let isOpen: Bool
+    let refocusGeneration: UInt64
+    let expectedAccessibilityLabel: String
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -303,9 +324,11 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
         context.coordinator.isOpen = isOpen
+        context.coordinator.expectedAccessibilityLabel = expectedAccessibilityLabel
         if isOpen {
             if nsView.window != nil {
                 context.coordinator.ensureInitialFocusIfNeeded(from: nsView)
+                context.coordinator.refocusIfNeeded(generation: refocusGeneration, from: nsView)
             }
         } else {
             context.coordinator.cancelPending()
@@ -334,9 +357,12 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var isOpen = true
+        var expectedAccessibilityLabel = ""
         private var hasAcquiredInitialFocus = false
+        private var handledRefocusGeneration: UInt64 = 0
         private var isDismantled = false
         private var pendingFocusWork: DispatchWorkItem?
+        private var pendingRefocusWork: DispatchWorkItem?
 
         func scheduleAsyncFocusCheck(from anchorView: NSView) {
             cancelPending()
@@ -354,11 +380,38 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
         func cancelPending() {
             pendingFocusWork?.cancel()
             pendingFocusWork = nil
+            pendingRefocusWork?.cancel()
+            pendingRefocusWork = nil
         }
 
         func dismantle() {
             isDismantled = true
             cancelPending()
+        }
+
+        func refocusIfNeeded(generation: UInt64, from anchorView: NSView) {
+            guard !isDismantled, isOpen, generation > handledRefocusGeneration else { return }
+            handledRefocusGeneration = generation
+            restoreFocus(from: anchorView)
+            pendingRefocusWork?.cancel()
+            let work = DispatchWorkItem { [weak self, weak anchorView] in
+                MainActor.assumeIsolated {
+                    guard let self, let anchorView else { return }
+                    self.restoreFocus(from: anchorView)
+                }
+            }
+            pendingRefocusWork = work
+            DispatchQueue.main.async(execute: work)
+        }
+
+        private func restoreFocus(from anchorView: NSView) {
+            guard !isDismantled, isOpen, let window = anchorView.window else { return }
+            guard let textField = findEditableTextField(from: anchorView) else { return }
+            guard textField.window === window, !textField.isHiddenOrHasHiddenAncestor else { return }
+            if (window.firstResponder as? NSText)?.delegate === textField {
+                return
+            }
+            _ = window.makeFirstResponder(textField)
         }
 
         func ensureInitialFocusIfNeeded(from anchorView: NSView) {
@@ -387,6 +440,7 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
                 if let textField = firstEditableTextField(in: container, excluding: anchorView) {
                     return textField
                 }
+                if container is NSScrollView { break }
                 current = container.superview
                 level += 1
             }
@@ -396,16 +450,28 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
         private func firstEditableTextField(in root: NSView, excluding excluded: NSView) -> NSTextField? {
             var queue: [NSView] = [root]
             var index = 0
+            var fallback: NSTextField?
             while index < queue.count {
                 let view = queue[index]
                 index += 1
                 if view === excluded { continue }
-                if let textField = view as? NSTextField, textField.isEditable {
-                    return textField
+                if let textField = view as? NSTextField,
+                   textField.isEditable,
+                   textField.isEnabled,
+                   textField.accessibilityLabel() != "Search"
+                {
+                    if !expectedAccessibilityLabel.isEmpty,
+                       textField.accessibilityLabel() == expectedAccessibilityLabel
+                    {
+                        return textField
+                    }
+                    if fallback == nil {
+                        fallback = textField
+                    }
                 }
                 queue.append(contentsOf: view.subviews)
             }
-            return nil
+            return fallback
         }
     }
 }

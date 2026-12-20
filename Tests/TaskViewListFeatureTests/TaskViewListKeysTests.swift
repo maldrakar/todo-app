@@ -130,7 +130,7 @@ private let keys: [TaskViewList.UserAction] = [
     #expect(try tree.store.deviceState(collapsedViewsKey, as: [String].self) == nil, "nothing was written")
     #expect(list.send(.action(.leftArrowKeyPressed)) == nil)
     #expect(isFolded(tree.projects, in: list.model) == true)
-    #expect(list.model.rows.dropFirst(5).map(\.id) == [tree.projects, tree.errands, tree.work, tree.clients])
+    #expect(list.model.browsing.items.dropFirst(5).map(\.id) == [tree.projects, tree.errands, tree.work, tree.clients])
     #expect(try tree.store.deviceState(collapsedViewsKey, as: [String].self) == [tree.projects.rawValue])
     let folded = list.model
     #expect(list.send(.action(.leftArrowKeyPressed)) == nil)

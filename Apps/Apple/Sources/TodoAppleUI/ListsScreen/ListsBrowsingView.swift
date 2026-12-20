@@ -40,7 +40,16 @@ extension EnvironmentValues {
 /// stands where the tree would (westron's `patterns/empty-state.md`; #269), with the same bar and status line.
 struct ListsBrowsingView: View {
     private let browsing: TaskViewList.Model.Browsing
+    private let isSidebar: Bool
     private let send: (TaskViewList.UserAction) -> Void
+
+    private var usesNavigationRowStyle: Bool {
+        #if os(macOS)
+        !isSidebar
+        #else
+        true
+        #endif
+    }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
@@ -92,6 +101,8 @@ struct ListsBrowsingView: View {
     @State private var macClipShrinkHeight: CGFloat = 0
     @State private var macClipShrinkCount: UInt64 = 0
     @State private var macShrinkRevealTask: Task<Void, Never>?
+    @GestureState private var isPointerDown = false
+    @State private var pointerLiftAttempted = false
     #endif
 
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
@@ -121,11 +132,13 @@ struct ListsBrowsingView: View {
     ///   - driver: Optional phase driver for host tests.
     init(
         browsing: TaskViewList.Model.Browsing,
+        isSidebar: Bool = false,
         send: @escaping (TaskViewList.UserAction) -> Void,
         geometry: ListsBrowsingDrag.Geometry = ListsBrowsingDrag.Geometry(),
         driver: ListsBrowsingDrag.PhaseDriver? = nil
     ) {
         self.browsing = browsing
+        self.isSidebar = isSidebar
         self.send = send
         _mountedItems = State(initialValue: MountedItemsTracker(items: browsing.items))
         _geometry = State(initialValue: geometry)
@@ -154,6 +167,9 @@ struct ListsBrowsingView: View {
             }
             .onChange(of: browsing.dragsRows) { _, dragsRows in
                 if !dragsRows {
+                    #if os(macOS)
+                    pointerLiftAttempted = false
+                    #endif
                     settleTask?.cancel()
                     settleTask = nil
                     drag = nil
@@ -179,15 +195,28 @@ struct ListsBrowsingView: View {
                 cancelMacShrinkReveal()
                 #endif
             }
-            .background(.background.canvas)
+            .modifier(BrowsingCanvasBackground(isSidebar: isSidebar))
             .foregroundStyle(.text.primary)
             .textRole(.body.regular)
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                #if os(macOS)
+                VStack(spacing: 0) {
+                    if let problem = browsing.problem {
+                        BrowsingStatusLine(sentence: problem)
+                            .padding(.horizontal, isSidebar ? .space150 : .space.page.narrow)
+                            .padding(.vertical, .space100)
+                    }
+                    if isSidebar, case .browsing(let browsingBar) = browsing.bar {
+                        MacSidebarBottomBar(bar: browsingBar, send: sendMenuAction)
+                    }
+                }
+                #else
                 if let problem = browsing.problem {
                     BrowsingStatusLine(sentence: problem)
                         .padding(.horizontal, .space.page.narrow)
                         .padding(.vertical, .space100)
                 }
+                #endif
             }
             #if os(iOS)
             .toolbar { bottomToolbar }
@@ -407,7 +436,7 @@ struct ListsBrowsingView: View {
     /// past the screen's edge, its row is as wide as its indent and its field need, wider than the screen, and the
     /// scroll brings the row's trailing edge, the field's end, into sight, again as the row is laid out and as it grows
     /// with what is typed. A scroll to the row with no anchor slid a tree wider than the screen sideways to its end,
-    /// since such a row is never wholly in view (`ListsTree`, the iOS 26.3 simulator, 2026-10-29).
+    /// since such a row is never wholly in view (`ListsBrowsingView`, the iOS 26.3 simulator, 2026-10-29).
     private func performReveal(_ action: ListsRenamingReveal.Action, with scroller: ScrollViewProxy) {
         guard case .reveal(let id, let height) = action else { return }
         let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
@@ -674,7 +703,7 @@ struct ListsBrowsingView: View {
                 }
             }
         }
-        .padding(.top, .space300)
+        .padding(.top, isSidebar ? .space100 : .space300)
         .padding(.horizontal, .space100)
         .padding(.bottom, .space200)
         .frame(
@@ -748,6 +777,18 @@ struct ListsBrowsingView: View {
                 guard browsing.renaming != nil else { return }
                 macClipShrinkHeight = newHeight
                 macClipShrinkCount += 1
+            }
+        }
+        // Direct pointer drag on macOS without edit mode, activating past a small movement threshold (.space75 = 6 pt)
+        // so clicks select lists, chevron clicks fold/unfold, right-clicks open context menus, and drags inside an
+        // open rename field select text.
+        .highPriorityGesture(pointerDrag(indent: indent), including: browsing.dragsRows ? .all : .subviews)
+        .onChange(of: isPointerDown) { _, isDown in
+            if !isDown {
+                pointerLiftAttempted = false
+                if drag != nil {
+                    pressChanged(.cancelled, indent: indent)
+                }
             }
         }
         #endif
@@ -860,6 +901,7 @@ struct ListsBrowsingView: View {
                 ListsBrowsingListItem(
                     id: item.id,
                     kind: list,
+                    usesNavigationRowStyle: usesNavigationRowStyle,
                     isInsertedField: isInsertedField,
                     isDragging: drag != nil,
                     reportsGeometry: !isOutgoing,
@@ -1264,7 +1306,11 @@ struct ListsBrowsingView: View {
             )
             let cardWidth = min(maxCardWidth, max(minCardWidth, trailing - leading))
             let visualDx = layoutDirection == .rightToLeft ? -active.dx : active.dx
-            ListsDragCard(kind: active.kind, isHighlighted: active.isHighlighted)
+            ListsDragCard(
+                kind: active.kind,
+                isHighlighted: active.isHighlighted,
+                usesNavigationRowStyle: usesNavigationRowStyle
+            )
                 .frame(width: cardWidth, alignment: .leading)
                 .reportsCardFrame(in: Self.treeSpace, to: geometry)
                 .padding(.leading, leading)
@@ -1303,9 +1349,34 @@ struct ListsBrowsingView: View {
         #endif
     }
 
-    /// One stage of the long press or immediate grip pan, handed to the drag, whose release sends its drop immediately
-    /// and glides the floating card smoothly into the landed slot.
-    private func pressChanged(_ phase: ListsDrag.Phase, indent: CGFloat) {
+    #if os(macOS)
+    /// Direct pointer drag on macOS in tree coordinates: activates past `.space75` (6 pt) so ordinary clicks select
+    /// rows and toggle chevrons immediately, lifts the row (list or named/unnamed area rule) where the press began,
+    /// tracks 2D pointer motion into the live open slot, and reports `rowDropped` once on release.
+    private func pointerDrag(indent: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: .space75, coordinateSpace: .named(Self.treeSpace))
+            .updating($isPointerDown) { _, isDown, _ in isDown = true }
+            .onChanged { value in
+                if !pointerLiftAttempted {
+                    pointerLiftAttempted = true
+                    pressChanged(.began(value.startLocation), indent: indent)
+                }
+                if drag != nil {
+                    pressChanged(.changed(value.location), indent: indent)
+                }
+            }
+            .onEnded { _ in
+                pointerLiftAttempted = false
+                if drag != nil {
+                    pressChanged(.ended, indent: indent)
+                }
+            }
+    }
+    #endif
+
+    /// One stage of the long press, immediate grip pan, or macOS pointer drag, handed to the drag, whose release sends
+    /// its drop immediately and glides the floating card smoothly into the landed slot.
+    private func pressChanged(_ phase: ListsBrowsingDrag.Phase, indent: CGFloat) {
         let entries = ListsBrowsingDrag.entries(of: browsing.items)
         let previous = drag
         let (next, drop) = ListsBrowsingDrag.after(
@@ -1740,12 +1811,68 @@ private struct ReportsCopyFrame: ViewModifier {
     }
 }
 
-/// The card the edit mode's drag carries under the finger: a static `ListRow` styled with westron's accent selection
+/// Applies `.background(.background.canvas)` on narrow phone screens while leaving wide `NavigationSplitView` sidebars
+/// transparent so macOS and iPadOS draw their native system sidebar material.
+private struct BrowsingCanvasBackground: ViewModifier {
+    let isSidebar: Bool
+
+    func body(content: Content) -> some View {
+        if isSidebar {
+            content
+        } else {
+            content.background(.background.canvas)
+        }
+    }
+}
+
+#if os(macOS)
+/// Compact Westron bottom bar pinned at the foot of the Mac sidebar: an inert framed search field beside a secondary
+/// icon-only "+" menu carrying New task (⌘N), New list (⇧⌘N), and New area (#301).
+private struct MacSidebarBottomBar: View {
+    let bar: TaskViewList.Model.Browsing.BrowsingBar
+    let send: (TaskViewList.UserAction) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WestronUI.Rule()
+            HStack(spacing: .space100) {
+                TextField(
+                    bar.search.placeholder,
+                    text: .constant(""),
+                    prompt: Text(bar.search.placeholder)
+                )
+                .textFieldStyle(.framed, size: .m, leadingIcon: bar.search.icon)
+                .allowsHitTesting(false)
+                .focusable(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(bar.search.placeholder)
+                .accessibilityAddTraits(.isSearchField)
+
+                Menu {
+                    BrowsingMenuItems(menu: bar.add.menu, send: send)
+                } label: {
+                    Label(bar.add.label, icon: bar.add.icon)
+                }
+                .menuOrder(.fixed)
+                .buttonStyle(bar.add.variant, size: .m, iconOnly: true)
+            }
+            .padding(.horizontal, .space200)
+            .padding(.vertical, .space150)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .background(.bar)
+    }
+}
+#endif
+
+/// The card the drag carries under the finger or pointer: a static `ListRow` styled with westron's accent selection
 /// pill and dragged shadow (both fading cleanly out during post-drop settle), carrying the list's tile, title and
-/// decorative grip, or the area's labelled rule and grip.
+/// trailing count or grip, or the area's rule (named or unnamed).
 struct ListsDragCard: View {
     let kind: TaskViewList.Model.Browsing.Kind
     var isHighlighted: Bool = true
+    var usesNavigationRowStyle: Bool = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1760,10 +1887,16 @@ struct ListsDragCard: View {
                     IconTile(list.icon)
                         .category(list.category)
                 } trailing: {
-                    WestronUI.Icon(.grip)
-                        .foregroundStyle(.icon.tertiary)
+                    if let count = list.count {
+                        Text(count)
+                            .textRole(.subheadline.regular)
+                            .foregroundStyle(.text.secondary)
+                    } else if list.showsGrip {
+                        WestronUI.Icon(.grip)
+                            .foregroundStyle(.icon.tertiary)
+                    }
                 }
-                .listRowNavigation()
+                .listRowNavigation(usesNavigationRowStyle)
             case .areaRow(let row):
                 WestronUI.ListRow(level: 0, guides: false) {
                     WestronUI.Rule(row.label)
@@ -1771,7 +1904,15 @@ struct ListsDragCard: View {
                     WestronUI.Icon(.grip)
                         .foregroundStyle(.icon.tertiary)
                 }
-            case .area, .listField, .areaField:
+            case .area(let rule):
+                WestronUI.ListRow(level: 0, guides: false) {
+                    if let label = rule.label {
+                        WestronUI.Rule(label)
+                    } else {
+                        WestronUI.Rule()
+                    }
+                }
+            case .listField, .areaField:
                 EmptyView()
             }
         }
@@ -2035,7 +2176,26 @@ private struct BrowsingMenuItems: View {
                 } label: {
                     Label(item.title, icon: item.icon)
                 }
+                .keyboardShortcut(item.shortcut.map(KeyboardShortcut.init))
             }
+        }
+    }
+}
+
+private extension KeyboardShortcut {
+    init(_ shortcut: TaskViewList.Model.Browsing.ContextMenu.Item.Shortcut) {
+        self.init(
+            KeyEquivalent(shortcut.key),
+            modifiers: shortcut.modifiers.reduce(into: EventModifiers()) { $0.insert(EventModifiers($1)) }
+        )
+    }
+}
+
+private extension EventModifiers {
+    init(_ modifier: TaskViewList.Model.Browsing.ContextMenu.Item.Shortcut.Modifier) {
+        self = switch modifier {
+        case .command: .command
+        case .shift: .shift
         }
     }
 }
@@ -2090,6 +2250,7 @@ private struct ListsBrowsingListItem: View {
 
     private let id: ViewID
     private let kind: Kind
+    private let usesNavigationRowStyle: Bool
     private let isInsertedField: Bool
     private let isDragging: Bool
     private let reportsGeometry: Bool
@@ -2120,6 +2281,7 @@ private struct ListsBrowsingListItem: View {
     init(
         id: ViewID,
         kind: Kind,
+        usesNavigationRowStyle: Bool,
         isInsertedField: Bool,
         isDragging: Bool,
         reportsGeometry: Bool,
@@ -2130,6 +2292,7 @@ private struct ListsBrowsingListItem: View {
     ) {
         self.id = id
         self.kind = kind
+        self.usesNavigationRowStyle = usesNavigationRowStyle
         self.isInsertedField = isInsertedField
         self.isDragging = isDragging
         self.reportsGeometry = reportsGeometry
@@ -2234,7 +2397,7 @@ private struct ListsBrowsingListItem: View {
             .animation(.fade, value: list.showsGrip)
             .animation(.fade, value: list.count)
         }
-        .listRowNavigation()
+        .listRowNavigation(usesNavigationRowStyle)
         .listRowAnimatesFromField(exitedFromField)
         .onAppear {
             if exitedFromField {

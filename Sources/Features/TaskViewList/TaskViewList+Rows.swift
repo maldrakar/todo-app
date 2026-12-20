@@ -1,5 +1,4 @@
 // Sources/Features/TaskViewList/TaskViewList+Rows.swift
-import DesignSystem
 import TodoCore
 
 extension TaskViewList {
@@ -21,7 +20,7 @@ extension TaskViewList {
         /// passed, the same reading the depth makes, so that a row's parent is always a row the read holds.
         let parent: ViewID?
 
-        /// The depth the row is drawn at (`Model.Row.depth`).
+        /// The depth the row is drawn at (`Model.Browsing.ListItem.level`).
         let depth: Int
         let hasChildren: Bool
     }
@@ -252,22 +251,5 @@ extension TaskViewList {
             }
         }
         return kept
-    }
-}
-
-extension TaskViewList.ReadRow {
-    /// The tile's colour, the store's name read as the design system's by its raw value, and stone for a list with
-    /// none or with one the design system does not know, so that a platform draws every value it is given and picks no
-    /// default of its own (ADR-0007, amendment of 2026-10-26). The tile's sizes and the title's font are the width's,
-    /// which the components' builders give it whenever the model is computed, so that a window that narrows or widens
-    /// moves them with no read of the store.
-    var tileColor: DesignSystem.Color.Components.Tile {
-        color.flatMap { DesignSystem.Color.Components.Tile(rawValue: $0.rawValue) } ?? .stone
-    }
-
-    /// The tile's glyph, the store's name of the icon read as the design system's, and the default glyph, bullets, for
-    /// a list with none or with a name this app does not know, for the same reason.
-    var tileIcon: DesignSystem.Icon {
-        icon.flatMap(DesignSystem.Icon.init(rawValue:)) ?? .bullets
     }
 }

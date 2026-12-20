@@ -224,7 +224,7 @@ struct WindowView: View {
     }
     #else
     // The watch has one window and opens no other: nothing on it draws out the root's request for a window, since the
-    // rows' menus are not drawn there (`ListsTree`), so the root's output goes unanswered, and a link has one window to
+    // rows' menus are not drawn there (`ListsBrowsingView`), so the root's output goes unanswered, and a link has one window to
     // go to. `openWindow` and `handlesExternalEvents` are unavailable on watchOS (a file typechecked against the
     // watchOS 10 SDK on 2026-10-14). This and `hasEditMode` are the view's platform conditions.
     private func answerTheRoot(of host: ModuleHost<AppModule>) {}
