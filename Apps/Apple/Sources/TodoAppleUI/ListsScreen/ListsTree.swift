@@ -448,8 +448,8 @@ enum ListsTreeItem: Identifiable {
         }
     }
 
-    /// Whether the item is an area's line, which the drag carries with its lists and sets down only where an area can
-    /// stand (Lists screen spec, section 7).
+    /// Whether the item is an area's divider line, which the drag lifts alone (not carrying its lists) and sets down
+    /// at any top-level (`depth == 0`) boundary or at the end (Lists screen spec, section 7).
     var isAreaLine: Bool {
         switch self {
         case .area: true
