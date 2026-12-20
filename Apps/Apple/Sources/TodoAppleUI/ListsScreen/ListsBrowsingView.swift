@@ -48,6 +48,9 @@ struct ListsBrowsingView: View {
     @Environment(\.listsReduceMotionOverride) private var reduceMotionOverride
     @Environment(\.listsScrollProbe) private var scrollProbe
     private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
+    /// Whether `.listRowAnimatesInsertion` skips vertical height unfold: true whenever either OS Reduce Motion
+    /// (`accessibilityReduceMotion`, which `WestronUI` reads directly) or the test override forces Reduce Motion.
+    private var insertionSkipsHeightUnfold: Bool { reduceMotion || systemReduceMotion }
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
@@ -69,6 +72,7 @@ struct ListsBrowsingView: View {
     /// (or fading in place on `Westron.Transition.fade` under Reduce Motion).
     @State private var insertion: ListsInsertedRow?
     @State private var insertionProgress: CGFloat = 0
+    @State private var insertionSettled = false
     @State private var snapInsertionProgress = false
     @State private var animatedInsertionGeneration: UInt64 = 0
     @State private var insertionNaturalHeight: CGFloat = 0
@@ -281,13 +285,13 @@ struct ListsBrowsingView: View {
                     performReveal(.reveal(id, height: height), with: scroller)
                     scheduleMacShrinkReveal(for: id, shrunkHeight: height, with: scroller)
                 }
-                .onChange(of: insertion) { oldInsertion, newInsertion in
-                    guard let settled = oldInsertion,
-                          newInsertion == nil,
-                          browsing.renaming == settled.id,
+                .onChange(of: insertionSettled) { _, settled in
+                    guard settled,
+                          let id = insertion?.id,
+                          browsing.renaming == id,
                           viewport.height > 0
                     else { return }
-                    performReveal(.reveal(settled.id, height: viewport.height), with: scroller)
+                    performReveal(.reveal(id, height: viewport.height), with: scroller)
                 }
                 #endif
                 #if os(iOS)
@@ -368,7 +372,7 @@ struct ListsBrowsingView: View {
 
     private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
         let useNaturalTarget = drag == nil && settling == nil
-            && (insertion?.id == id || mountedItems.pendingInsertion?.id == id)
+            && ((insertion?.id == id && !insertionSettled) || mountedItems.pendingInsertion?.id == id)
             && (browsing.items.count <= Self.eagerStackLimit || geometry.frames[id] != nil)
         let anchor: UnitPoint = isWide ? .trailing : .leading
         #if os(iOS)
@@ -521,8 +525,10 @@ struct ListsBrowsingView: View {
                     }
                 }
                 // Skip insertion unfold when tests force Reduce Motion via `listsReduceMotionOverride`, since
-                // `WestronUI` reads SwiftUI's read-only `accessibilityReduceMotion`.
-                .listRowAnimatesInsertion(isInsertedRow && reduceMotionOverride != true)
+                // `WestronUI` reads SwiftUI's read-only `accessibilityReduceMotion`, and snap settled once
+                // `ListsBrowsingView`'s reveal animation settles so off-screen hosts without display links finish
+                // without unmounting the row's insertion scaffolding mid-edit.
+                .listRowAnimatesInsertion(isInsertedRow && !insertionSettled && reduceMotionOverride != true)
                 .onAppear {
                     if let rowInsertion {
                         animateInsertion(rowInsertion)
@@ -600,7 +606,7 @@ struct ListsBrowsingView: View {
                 InsertedRowScrollSpacer(
                     naturalHeight: effectiveInsertionNaturalHeight(for: activeInsertion),
                     progress: effectiveInsertionProgress(for: activeInsertion),
-                    reduceMotion: reduceMotion
+                    reduceMotion: insertionSkipsHeightUnfold
                 )
                 .transaction { transaction in
                     if snapInsertionProgress {
@@ -940,7 +946,7 @@ struct ListsBrowsingView: View {
     private func resolvedInsertion(for items: [TaskViewList.Model.Browsing.Item]) -> ListsInsertedRow? {
         guard drag == nil && settling == nil else { return nil }
         if let pending = mountedItems.pendingInsertion,
-           items.contains(where: { $0.id == pending.id })
+           items.contains(where: { $0.id == pending.id && ListsInsertedRow.isActiveField($0.kind) })
         {
             return pending
         }
@@ -954,7 +960,7 @@ struct ListsBrowsingView: View {
             return detected
         }
         if let current = insertion,
-           items.contains(where: { $0.id == current.id })
+           items.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) })
         {
             return current
         }
@@ -976,7 +982,8 @@ struct ListsBrowsingView: View {
 
     private func reconcileInsertion(to newItems: [TaskViewList.Model.Browsing.Item]) {
         let pending = mountedItems.pendingInsertion.flatMap { candidate in
-            newItems.contains(where: { $0.id == candidate.id }) ? candidate : nil
+            newItems.contains(where: { $0.id == candidate.id && ListsInsertedRow.isActiveField($0.kind) })
+                ? candidate : nil
         }
         let detected = pending ?? ListsInsertedRow.detect(
             in: newItems,
@@ -992,7 +999,9 @@ struct ListsBrowsingView: View {
             }
             return
         }
-        if let current = insertion, !newItems.contains(where: { $0.id == current.id }) {
+        if let current = insertion,
+           !newItems.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) })
+        {
             setInsertionWithoutAnimation(nil)
         }
     }
@@ -1006,6 +1015,7 @@ struct ListsBrowsingView: View {
         let preserveHeight = next != nil && insertionNaturalHeight > 0 && mountedItems.pendingInsertion == nil && insertion == nil
         withTransaction(transaction) {
             insertion = next
+            insertionSettled = false
             if next != nil {
                 snapInsertionProgress = true
                 insertionProgress = 0
@@ -1021,7 +1031,7 @@ struct ListsBrowsingView: View {
         }
         guard let next else { return }
         let token = next.generation
-        let fallbackDuration = ListsInsertedRow.fallbackSettleDuration(reduceMotion: reduceMotion)
+        let fallbackDuration = ListsInsertedRow.fallbackSettleDuration(reduceMotion: insertionSkipsHeightUnfold)
         insertionCleanupTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(fallbackDuration))
             guard !Task.isCancelled else { return }
@@ -1030,7 +1040,7 @@ struct ListsBrowsingView: View {
     }
 
     private func updateInsertionNaturalHeight(_ height: CGFloat, for target: ListsInsertedRow) {
-        let matchesActive = insertion?.generation == target.generation
+        let matchesActive = (insertion?.generation == target.generation && !insertionSettled)
             || mountedItems.pendingInsertion?.generation == target.generation
         guard matchesActive, height > 0, insertionNaturalHeight != height else { return }
         var transaction = Transaction()
@@ -1066,7 +1076,7 @@ struct ListsBrowsingView: View {
               animatedInsertionGeneration != token
         else { return }
         animatedInsertionGeneration = token
-        let animation = ListsInsertedRow.revealAnimation(reduceMotion: reduceMotion)
+        let animation = ListsInsertedRow.revealAnimation(reduceMotion: insertionSkipsHeightUnfold)
         withAnimation(animation, completionCriteria: .removed) {
             snapInsertionProgress = false
             insertionProgress = 1
@@ -1076,8 +1086,21 @@ struct ListsBrowsingView: View {
     }
 
     private func settleInsertion(generation token: UInt64) {
-        guard insertion?.generation == token else { return }
-        setInsertionWithoutAnimation(nil)
+        guard let current = insertion, current.generation == token else { return }
+        guard browsing.items.contains(where: { $0.id == current.id && ListsInsertedRow.isActiveField($0.kind) }) else {
+            setInsertionWithoutAnimation(nil)
+            return
+        }
+        insertionCleanupTask?.cancel()
+        insertionCleanupTask = nil
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            snapInsertionProgress = false
+            insertionProgress = 1
+            insertionSettled = true
+        }
     }
 
     private func clearInsertionImmediately() {
@@ -2818,6 +2841,16 @@ struct ListsInsertedRow: Equatable {
         let clampedNatural = max(0, naturalHeight)
         let clampedProgress = min(max(progress, 0), 1)
         return clampedNatural * (1 - clampedProgress)
+    }
+
+    /// Whether `kind` is an open inline name field (`.listField` or `.areaField`).
+    fileprivate static func isActiveField(_ kind: TaskViewList.Model.Browsing.Kind) -> Bool {
+        switch kind {
+        case .listField, .areaField:
+            true
+        case .list, .area, .areaRow:
+            false
+        }
     }
 
     /// Detects a newly created active-field item (`.listField` or `.areaField`) in `items` whose `id` was absent from

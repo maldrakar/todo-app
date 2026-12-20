@@ -1973,16 +1973,25 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
     let firstNewID = try #require(harness.model.browsing.renaming, "New list opened rename field")
     harness.layoutImmediate()
 
-    let spareOnFrame0 = try #require(geometry.frames[spare], "Spare missing on Frame 0")
-    #expect(
-        abs(spareOnFrame0.minY - spareBeforeInsert.minY) <= 2,
-        "interior New list skipped Frame 0 unfold: Spare jumped from \(spareBeforeInsert.minY) to \(spareOnFrame0.minY)"
-    )
     let frame0NewRow = try #require(geometry.frames[firstNewID], "newly inserted row reported no frame on Frame 0")
     #expect(
         frame0NewRow.height >= .size.target.minimum - 1,
         "newly inserted row under-reported its natural frame height on Frame 0: \(frame0NewRow.height)"
     )
+    let spareOnFrame0 = try #require(geometry.frames[spare], "Spare missing on Frame 0")
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        // `WestronUI`'s `.listRowAnimatesInsertion` reads SwiftUI's read-only `accessibilityReduceMotion`, so on hosts
+        // with OS Reduce Motion enabled (such as headless CI VMs) Frame 0 opens directly at full height.
+        #expect(
+            spareOnFrame0.minY >= spareBeforeInsert.minY + frame0NewRow.height - 2,
+            "OS Reduce Motion did not jump Frame 0 directly to full height: Spare at \(spareOnFrame0.minY) vs \(spareBeforeInsert.minY)"
+        )
+    } else {
+        #expect(
+            abs(spareOnFrame0.minY - spareBeforeInsert.minY) <= 2,
+            "interior New list skipped Frame 0 unfold: Spare jumped from \(spareBeforeInsert.minY) to \(spareOnFrame0.minY)"
+        )
+    }
     let fieldOnFrame0 = try #require(harness.textField(placeholder: "List name"), "field did not mount on Frame 0")
     let initialFieldIdentity = ObjectIdentifier(fieldOnFrame0)
 
