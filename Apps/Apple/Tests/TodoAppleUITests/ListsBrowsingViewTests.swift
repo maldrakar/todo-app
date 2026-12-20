@@ -208,6 +208,33 @@ private func inkedPixels(
     return inked
 }
 
+/// Total RGB channel deviation from the image's top-left ground pixel across `rows` and optional `columns`, used to
+/// measure continuous opacity/clip interpolation of pure SwiftUI strokes across live animation frames (#299).
+private func inkEnergy(in image: CGImage, rows: Range<Int>, columns: Range<Int>? = nil) -> Int {
+    let width = image.width
+    let height = image.height
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    bytes.withUnsafeMutableBytes { buffer in
+        let context = CGContext(
+            data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    let ground = Array(bytes[0..<3])
+    let xRange = (columns ?? 0..<width).clamped(to: 0..<width)
+    var energy = 0
+    for y in rows.clamped(to: 0..<height) {
+        for x in xRange {
+            let pixel = (y * width + x) * 4
+            energy += abs(Int(bytes[pixel]) - Int(ground[0]))
+                + abs(Int(bytes[pixel + 1]) - Int(ground[1]))
+                + abs(Int(bytes[pixel + 2]) - Int(ground[2]))
+        }
+    }
+    return energy
+}
+
 /// Mounting `ListsBrowsingView` over a 1,000-level deep unfolded chain lays out without stack recursion or crash
 /// (`docs/style.md`, "No recursion over data-shaped depth").
 @MainActor
@@ -776,6 +803,66 @@ extension TypingInAWindow {
     )
     #expect(reveal.renamingChanged(to: nil, viewport: keyboard, scrollVisibleHeight: 726) == .none)
     #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: nil) == .none)
+}
+
+/// On iOS (`defersInitialRevealForKeyboard: true`), opening a field from resting state (`nil -> newID`) defers
+/// `ScrollViewProxy.scrollTo` until `UIScrollView`'s insets shrink for the rising software keyboard — never snapping
+/// a newly created row onto the pre-keyboard bottom first and scrolling a second time afterwards — while still
+/// revealing immediately when switching between already-open fields with the keyboard up, and providing a one-shot
+/// hardware-keyboard fallback when no software keyboard rises (#299).
+@Test func listsRenamingRevealDefersInitialRevealForKeyboardWithFieldSwitchAndHardwareFallback() {
+    let first = ViewID()
+    let second = ViewID()
+    let full = CGSize(width: 402, height: 726)
+    let keyboard = CGSize(width: 402, height: 477)
+    var reveal = ListsRenamingReveal(defersInitialRevealForKeyboard: true)
+
+    // 1. nil -> first at resting height defers reveal until keyboard insets shrink.
+    #expect(reveal.renamingChanged(to: first, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.pendingInsetRevealID == first)
+    #expect(reveal.awaitsInitialKeyboardShrinkID == first)
+
+    // Pre-keyboard scrollHeightChanged at unchanged 726 must not prematurely snap.
+    #expect(reveal.scrollHeightChanged(to: 726, viewport: full, renaming: first) == .none)
+    #expect(reveal.awaitsInitialKeyboardShrinkID == first)
+
+    // SwiftUI viewport shrinking before UIScrollView insets catch up transitions to awaitingInsetCatchUp (no snap).
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: first, isWide: false, scrollVisibleHeight: 726)
+            == .none
+    )
+    #expect(reveal.pendingInsetRevealID == first)
+    #expect(reveal.awaitsInitialKeyboardShrinkID == nil)
+    // Fallback does not fire once a software keyboard shrink is already underway.
+    #expect(reveal.fallbackReveal(for: first, viewport: keyboard, scrollVisibleHeight: 726) == .none)
+
+    // Once UIScrollView insets shrink to 477, reveals ONCE cleanly.
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: first) == .reveal(first, height: 477))
+    #expect(reveal.pendingInsetRevealID == nil)
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: keyboard, renaming: first) == .none)
+    #expect(reveal.fallbackReveal(for: first, viewport: keyboard, scrollVisibleHeight: 477) == .none)
+
+    // 2. Switching directly from an already-revealed field (first -> second) with keyboard already up reveals at once.
+    #expect(reveal.renamingChanged(to: second, viewport: keyboard, scrollVisibleHeight: 477) == .reveal(second, height: 477))
+    #expect(reveal.pendingInsetRevealID == nil)
+
+    // 3. Closing and opening a new field when UIScrollView insets shrink BEFORE SwiftUI viewport updates: reveals once.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: first, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.scrollHeightChanged(to: 477, viewport: full, renaming: first) == .reveal(first, height: 477))
+    #expect(
+        reveal.viewportChanged(from: full, to: keyboard, renaming: first, isWide: false, scrollVisibleHeight: 477)
+            == .none,
+        "viewport catch-up must not double-fire reveal after inset shrink"
+    )
+
+    // 4. Hardware keyboard fallback: when no software keyboard shrinks the viewport, fallbackReveal reveals once.
+    #expect(reveal.renamingChanged(to: nil, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.renamingChanged(to: second, viewport: full, scrollVisibleHeight: 726) == .none)
+    #expect(reveal.awaitsInitialKeyboardShrinkID == second)
+    #expect(reveal.fallbackReveal(for: second, viewport: full, scrollVisibleHeight: 726) == .reveal(second, height: 726))
+    #expect(reveal.pendingInsetRevealID == nil)
+    #expect(reveal.fallbackReveal(for: second, viewport: full, scrollVisibleHeight: 726) == .none)
 }
 
 /// `ListsDisclosureCurtain` iteratively detects single-branch collapse and expand transitions, captures the outgoing
@@ -2096,6 +2183,114 @@ extension TypingInAWindow {
         "lower-row natural frame \(lowerRowFrame) was under-scrolled at y = \(lowerScroll.documentVisibleRect.minY) in the 350 pt shrunk viewport"
     )
 }
+
+/// Live multi-frame check (#299): inserting a new `.listField` or `.areaField` above a sibling under normal motion
+/// must interpolate intermediate row heights `0 < delta < fullHeight` across frames rather than snapping `0 -> full`
+/// in one frame because an outer `.transaction` or `treeAnimation` killed `.listRowAnimatesInsertion`.
+@Test func listsBrowsingViewInterpolatesInsertedListAndAreaHeightsAcrossLiveFrames() throws {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+
+    let store = try makeBrowsingStore()
+    let project = try store.createView(NewTaskView(title: "Project", color: .indigo, icon: "folder"))
+    _ = try store.createView(NewTaskView(title: "Core", parent: project, color: .blue, icon: "list"))
+    let spare = try store.createView(NewTaskView(title: "Spare", color: .orange, icon: "house"))
+
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .narrow, day: browsingDay, capabilities: browsingPhone
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsScreenScrollHarness(module: module, width: 392, height: 700, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let spareBeforeList = try #require(geometry.frames[spare], "Spare missing before list insert")
+    harness.send(.newListMenuItemChosen(in: project))
+    let newListID = try #require(harness.model.browsing.renaming, "New list did not open field")
+    harness.layoutImmediate()
+    let newListFrame = try #require(geometry.frames[newListID], "new list frame missing on Frame 0")
+
+    var listDeltas: [CGFloat] = []
+    for _ in 0..<45 {
+        harness.pump(0.016)
+        if let spareFrame = geometry.frames[spare] {
+            listDeltas.append(spareFrame.minY - spareBeforeList.minY)
+        }
+    }
+    let finalListDelta = listDeltas.last ?? 0
+    #expect(
+        finalListDelta >= newListFrame.height - 2,
+        "Spare did not reach full list height \(newListFrame.height): deltas=\(listDeltas)"
+    )
+    let listIntermediates = listDeltas.filter { $0 > 2 && $0 < finalListDelta - 2 }
+    #expect(
+        !listIntermediates.isEmpty,
+        "new list insertion snapped without intermediate heights (0 intermediate frames strictly between 2 and \(finalListDelta - 2)): \(listDeltas)"
+    )
+
+    harness.send(.titleFieldSubmitted)
+    for _ in 0..<6 {
+        harness.pump()
+    }
+
+    // Verify `.areaField` insertion also unfolds smoothly across live frames (measuring `WestronUI.Rule()` contrast
+    // clear of the leading `"AREA"` `NSTextField` so caret blink never adds noise).
+    harness.send(.newAreaMenuItemChosen)
+    let newAreaID = try #require(harness.model.browsing.renaming, "New area did not open field")
+    harness.layoutImmediate()
+    let newAreaFrame = try #require(geometry.frames[newAreaID], "new area frame missing on Frame 0")
+    #expect(
+        newAreaFrame.height >= .size.target.minimum - 1,
+        "new area under-reported its natural height on Frame 0: \(newAreaFrame.height)"
+    )
+    func sampleAreaRuleEnergy() throws -> Int {
+        let image = try #require(harness.snapshotImage(), "could not snapshot new area frame")
+        let scale = CGFloat(image.width) / 392
+        let rowMinY = Int(floor(newAreaFrame.minY * scale))
+        let rowMaxY = Int(ceil(newAreaFrame.maxY * scale))
+        let ruleMinX = Int(floor(140 * scale))
+        let ruleMaxX = Int(ceil(340 * scale))
+        return inkEnergy(in: image, rows: rowMinY..<rowMaxY, columns: ruleMinX..<ruleMaxX)
+    }
+
+    let areaFrame0Energy = try sampleAreaRuleEnergy()
+    var areaEnergies: [Int] = [areaFrame0Energy]
+    for _ in 0..<45 {
+        harness.pump(0.016)
+        areaEnergies.append(try sampleAreaRuleEnergy())
+    }
+    let finalAreaEnergy = areaEnergies.last ?? 0
+    #expect(finalAreaEnergy > 500, "new area Rule did not settle visibly: energies=\(areaEnergies)")
+    #expect(
+        areaFrame0Energy <= finalAreaEnergy / 10,
+        "new area skipped Frame 0 unfold: frame0=\(areaFrame0Energy) vs final=\(finalAreaEnergy)"
+    )
+    let areaIntermediates = areaEnergies.filter { $0 > finalAreaEnergy / 10 && $0 < finalAreaEnergy * 95 / 100 }
+    #expect(
+        !areaIntermediates.isEmpty,
+        "new area insertion snapped without intermediate reveal frames (0 samples strictly between 10% and 95% of \(finalAreaEnergy)): \(areaEnergies)"
+    )
+
+    harness.send(.titleFieldSubmitted)
+    for _ in 0..<6 {
+        harness.pump()
+    }
+
+    // Verify Reduce Motion skips intermediate heights and jumps immediately to full natural height.
+    let spareBeforeReduced = try #require(geometry.frames[spare], "Spare missing before Reduce Motion insert")
+    harness.setReduceMotion(true)
+    harness.pump()
+    harness.send(.newListMenuItemChosen(in: project))
+    let reducedID = try #require(harness.model.browsing.renaming)
+    harness.layoutImmediate()
+    let reducedFrame = try #require(geometry.frames[reducedID])
+    let spareReduced = try #require(geometry.frames[spare])
+    #expect(
+        spareReduced.minY >= spareBeforeReduced.minY + reducedFrame.height - 2,
+        "Reduce Motion did not start at full height immediately: \(spareBeforeReduced.minY) -> \(spareReduced.minY)"
+    )
+}
 }
 
 /// In edit mode on a wide tree (`contentWidth > viewport.width`), an area row pins its trailing grip inside the visible
@@ -2228,9 +2423,9 @@ extension TypingInAWindow {
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
-    func pump() {
+    func pump(_ duration: TimeInterval = 0.05) {
         window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        RunLoop.main.run(until: Date().addingTimeInterval(duration))
     }
 
     func isExpanded(of id: ViewID) -> Bool? {
