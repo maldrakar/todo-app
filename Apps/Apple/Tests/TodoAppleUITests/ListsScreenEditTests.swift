@@ -819,9 +819,9 @@ private struct LiveBrowsingHost: View {
     )
 }
 
-/// In a tree wider than the screen a list's grip is pinned in sight and its target follows it as the tree scrolls
-/// sideways, while an area's row, which pins nothing, keeps its grip at its far end: a press on its rule's bare line at
-/// the screen's end starts no drag.
+/// In a tree wider than the screen both a list's grip and an area row's grip stay pinned inside the visible viewport
+/// and follow horizontal scroll, while pressing on the row's body or the area rule's line left of the pinned grip
+/// starts no immediate drag (#295).
 @MainActor
 @Test func theGripsTargetFollowsPinnedAndUnpinnedGripsInATreeWiderThanTheScreen() throws {
     let (module, work, _, _, long) = try gripModule(
@@ -838,24 +838,38 @@ private struct LiveBrowsingHost: View {
     #expect(longRow.width > 392, "the long title did not widen the tree: \(longRow)")
     #expect(longGrip.maxX <= 392, "the long list's grip \(longGrip) is not pinned in sight of its row \(longRow)")
     #expect(hitsGrip(CGPoint(x: longGrip.midX, y: longGrip.midY), of: browsing, in: atStart))
-    #expect(workGrip.minX > 392, "Work's grip \(workGrip) is not at the far end of its row \(workRow)")
+    #expect(workGrip.maxX <= 392, "Work's grip \(workGrip) is not pinned in sight of its wide row \(workRow)")
     #expect(
-        !hitsGrip(CGPoint(x: 392 - 30, y: workRow.midY), of: browsing, in: atStart),
-        "the bare line of Work's rule at the screen's end starts the grip's drag"
+        abs(workGrip.midX - longGrip.midX) <= 1,
+        "Work's pinned grip \(workGrip) should align with list grip \(longGrip)"
     )
     #expect(hitsGrip(CGPoint(x: workGrip.midX, y: workGrip.midY), of: browsing, in: atStart))
+    #expect(
+        !hitsGrip(CGPoint(x: workGrip.minX - 40, y: workRow.midY), of: browsing, in: atStart),
+        "Work's rule line left of its pinned grip \(workGrip) starts the grip's drag"
+    )
 
     let scrolled = renderedGeometry(of: browsing, scrolledSideways: 100)
     #expect(abs(scrolled.sidewaysOffset - 100) <= 1, "the tree did not scroll sideways: \(scrolled.sidewaysOffset)")
     let pinned = try #require(scrolled.gripFrames(in: .leftToRight)[longID], "the long list reported its grip scrolled")
+    let scrolledWorkGrip = try #require(scrolled.gripFrames(in: .leftToRight)[work], "Work reported its grip scrolled")
     #expect(
         abs(pinned.midX - (longGrip.midX + scrolled.sidewaysOffset)) <= 1,
         "the long list's grip \(pinned) did not follow the scroll of \(scrolled.sidewaysOffset) from \(longGrip)"
     )
+    #expect(
+        abs(scrolledWorkGrip.midX - (workGrip.midX + scrolled.sidewaysOffset)) <= 1,
+        "Work's grip \(scrolledWorkGrip) did not follow the scroll of \(scrolled.sidewaysOffset) from \(workGrip)"
+    )
     #expect(hitsGrip(CGPoint(x: pinned.midX, y: pinned.midY), of: browsing, in: scrolled))
+    #expect(hitsGrip(CGPoint(x: scrolledWorkGrip.midX, y: scrolledWorkGrip.midY), of: browsing, in: scrolled))
     #expect(
         !hitsGrip(CGPoint(x: pinned.minX - 40, y: pinned.midY), of: browsing, in: scrolled),
         "the long list's title, left of its pinned grip \(pinned), starts the grip's drag"
+    )
+    #expect(
+        !hitsGrip(CGPoint(x: scrolledWorkGrip.minX - 40, y: scrolledWorkGrip.midY), of: browsing, in: scrolled),
+        "Work's rule line, left of its pinned grip \(scrolledWorkGrip), starts the grip's drag"
     )
 }
 
@@ -1188,9 +1202,9 @@ private struct LiveDragHostView: View {
         #expect(harness.sentActions.last == .rowDropped(home, after: projects, depth: 1))
     }
 
-    // 3. Horizontally scrolled wide tree: lifted list card aligns its trailing edge with the visible scrolled edge.
+    // 3. Horizontally scrolled wide tree: lifted list and area cards align their trailing edge with the visible scrolled edge.
     do {
-        let (wideModule, _, _, _, long) = try gripModule(
+        let (wideModule, work, _, _, long) = try gripModule(
             longTitle: "A list whose title runs far past the width of a phone's screen and on"
         )
         let longID = try #require(long)
@@ -1208,6 +1222,20 @@ private struct LiveDragHostView: View {
         #expect(
             card.maxX >= longGrip.maxX && card.maxX <= harness.geometry.sidewaysOffset + 392 + 1,
             "scrolled card trailing edge \(card.maxX) should match pinned viewport edge around \(harness.geometry.sidewaysOffset + 392)"
+        )
+        harness.driver.send(.cancelled)
+        settle()
+
+        let workFrame = try #require(harness.geometry.frames[work])
+        let workGrip = try #require(harness.geometry.gripFrames(in: .leftToRight)[work])
+        harness.driver.send(.began(CGPoint(x: workGrip.midX, y: workFrame.midY)))
+        settle()
+        let areaCard = try #require(harness.geometry.cardFrame)
+        #expect(abs(areaCard.minY - workFrame.minY) <= 1, "scrolled area card jumped vertically")
+        #expect(abs(areaCard.minX - workFrame.minX) <= 1, "scrolled area card leading edge jumped")
+        #expect(
+            areaCard.maxX >= workGrip.maxX && areaCard.maxX <= harness.geometry.sidewaysOffset + 392 + 1,
+            "scrolled area card trailing edge \(areaCard.maxX) should match pinned viewport edge around \(harness.geometry.sidewaysOffset + 392)"
         )
         harness.driver.send(.cancelled)
         settle()

@@ -236,7 +236,11 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
         "Area row reported a grip frame at x = 0 in edit mode"
     )
     #expect(inboxGripAtZero.maxX <= 392, "Inbox grip pinned within viewport at x = 0: \(inboxGripAtZero)")
-    #expect(areaGripAtZero.minX > 392, "Area grip remains unpinned at far end of wide row: \(areaGripAtZero)")
+    #expect(areaGripAtZero.maxX <= 392, "Area grip pinned within viewport at x = 0: \(areaGripAtZero)")
+    #expect(
+        abs(areaGripAtZero.midX - inboxGripAtZero.midX) <= 1,
+        "Area grip \(areaGripAtZero) should align with pinned Inbox grip \(inboxGripAtZero)"
+    )
 
     harness.probe.reset()
     for step in 1...20 {
@@ -282,6 +286,21 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
         minimumTarget: .size.target.minimum
     )
     #expect(!canDragRowBody, "row body left of pinned grip falsely started immediate drag at x = 200")
+
+    let areaGripAt200 = try #require(gripsAt200[areaID], "Area grip available at x = 200")
+    #expect(
+        abs(areaGripAt200.midX - (areaGripAtZero.midX + harness.geometry.sidewaysOffset)) <= 1,
+        "pinned Area grip \(areaGripAt200) did not follow sidewaysOffset \(harness.geometry.sidewaysOffset) from \(areaGripAtZero)"
+    )
+    let canDragPinnedAreaGrip = ListsBrowsingDrag.isInGripTarget(
+        CGPoint(x: areaGripAt200.midX, y: areaGripAt200.midY),
+        among: entries,
+        frames: harness.geometry.frames,
+        gripFrames: gripsAt200,
+        layoutDirection: .leftToRight,
+        minimumTarget: .size.target.minimum
+    )
+    #expect(canDragPinnedAreaGrip, "immediate grip drag failed at pinned area grip \(areaGripAt200) after scrolling to x = 200")
 
     // Deepest level-12 row also reports a valid pinned grip at x = 200.
     let deepestGripAt200 = try #require(gripsAt200[deepestID], "deepest level-12 row has a grip at x = 200")

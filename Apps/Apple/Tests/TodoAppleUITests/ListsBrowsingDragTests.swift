@@ -514,37 +514,134 @@ private struct Tree {
     #expect(swappedDownAt - swappedUpAt >= shortHeight / 2, "hysteresis deadband must be at least liftedHeight / 2")
 }
 
-/// An area lifts with every row up to the next area out of the drawn rows, lands only before another area or at the
-/// end, at depth 0, and stays where it was over the lists of another area or the root's.
-@Test func anAreaMovesItsBlockOnlyBeforeAnAreaOrToTheEnd() throws {
+/// An area lifts only its own divider row (leaving every list stationary), always stays at depth 0, and can land at
+/// the top, between any top-level (`depth == 0`) blocks, before another area, or at the end — never inside an expanded
+/// parent list's nested (`depth > 0`) children, treating each expanded folder as one vertical block with hysteresis.
+@Test func anAreaMovesOnlyItsDividerLineToAnyTopLevelBoundaryWithoutSplittingNestedBlocks() throws {
     let tree = Tree()
     let start = CGPoint(x: 100, y: y(2, lower: false))
     let lifted = try #require(tree.drag([.began(start)]).drag)
     #expect(lifted.isArea)
     #expect(
         lifted.drawn(tree.entries, among: tree.entries).map(\.id) == [
-            .row(tree.inbox), .row(tree.today), .slot, .row(tree.home), .row(tree.reading),
-        ]
+            .row(tree.inbox), .row(tree.today), .slot,
+            .row(tree.projects), .row(tree.design), .row(tree.tokens), .row(tree.mobile),
+            .row(tree.home), .row(tree.reading),
+        ],
+        "lifting an area removes only its divider row and leaves all list rows stationary"
     )
 
-    let toEnd = tree.drag([.began(start), .changed(CGPoint(x: 100 + indentStep, y: y(8, lower: true))), .ended])
+    // Drag up between root lists (Inbox and Today): lands at slot 1 (after Inbox), depth 0.
+    let betweenRootLists = tree.drag([
+        .began(start), .changed(CGPoint(x: 100 + indentStep * 2, y: y(1, lower: false))), .ended,
+    ])
+    #expect(betweenRootLists.drops == [.rowDropped(tree.work, after: tree.inbox, depth: 0)])
+
+    // Drag to the very top (above Inbox): lands at slot 0 (after: nil), depth 0.
+    let toTop = tree.drag([
+        .began(start), .changed(CGPoint(x: 100 + indentStep, y: -10)), .ended,
+    ])
+    #expect(toTop.drops == [.rowDropped(tree.work, after: nil, depth: 0)])
+
+    // Drag to the very end (below Reading): lands at slot == rest.count (after: Reading), depth 0.
+    let toEnd = tree.drag([
+        .began(start), .changed(CGPoint(x: 100 + indentStep, y: y(8, lower: true))), .ended,
+    ])
     #expect(toEnd.drops == [.rowDropped(tree.work, after: tree.reading, depth: 0)])
 
-    let amongLists = tree.drag([.began(start), .changed(CGPoint(x: 100, y: y(0, lower: true)))])
-    let stayed = try #require(amongLists.drag)
-    #expect(
-        stayed.drawn(tree.entries, among: tree.entries).map(\.id) == [
-            .row(tree.inbox), .row(tree.today), .slot, .row(tree.home), .row(tree.reading),
-        ],
-        "over the root's lists the area stays where it was"
-    )
-    #expect(stayed.depth == 0)
-
+    // Drag down then back before Home (another area): lands at slot 6 (after Mobile, before Home).
     let beforeHome = tree.drag([
         .began(start), .changed(CGPoint(x: 100, y: y(8, lower: true))),
         .changed(CGPoint(x: 100, y: y(7, lower: false))), .ended,
     ])
-    #expect(beforeHome.drops == [.rowDropped(tree.work, after: tree.today, depth: 0)])
+    #expect(beforeHome.drops == [.rowDropped(tree.work, after: tree.mobile, depth: 0)])
+
+    // Monotone downward and upward sweep across the expanded Projects block (4 rows: Projects[0], Design[1], Tokens[2],
+    // Mobile[1], height = 176 pt) using live re-laid-out frames: slot must NEVER land inside the nested children
+    // (slots 3, 4, or 5), must stay monotone without oscillation, and must preserve >= liftedHeight / 2 deadband.
+    let rest = tree.entries.filter { $0.id != tree.work }
+    func layout(for slot: Int) -> (frames: [ViewID: CGRect], slotFrame: CGRect) {
+        var yPos: CGFloat = 0
+        var rowFrames: [ViewID: CGRect] = [:]
+        var slotRect = CGRect.zero
+        for index in 0...rest.count {
+            if index == slot {
+                slotRect = CGRect(x: 0, y: yPos, width: 392, height: rowHeight)
+                yPos += rowHeight
+            }
+            if index < rest.count {
+                rowFrames[rest[index].id] = CGRect(x: 0, y: yPos, width: 392, height: rowHeight)
+                yPos += rowHeight
+            }
+        }
+        return (rowFrames, slotRect)
+    }
+
+    let initial = layout(for: 2)
+    var drag = try #require(
+        ListsBrowsingDrag.after(
+            .began(CGPoint(x: 100, y: initial.slotFrame.midY)), from: nil, among: tree.entries,
+            frames: frames(tree.entries), indent: indentStep
+        ).drag
+    )
+    #expect(drag.slot == 2)
+    var downwardSwapY: CGFloat?
+    var cursorY: CGFloat = initial.slotFrame.midY
+    while cursorY <= 360 {
+        let previousSlot = drag.slot
+        let current = layout(for: previousSlot)
+        drag = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: 100, y: cursorY)), from: drag, among: tree.entries,
+                frames: current.frames, slotFrame: current.slotFrame, indent: indentStep
+            ).drag
+        )
+        #expect(drag.depth == 0)
+        #expect(
+            drag.slot == rest.count || rest[drag.slot].depth == 0,
+            "area slot landed inside nested subtree at slot=\(drag.slot), y=\(cursorY)"
+        )
+        #expect(
+            drag.slot >= previousSlot,
+            "monotone downward sweep oscillated slot from \(previousSlot) to \(drag.slot) at y=\(cursorY)"
+        )
+        if previousSlot == 2 && drag.slot == 6 {
+            downwardSwapY = cursorY
+        }
+        cursorY += 1
+    }
+    let swappedDownAt = try #require(downwardSwapY, "downward sweep should jump cleanly from slot 2 to slot 6 across Projects block")
+
+    var upwardSwapY: CGFloat?
+    cursorY = 360
+    while cursorY >= 0 {
+        let previousSlot = drag.slot
+        let current = layout(for: previousSlot)
+        drag = try #require(
+            ListsBrowsingDrag.after(
+                .changed(CGPoint(x: 100, y: cursorY)), from: drag, among: tree.entries,
+                frames: current.frames, slotFrame: current.slotFrame, indent: indentStep
+            ).drag
+        )
+        #expect(drag.depth == 0)
+        #expect(
+            drag.slot == rest.count || rest[drag.slot].depth == 0,
+            "area slot landed inside nested subtree on upward sweep at slot=\(drag.slot), y=\(cursorY)"
+        )
+        #expect(
+            drag.slot <= previousSlot,
+            "monotone upward sweep oscillated slot from \(previousSlot) to \(drag.slot) at y=\(cursorY)"
+        )
+        if previousSlot == 6 && drag.slot == 2 {
+            upwardSwapY = cursorY
+        }
+        cursorY -= 1
+    }
+    let swappedUpAt = try #require(upwardSwapY, "upward sweep should jump cleanly from slot 6 to slot 2 across Projects block")
+    #expect(
+        swappedDownAt - swappedUpAt >= rowHeight / 2,
+        "expanded folder block deadband \(swappedDownAt - swappedUpAt) must be at least \(rowHeight / 2)"
+    )
 }
 
 /// What the drag reads of the model's rows: in edit mode a list's row at its level and an area's row at 0.
@@ -591,8 +688,8 @@ private struct Tree {
 
 /// The grip's immediate drag starts only on the grip as its row reported it, widened about its middle to at least the
 /// 44 pt target inside the row, clear of a branch's disclosure chevron on whichever side the layout direction puts it,
-/// under the title at the accessibility sizes, pinned in sight of a tree scrolled sideways or at the far end of a wide
-/// area row that pins nothing; never on the row's body, a row with no grip drawn, or a gap (#275).
+/// under the title at the accessibility sizes, or pinned in sight of a tree scrolled sideways; never on the row's body,
+/// a row with no grip drawn, or a gap (#275).
 @Test func gripHitTargetFollowsTheReportedGripAndRejectsTheRowsBody() {
     let tree = Tree()
     var entries = tree.entries

@@ -54,6 +54,7 @@ struct ListsBrowsingView: View {
     @ScaledMetric(relativeTo: .body) private var areaPaddingVertical: CGFloat = .space75
     @State private var viewport = CGSize.zero
     @State private var naturalRowWidths: [TaskViewList.Model.Browsing.Item.ID: CGFloat] = [:]
+    @State private var pinnedGripWidth: CGFloat = 0
 
     /// Active clipped subtree curtain for a single expanding or collapsing branch (#289).
     @State private var curtain: ListsDisclosureCurtain?
@@ -469,6 +470,13 @@ struct ListsBrowsingView: View {
         let contentWidth = widens ? max(viewport.width, widestRow) : viewport.width
         // A row's width where the tree is as wide as the screen, inside the tree's own padding.
         let screenRowWidth = viewport.width > 0 ? viewport.width - .space100 - .space100 : nil
+        let treeRowWidth = contentWidth > 0 ? max(0, contentWidth - .space100 - .space100) : nil
+        let gripWidth = pinnedGripWidth > 0 ? pinnedGripWidth : CGFloat.space200
+        let cellSection = spacing.disclosureCellWidth > 0 ? spacing.trailingGap + spacing.disclosureCellWidth : 0
+        let areaTrailingWidth = spacing.trailingGap + gripWidth + cellSection + spacing.padding
+        let areaRuleWidth = widens
+            ? treeRowWidth.map { max(0, $0 - spacing.padding - areaTrailingWidth) }
+            : nil
         let entries = ListsBrowsingDrag.entries(of: browsing.items)
         let drawn: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] =
             if let drag {
@@ -480,18 +488,23 @@ struct ListsBrowsingView: View {
             }
         let followerIDs = ListsDisclosureCurtain.followerRowIDs(in: drawn)
         let activeInsertion = resolvedInsertion(for: browsing.items)
-        var pinnedGrips: [ViewID: Int] = [:]
+        var pinnedGrips: [ViewID: ListsBrowsingDrag.Geometry.PinnedGrip] = [:]
         if widens {
             for entry in drawn {
                 switch entry {
                 case .row(let item):
-                    if case .list(let list) = item.kind, list.showsGrip {
-                        pinnedGrips[item.id] = list.level
+                    switch item.kind {
+                    case .list(let list) where list.showsGrip:
+                        pinnedGrips[item.id] = .init(level: list.level, hasLeading: true)
+                    case .areaRow:
+                        pinnedGrips[item.id] = .init(level: 0, hasLeading: false)
+                    case .list, .area, .listField, .areaField:
+                        break
                     }
                 case .curtain(_, let curtainItems, let isExpanding) where isExpanding:
                     for child in curtainItems {
                         if case .list(let list) = child.kind, list.showsGrip {
-                            pinnedGrips[child.id] = list.level
+                            pinnedGrips[child.id] = .init(level: list.level, hasLeading: true)
                         }
                     }
                 case .curtain, .slot:
@@ -515,6 +528,7 @@ struct ListsBrowsingView: View {
                     item,
                     widens: widens,
                     screenRowWidth: screenRowWidth,
+                    areaRuleWidth: areaRuleWidth,
                     spacing: spacing,
                     isOutgoing: false,
                     isInsertedField: isInsertedRow
@@ -582,6 +596,7 @@ struct ListsBrowsingView: View {
                             child,
                             widens: widens,
                             screenRowWidth: screenRowWidth,
+                            areaRuleWidth: areaRuleWidth,
                             spacing: spacing,
                             isOutgoing: !isExpanding,
                             isInsertedField: false
@@ -666,6 +681,9 @@ struct ListsBrowsingView: View {
                         .textRole(.body.regular)
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { [geometry] size in
                             geometry.pinnedGripSize = size
+                            if pinnedGripWidth != size.width {
+                                pinnedGripWidth = size.width
+                            }
                         }
                 }
                 .hidden()
@@ -757,6 +775,7 @@ struct ListsBrowsingView: View {
         _ item: TaskViewList.Model.Browsing.Item,
         widens: Bool,
         screenRowWidth: CGFloat?,
+        areaRuleWidth: CGFloat?,
         spacing: ListsRowSpacing,
         isOutgoing: Bool,
         isInsertedField: Bool
@@ -767,6 +786,7 @@ struct ListsBrowsingView: View {
                 id: item.id,
                 kind: area,
                 screenRowWidth: screenRowWidth,
+                areaRuleWidth: areaRuleWidth,
                 areaPaddingVertical: areaPaddingVertical,
                 spacing: spacing,
                 isDragging: drag != nil,
@@ -1185,7 +1205,6 @@ struct ListsBrowsingView: View {
     @ViewBuilder private func card(contentWidth: CGFloat, spacing: ListsRowSpacing) -> some View {
         if let active = activeCard {
             let effectiveWidth = contentWidth > 0 ? contentWidth : viewport.width
-            let treeRowWidth = max(0, effectiveWidth - .space100 - .space100)
             let leading = active.isArea ? CGFloat.space100 : CGFloat.space100 + CGFloat(active.depth) * spacing.indent
             let trailing = min(effectiveWidth - .space100, active.sidewaysOffset + viewport.width)
             let maxCardWidth = max(0, effectiveWidth - .space100 - leading)
@@ -1193,9 +1212,7 @@ struct ListsBrowsingView: View {
                 maxCardWidth,
                 .size.target.minimum + .size.target.minimum + .size.target.minimum + spacing.padding + spacing.padding
             )
-            let cardWidth = active.isArea
-                ? treeRowWidth
-                : min(maxCardWidth, max(minCardWidth, trailing - leading))
+            let cardWidth = min(maxCardWidth, max(minCardWidth, trailing - leading))
             let visualDx = layoutDirection == .rightToLeft ? -active.dx : active.dx
             ListsDragCard(kind: active.kind, isHighlighted: active.isHighlighted)
                 .frame(width: cardWidth, alignment: .leading)
@@ -2181,6 +2198,7 @@ private struct ListsBrowsingAreaItem: View {
     private let id: ViewID
     private let kind: Kind
     private let screenRowWidth: CGFloat?
+    private let areaRuleWidth: CGFloat?
     private let areaPaddingVertical: CGFloat
     private let spacing: ListsRowSpacing
     private let isDragging: Bool
@@ -2189,6 +2207,7 @@ private struct ListsBrowsingAreaItem: View {
     private let geometry: ListsBrowsingDrag.Geometry
     private let send: (TaskViewList.UserAction) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.listsScrollProbe) private var scrollProbe
     @State private var isExitPoseActive: Bool
 
@@ -2196,6 +2215,7 @@ private struct ListsBrowsingAreaItem: View {
         id: ViewID,
         kind: Kind,
         screenRowWidth: CGFloat?,
+        areaRuleWidth: CGFloat?,
         areaPaddingVertical: CGFloat,
         spacing: ListsRowSpacing,
         isDragging: Bool,
@@ -2207,6 +2227,7 @@ private struct ListsBrowsingAreaItem: View {
         self.id = id
         self.kind = kind
         self.screenRowWidth = screenRowWidth
+        self.areaRuleWidth = areaRuleWidth
         self.areaPaddingVertical = areaPaddingVertical
         self.spacing = spacing
         self.isDragging = isDragging
@@ -2259,24 +2280,30 @@ private struct ListsBrowsingAreaItem: View {
         .modifier(BrowsingContextMenu(menu: rule.menu, send: send))
     }
 
-    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, the decorative grip
-    /// at its end. The row lays its title out across its width, as the browsing tree's area rule spans the tree, and
-    /// does not pin its end: a pinned row gives its title the title's own width, which draws the rule's line as a
-    /// stub.
+    /// An area's row in edit mode: a pressable `ListRow` whose title is the area's labelled `Rule`, inheriting the
+    /// tree's `.listRowPinsTrailing()` so the trailing grip stays visible and hit-testable inside the viewport when
+    /// deep lists widen the scroll content. Below accessibility sizes, `areaRuleWidth` gives `Rule` an explicit ideal
+    /// width spanning the row up to the trailing cluster so `ListRow`'s horizontal `fixedSize` measurement never
+    /// collapses the rule line into a short stub.
     private func areaRow(_ row: TaskViewList.Model.Browsing.AreaRow) -> some View {
         WestronUI.ListRow(level: 0, action: {
             guard !isDragging else { return }
             send(row.selectAction)
         }) {
             WestronUI.Rule(row.label)
+                .frame(idealWidth: areaRuleWidth, maxWidth: .infinity, alignment: .leading)
         } trailing: {
             WestronUI.Icon(.grip)
                 .foregroundStyle(.icon.tertiary)
                 .opacity(isExitPoseActive ? 0 : 1)
                 .animation(.fade, value: isExitPoseActive)
-                .reportsGripFrame(of: id, in: treeSpace, to: geometry, enabled: reportsGeometry)
+                .reportsGripFrame(
+                    of: id,
+                    in: treeSpace,
+                    to: geometry,
+                    enabled: reportsGeometry && dynamicTypeSize.isAccessibilitySize
+                )
         }
-        .listRowPinsTrailing(false)
     }
 }
 

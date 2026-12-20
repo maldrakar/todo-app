@@ -16,14 +16,15 @@ import UIKit
 /// `after(_:from:among:frames:indent:)`, which knows no platform, so that the drag is tested on the host
 /// (`ListsDragTests`).
 ///
-/// The lifted block is a list with the rows after it that are deeper than it, or an area's line with every row up to
-/// the next line, so that the slot is offered among the rows the drop would land among. A list's slot goes where the
-/// finger is and its depth follows the finger's sideways travel, a level per step of the tree's indent, which the
-/// model's look of the drag gives (`DragStyle`), bounded as the spike bounded it: no shallower than the row after the
-/// slot, or 0 at the end, and no deeper than one past the row before it, or 0 when there is none or it is an area's
-/// line, where a list goes into that area. An area's slot stands only where spec section 7 lets an area stand, right
-/// before another line, the first one included, or at the end of the tree, always at depth 0, and never among an
-/// area's lists or above the root's: elsewhere it stays where it was (the controller's ruling on #148).
+/// The lifted block is a list with the rows after it that are deeper than it, or an area's line alone (leaving all
+/// lists stationary where they stand), so that the slot is offered among the rows the drop would land among. A list's
+/// slot goes where the finger is and its depth follows the finger's sideways travel, a level per step of the tree's
+/// indent, which the model's look of the drag gives (`DragStyle`), bounded as the spike bounded it: no shallower than
+/// the row after the slot, or 0 at the end, and no deeper than one past the row before it, or 0 when there is none or
+/// it is an area's line, where a list goes into that area. An area's slot stands at any top-level (`depth == 0`)
+/// boundary — the start, the end, or between any top-level blocks — always at depth 0, treating each top-level row
+/// together with its nested (`depth > 0`) descendants as one vertical block so the indicator never lands inside nested
+/// sublists (Lists screen spec, section 7).
 ///
 /// It is the tree's, which the phone's screen and the wide window's sidebar both draw (`ListsTree`): the iPad's sidebar
 /// drags with the phone's long press, and the Mac's with the pointer (Lists screen spec, section 8). The drag is the
@@ -112,18 +113,70 @@ struct ListsDrag {
         depth = liftedDepth
     }
 
+    /// One contiguous top-level (`depth == 0`) block among stationary rows: the `depth == 0` row and every visible
+    /// `depth > 0` descendant under it, with the vertical union of their reported frames.
+    struct TopLevelBlock {
+        let range: Range<Int>
+        let minY: CGFloat
+        let maxY: CGFloat
+
+        var height: CGFloat { maxY - minY }
+        var midY: CGFloat { (minY + maxY) / 2 }
+    }
+
+    /// Partitions stationary rows into contiguous `depth == 0` blocks whose frames were reported, in visual order.
+    static func topLevelBlocks<Row>(
+        in rows: [Row], depth: (Row) -> Int, frame: (Row) -> CGRect?
+    ) -> [TopLevelBlock] {
+        var blocks: [TopLevelBlock] = []
+        var start = 0
+        while start < rows.count {
+            var end = start + 1
+            while end < rows.count, depth(rows[end]) > 0 {
+                end += 1
+            }
+            var minY: CGFloat?
+            var maxY: CGFloat?
+            for index in start..<end {
+                if let rect = frame(rows[index]) {
+                    minY = minY.map { min($0, rect.minY) } ?? rect.minY
+                    maxY = maxY.map { max($0, rect.maxY) } ?? rect.maxY
+                }
+            }
+            if let minY, let maxY {
+                blocks.append(TopLevelBlock(range: start..<end, minY: minY, maxY: maxY))
+            }
+            start = end
+        }
+        return blocks
+    }
+
     /// The drag once the finger is at the point. Over the slot the slot stays, so that it does not flicker under the
     /// finger, the slot being taller than a row; over a row it goes before that row in the row's upper half and after
-    /// it in the lower; above the first row it goes to the top, and below the last to the end. The rule reads the
-    /// frames the rows reported and counts no rows, so it holds in a lazy stack too (spike #145).
+    /// it in the lower (for an area line, treating each `depth == 0` row together with its nested `depth > 0`
+    /// descendants as one vertical block so the slot never lands inside nested sublists); above the first row it goes
+    /// to the top, and below the last to the end. The rule reads the frames the rows reported and counts no rows, so it
+    /// holds in a lazy stack too (spike #145).
     private func moved(
         to point: CGPoint, among items: [ListsTreeItem], frames: [ListsTreeItem.ID: CGRect], indent: IndentStyle
     ) -> ListsDrag {
         let rest = Self.rest(of: items, without: id)
-        let previous = min(slot, rest.count)
+        var previous = min(slot, rest.count)
+        if isAreaLine, rest.indices.contains(previous), rest[previous].depth > 0 {
+            previous = rest[..<previous].lastIndex(where: { $0.depth == 0 }) ?? 0
+        }
         var slot = previous
         if let frame = frames[.slot], frame.minY <= point.y, point.y < frame.maxY {
             // Over the slot, it stays.
+        } else if isAreaLine {
+            let blocks = Self.topLevelBlocks(in: rest, depth: \.depth, frame: { frames[$0.id] })
+            if let block = blocks.first(where: { $0.minY <= point.y && point.y < $0.maxY }) {
+                slot = point.y < block.midY ? block.range.lowerBound : block.range.upperBound
+            } else if let first = blocks.first, first.range.lowerBound == 0, point.y < first.minY {
+                slot = 0
+            } else if let last = blocks.last, last.range.upperBound == rest.count, point.y >= last.maxY {
+                slot = rest.count
+            }
         } else if let index = rest.firstIndex(where: { item in
             frames[item.id].map { $0.minY <= point.y && point.y < $0.maxY } ?? false
         }), let frame = frames[rest[index].id] {
@@ -133,7 +186,6 @@ struct ListsDrag {
         } else if let last = rest.last, let frame = frames[last.id], point.y >= frame.maxY {
             slot = rest.count
         }
-        if isAreaLine, rest.indices.contains(slot), !rest[slot].isAreaLine { slot = previous }
         var moved = self
         moved.location = point
         moved.slot = slot
@@ -157,13 +209,18 @@ struct ListsDrag {
         return .rowDropped(id, after: slot > 0 ? rest[slot - 1].rowID : nil, depth: depth)
     }
 
-    /// The items left in place while the row's block is lifted. A row no longer there, gone by a peer's change in the
-    /// middle of the drag, lifts nothing, and its drop names a row the module does not draw, which moves nothing.
+    /// The items left in place while the row's block is lifted: a list lifts with every row after it deeper than it,
+    /// while an area line lifts alone so every list stays stationary where it stood. A row no longer there, gone by a
+    /// peer's change in the middle of the drag, lifts nothing, and its drop names a row the module does not draw, which
+    /// moves nothing.
     private static func rest(of items: [ListsTreeItem], without id: ViewID) -> [ListsTreeItem] {
         guard let start = items.firstIndex(where: { $0.rowID == id }) else { return items }
         let lifted = items[start]
+        if lifted.isAreaLine {
+            return Array(items[..<start] + items[(start + 1)...])
+        }
         let end = items[(start + 1)...].firstIndex { item in
-            item.isAreaLine || (!lifted.isAreaLine && item.depth <= lifted.depth)
+            item.isAreaLine || item.depth <= lifted.depth
         } ?? items.endIndex
         return Array(items[..<start] + items[end...])
     }
