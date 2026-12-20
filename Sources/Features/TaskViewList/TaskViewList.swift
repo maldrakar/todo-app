@@ -899,11 +899,6 @@ public final class TaskViewList: Routable {
             let shown = self.shown
             // A rename on a row a fold hides has no field drawn, so the model names no row for it.
             let renaming = rename.flatMap { rename in shown.rows.contains { $0.id == rename.id } ? rename.id : nil }
-            let drawn = TaskViewList.drawnRows(
-                shown.rows, in: width, isEditing: isEditing, counts: counts, collapsedViews: collapsedViews,
-                highlighted: shown.highlighted, rename: rename.map { ($0.id, $0.draft) },
-                opensWindowsBeside: capabilities.opensWindowsBeside
-            )
             // The refusal of an empty name stands under the list's field that refused it; any other sentence stays
             // on the status line.
             let browsing = TaskViewList.browsing(
@@ -913,10 +908,9 @@ public final class TaskViewList: Routable {
                 refusal: problem == Problem.emptyTitle.sentence ? problem : nil
             )
             return Model(
-                rows: drawn, renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,
-                bar: TaskViewList.bar(isEditing: isEditing, hasEditMode: capabilities.hasEditMode, in: width),
+                renaming: renaming, treeTakesKeysBack: treeTakesKeysBack, isEditing: isEditing,
                 addMenu: TaskViewList.addMenu(hasEditMode: capabilities.hasEditMode),
-                drag: TaskViewList.drag(in: width), confirmation: confirmation, problem: problem, browsing: browsing
+                confirmation: confirmation, problem: problem, browsing: browsing
             )
         }
 

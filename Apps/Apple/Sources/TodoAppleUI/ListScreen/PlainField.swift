@@ -105,6 +105,65 @@ struct PlainField<Action: Equatable & Sendable>: View {
     }
 }
 
+extension View {
+    /// A field that selects what it holds as it first takes the focus where its model says so (`TextFieldModel`), so
+    /// that a list's name, "New list" or the one a rename opens on, is replaced as a name is typed (`Phone.dc.html`, the
+    /// name inputs' `selectAll`; #192).
+    func selectsAllOnFocus<Action>(_ field: TextFieldModel<Action>) -> some View {
+        selectsAllOnFocus(field.selectsAllOnFocus)
+    }
+
+    /// A field that selects what it holds as it first takes the focus where `selects` says so, as the Lists screen's
+    /// westron name fields do (#270), whose model says it in westron's vocabulary rather than a `TextFieldModel`.
+    func selectsAllOnFocus(_ selects: Bool) -> some View {
+        modifier(SelectingAllOnFocus(selects: selects))
+    }
+
+    /// A field in its model's look (`TextFieldModel`): its text in the model's font and colour, or the colour given, as
+    /// a task's title has while its row leaves (`TaskLeavingStyle`), `padding` in from either end, at least `height`
+    /// high, more for a field that grows down as it is typed in, on its background rounded by `cornerRadius`, with the
+    /// ring along that edge.
+    func fieldLook<Action>(_ field: TextFieldModel<Action>, color: DesignSystem.Color? = nil) -> some View {
+        font(Font(field.style.font))
+            .foregroundStyle(Color(color ?? field.style.color))
+            .padding(.horizontal, field.style.padding)
+            .frame(minHeight: field.style.height)
+            .background(Color(field.style.background), in: .rect(cornerRadius: field.style.cornerRadius))
+            .overlay { RoundedRectangle(cornerRadius: field.style.cornerRadius).stroke(field.style.ring) }
+    }
+}
+
+/// What `selectsAllOnFocus(_:)` does. SwiftUI can select a field's text from iOS 18 and the app runs on 17, so the
+/// selection is UIKit's, and on the next turn, since a field beginning to edit sets its own caret after this. The Mac's
+/// field selects its text as it takes the focus, so there it adds nothing.
+private struct SelectingAllOnFocus: ViewModifier {
+    let selects: Bool
+
+    #if os(iOS)
+    /// Whether the field has selected its text on taking the focus, which it does once.
+    @State private var hasSelectedAll = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+                guard selects, !hasSelectedAll, let field = note.object as? UITextField else { return }
+                hasSelectedAll = true
+                DispatchQueue.main.async {
+                    guard field.isFirstResponder else { return }
+                    field.selectedTextRange = field.textRange(
+                        from: field.beginningOfDocument,
+                        to: field.endOfDocument
+                    )
+                }
+            }
+        #else
+        content
+        #endif
+    }
+}
+
 /// What a field shows while what it sent up comes back to it late: what is typed stands at once, and a text of the
 /// model's that this field sent is an echo of what it has moved on from, while any other is the module's own and
 /// stands, the next subtask's empty field after Return, a title the store kept trimmed or another device's change. A

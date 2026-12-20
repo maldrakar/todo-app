@@ -225,6 +225,12 @@ private struct ListsNameField: View {
     /// What the field shows while what it sent up comes back to it late (`TypedText`; #250).
     @State private var typed: TypedText
 
+    #if os(macOS)
+    /// Incremented whenever the field stays open after losing focus (empty name refused) so `MacFocusAnchor` restores
+    /// AppKit first-responder status reliably even in non-key headless windows (#248, #301).
+    @State private var refocusGeneration: UInt64 = 0
+    #endif
+
     init(
         _ field: TaskViewList.Model.Browsing.Field,
         variant: TextFieldVariant,
@@ -249,7 +255,7 @@ private struct ListsNameField: View {
         .accessibilityLabel(field.accessibilityLabel)
         .focused($isFocused)
         #if os(macOS)
-        .background { InitialMacFocusAnchor(isOpen: isOpen) }
+        .background { MacFocusAnchor(isOpen: isOpen, refocusGeneration: refocusGeneration) }
         #endif
         .onSubmit {
             send(field.submitted)
@@ -273,7 +279,12 @@ private struct ListsNameField: View {
             // takes it back (#248).
             var transaction = Transaction()
             transaction.addAnimationCompletion {
-                if isOpen { isFocused = true }
+                if isOpen {
+                    isFocused = true
+                    #if os(macOS)
+                    refocusGeneration += 1
+                    #endif
+                }
             }
             withTransaction(transaction) { send(field.lostFocus) }
             typed.settled()
@@ -285,13 +296,16 @@ private struct ListsNameField: View {
 }
 
 #if os(macOS)
-/// One-time initial-focus fallback for `ListsNameField` on macOS: when a newly inserted field mounts inside an
-/// `NSWindow` during Frame-0 insertion layout (including off-screen headless windows), SwiftUI's one-shot
-/// `.onAppear { isFocused = true }` can be dropped before the underlying `NSTextField` is ready. Once this anchor
-/// observes that its sibling `NSTextField` has become first responder (either via SwiftUI or via this fallback), it
-/// never touches `firstResponder` again, and it never steals focus from another control.
-private struct InitialMacFocusAnchor: NSViewRepresentable {
+/// Initial-focus and refused-name refocus helper for `ListsNameField` on macOS: when a newly inserted field mounts
+/// inside an `NSWindow` during Frame-0 insertion layout (including off-screen headless windows), SwiftUI's one-shot
+/// `.onAppear { isFocused = true }` can be dropped before the underlying `NSTextField` is ready; and when a field
+/// stays open after losing focus because an empty name was refused, SwiftUI's `isFocused = true` can fail to reclaim
+/// AppKit first responder while `WestronUI`'s framed field finishes resigning (#248, #301). Initial focus runs once
+/// and never steals focus from another control; explicit refocus runs only when `refocusGeneration` advances while
+/// `isOpen` remains true.
+private struct MacFocusAnchor: NSViewRepresentable {
     let isOpen: Bool
+    let refocusGeneration: UInt64
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -306,6 +320,7 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
         if isOpen {
             if nsView.window != nil {
                 context.coordinator.ensureInitialFocusIfNeeded(from: nsView)
+                context.coordinator.refocusIfNeeded(generation: refocusGeneration, from: nsView)
             }
         } else {
             context.coordinator.cancelPending()
@@ -335,8 +350,10 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
     final class Coordinator {
         var isOpen = true
         private var hasAcquiredInitialFocus = false
+        private var handledRefocusGeneration: UInt64 = 0
         private var isDismantled = false
         private var pendingFocusWork: DispatchWorkItem?
+        private var pendingRefocusWork: DispatchWorkItem?
 
         func scheduleAsyncFocusCheck(from anchorView: NSView) {
             cancelPending()
@@ -354,11 +371,38 @@ private struct InitialMacFocusAnchor: NSViewRepresentable {
         func cancelPending() {
             pendingFocusWork?.cancel()
             pendingFocusWork = nil
+            pendingRefocusWork?.cancel()
+            pendingRefocusWork = nil
         }
 
         func dismantle() {
             isDismantled = true
             cancelPending()
+        }
+
+        func refocusIfNeeded(generation: UInt64, from anchorView: NSView) {
+            guard !isDismantled, isOpen, generation > handledRefocusGeneration else { return }
+            handledRefocusGeneration = generation
+            restoreFocus(from: anchorView)
+            pendingRefocusWork?.cancel()
+            let work = DispatchWorkItem { [weak self, weak anchorView] in
+                MainActor.assumeIsolated {
+                    guard let self, let anchorView else { return }
+                    self.restoreFocus(from: anchorView)
+                }
+            }
+            pendingRefocusWork = work
+            DispatchQueue.main.async(execute: work)
+        }
+
+        private func restoreFocus(from anchorView: NSView) {
+            guard !isDismantled, isOpen, let window = anchorView.window else { return }
+            guard let textField = findEditableTextField(from: anchorView) else { return }
+            guard textField.window === window, !textField.isHiddenOrHasHiddenAncestor else { return }
+            if (window.firstResponder as? NSText)?.delegate === textField {
+                return
+            }
+            _ = window.makeFirstResponder(textField)
         }
 
         func ensureInitialFocusIfNeeded(from anchorView: NSView) {

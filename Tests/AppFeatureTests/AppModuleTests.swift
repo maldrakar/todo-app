@@ -30,31 +30,29 @@ private func sidebarOn(
     ).model
 }
 
-/// What a sidebar's row is called on screen, read over its kind as a view reads it: a list's title, and an area's
-/// label, nil for an unnamed area's line.
-private func title(of row: TaskViewList.Model.Row) -> String? {
-    switch row.kind {
-    case .area(let line): line.label?.text
-    case .list(let list): list.title.text
+/// What a sidebar's item is called on screen: a list's title, and an area's label, nil for an unnamed area's rule or
+/// an open field.
+private func title(of item: TaskViewList.Model.Browsing.Item) -> String? {
+    switch item.kind {
+    case .area(let rule): rule.label
+    case .areaRow(let row): row.label
+    case .list(let list): list.title
+    case .areaField, .listField: nil
     }
 }
 
-/// Whether a sidebar's row carries the highlight, read over its kind as a view drawing row by row reads it, a list's
-/// row on the highlight's colour, the fill colour in a narrow window and the selection in a wide one: an area's line
-/// never does.
-private func isHighlighted(_ row: TaskViewList.Model.Row) -> Bool {
-    switch row.kind {
-    case .area: false
-    case .list(let list): list.style.background == .fill || list.style.background == .selection
-    }
+/// Whether a sidebar's item carries the highlight: an area never does.
+private func isHighlighted(_ item: TaskViewList.Model.Browsing.Item) -> Bool {
+    if case .list(let list) = item.kind { return list.isSelected }
+    return false
 }
 
-/// The text of the field open on a sidebar's row, its draft, and nil on a row with no field open, read over its kind
-/// as a view reads it.
-private func draft(of row: TaskViewList.Model.Row) -> String? {
-    switch row.kind {
-    case .area(let line): line.field?.text
-    case .list(let list): list.field?.text
+/// The text of the field open on a sidebar's item, its draft, and nil on an item with no field open.
+private func draft(of item: TaskViewList.Model.Browsing.Item) -> String? {
+    switch item.kind {
+    case .areaField(let field): field.text
+    case .listField(let list): list.field.text
+    case .area, .areaRow, .list: nil
     }
 }
 
@@ -151,7 +149,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     let store = try makeStore()
     try store.delete(view: inbox)
     let app = try AppModule(store: store, width: .wide, day: testDay, capabilities: iPhone)
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty)
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty)
     #expect(app.model.taskViewList.problem == nil)
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
     #expect(try standing(in: app).isEmpty)
@@ -198,8 +196,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
         store: store, route: try Route(path: "/view/\(gone.view)"), width: .wide, day: testDay, capabilities: iPhone
     )
     #expect(app.send(.created) == nil)
-    #expect(app.model.taskViewList.rows == (try sidebarOn(gone.view, in: store, width: .wide)).rows, "the views, none highlighted")
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty)
+    #expect(app.model.taskViewList.browsing.items == (try sidebarOn(gone.view, in: store, width: .wide)).browsing.items, "the views, none highlighted")
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty)
     #expect(app.model.taskViewList.problem == "The list could not be opened.")
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
     #expect(app.route == .default)
@@ -247,8 +245,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(app.send(.action(.wentBack(to: []))) == nil)
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
     #expect(try standing(in: app).isEmpty)
-    #expect(app.model.taskViewList.rows.map(\.id) == (try sidebarOn(inbox, in: store, width: .narrow)).rows.map(\.id))
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty)
+    #expect(app.model.taskViewList.browsing.items.map(\.id) == (try sidebarOn(inbox, in: store, width: .narrow)).browsing.items.map(\.id))
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty)
     #expect(app.model.taskViewList.problem == nil)
     #expect(app.route.path == "/")
     let relaunched = try AppModule(
@@ -274,7 +272,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(app.route.path == "/view/\(parent)")
     #expect(app.send(.action(.screen(path[0], .list(.backButtonTapped)))) == nil)
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty)
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty)
     #expect(app.route.path == "/")
 }
 
@@ -292,7 +290,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(app.send(.action(.wentBack(to: []))) == nil)
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
     #expect(app.model.screens.isEmpty)
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty)
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty)
     #expect(app.route.path == "/")
 }
 
@@ -455,7 +453,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(narrowed.send(.action(.wentBack(to: []))) == nil)
     #expect(backToTheViews.send(.action(.wentBack(to: []))) == nil)
     #expect(narrowed.model.layout == .narrow(path: []), "the list and the task closed")
-    #expect(narrowed.model.taskViewList.rows.filter(isHighlighted).isEmpty, "and the highlight with them")
+    #expect(narrowed.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty, "and the highlight with them")
     #expect(narrowed.model == backToTheViews.model)
     #expect(narrowed.route == backToTheViews.route)
     #expect(narrowed.route.path == "/")
@@ -487,32 +485,6 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
         #expect(app.model == model)
         #expect(app.route == route)
     }
-}
-
-/// The window's width reaches the sidebar as well as the layout: a root made narrow draws the phone's tiles, 30 pt at
-/// the root's depth, and told the window widened, the sidebar's, 22 pt there, the rows otherwise those a sidebar made
-/// wide has (Lists screen spec, sections 8 and 9).
-@Test func theSidebarsTilesFollowTheWindowsWidth() throws {
-    let store = try makeStore()
-    let app = try AppModule(store: store, width: .narrow, day: testDay, capabilities: iPhone)
-    let inboxTile = { (model: TaskViewList.Model) -> TileModel? in
-        guard case .list(let row)? = model.rows.first(where: { $0.id == inbox })?.kind else { return nil }
-        return row.tile
-    }
-    #expect(app.model.taskViewList == (try sidebarOn(inbox, in: store, width: .narrow)))
-    #expect(inboxTile(app.model.taskViewList) == TileModel(
-        icon: .tray,
-        style: TileStyle(color: .blue, side: 30, cornerRadius: 8, glyphSize: 19, glyphWeight: .medium)
-    ))
-    #expect(app.send(.widthChanged(.wide)) == nil)
-    #expect(app.model.taskViewList == (try sidebarOn(inbox, in: store, width: .wide)))
-    #expect(
-        inboxTile(app.model.taskViewList)
-            == TileModel(
-                icon: .tray,
-                style: TileStyle(color: .blue, side: 22, cornerRadius: 6, glyphSize: 14, glyphWeight: .medium)
-            )
-    )
 }
 
 /// The device's day reaches the sidebar and every screen standing over it (spec section 8; ADR-0006, amendment of
@@ -578,8 +550,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
 @Test func theSidebarIsToldWhatItsWindowOffers() throws {
     let store = try makeStore()
     let inboxMenu = { (model: TaskViewList.Model) -> [String] in
-        guard case .list(let row)? = model.rows.first(where: { $0.id == inbox })?.kind else { return [] }
-        return row.menu?.sections.flatMap(\.items).map(\.title) ?? []
+        guard case .list(let item)? = model.browsing.items.first(where: { $0.id == inbox })?.kind else { return [] }
+        return item.menu?.sections.flatMap(\.items).map(\.title) ?? []
     }
     for opensWindowsBeside in [false, true] {
         for hasEditMode in [false, true] {
@@ -589,7 +561,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
                 store: store, route: .init(list: .init(head: .init(view: inbox))), width: .wide, day: testDay, capabilities: capabilities
             )
             #expect(app.model.taskViewList == sidebar.model)
-            #expect(inboxMenu(app.model.taskViewList).contains("Open in New Window") == opensWindowsBeside)
+            #expect(inboxMenu(app.model.taskViewList).contains("Open in new window") == opensWindowsBeside)
             #expect(app.send(.action(.taskViewList(.editMenuItemChosen))) == nil)
             #expect(app.model.taskViewList.isEditing == hasEditMode)
         }
@@ -648,8 +620,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(app.send(.action(.taskViewList(.renameMenuItemChosen(BuiltInTaskViews.today)))) == nil)
     #expect(app.send(.action(.taskViewList(.titleFieldChanged("Soon")))) == nil)
     #expect(app.send(.route(try Route(path: "/view/\(inbox)/task/\(open)"))) == nil)
-    #expect(app.model.taskViewList.rows.first { $0.id == BuiltInTaskViews.today }.flatMap(draft(of:)) == "Soon")
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).map(\.id) == [inbox])
+    #expect(app.model.taskViewList.browsing.items.first { $0.id == BuiltInTaskViews.today }.flatMap(draft(of:)) == "Soon")
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).map(\.id) == [inbox])
     #expect(idsOverTheSidebar(in: app.model).first == list, "the same list, by its id")
     #expect(try standing(in: app) == [listOn(inbox, in: store), taskOn(open, in: store)])
     #expect(app.route.path == "/view/\(inbox)/task/\(open)")
@@ -693,7 +665,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     ]
     for change in changes { #expect(app.send(.changed(change)) == nil) }
     #expect(app.model.taskViewList == (try sidebarOn(inbox, in: store, width: .wide)))
-    #expect(app.model.taskViewList.rows.last.flatMap(title(of:)) == "Docs")
+    #expect(app.model.taskViewList.browsing.items.last.flatMap(title(of:)) == "Docs")
     #expect(idsOverTheSidebar(in: app.model) == path)
     #expect(try standing(in: app) == [listOn(inbox, in: store), taskOn(id, in: store)])
     #expect(rows(of: try firstList(in: app)).map(\.title) == ["Buy oat milk", "Water the plants"])
@@ -931,8 +903,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     let before = app.model.taskViewList
     #expect(app.send(.route(try Route(path: "/view/\(gone.view)"))) == nil)
     #expect(app.model.taskViewList.problem == "The list could not be opened.")
-    #expect(app.model.taskViewList.rows == before.rows)
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).map(\.id) == before.rows.filter(isHighlighted).map(\.id))
+    #expect(app.model.taskViewList.browsing.items == before.browsing.items)
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).map(\.id) == before.browsing.items.filter(isHighlighted).map(\.id))
     #expect(idsOverTheSidebar(in: app.model) == path)
     #expect(try standing(in: app) == [listOn(work.view, in: store)])
     #expect(app.route.path == "/view/\(work.view)")
@@ -957,7 +929,7 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
     #expect(app.send(.action(.taskViewList(.rowSelected(gone.view)))) == nil)
     #expect(idsOverTheSidebar(in: app.model) == [list])
     #expect(try standing(in: app) == [listOn(work.view, in: store)])
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).map(\.id) == [work.view])
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).map(\.id) == [work.view])
     #expect(app.model.taskViewList.problem == "The list could not be opened.")
     #expect(app.route.path == "/view/\(work.view)")
     #expect(twin.send(.route(try Route(path: "/view/\(gone.view)"))) == nil)
@@ -986,8 +958,8 @@ private func rows(of list: TaskList.Model) -> [(id: TaskID, title: String)] {
         })
     }
     #expect(app.send(.changed(synced)) == nil)
-    #expect(app.model.taskViewList.rows.map(\.id).contains(linked), "the view arrived; without it this proves nothing")
-    #expect(app.model.taskViewList.rows.filter(isHighlighted).isEmpty, "a highlight beside no list")
+    #expect(app.model.taskViewList.browsing.items.map(\.id).contains(linked), "the view arrived; without it this proves nothing")
+    #expect(app.model.taskViewList.browsing.items.filter(isHighlighted).isEmpty, "a highlight beside no list")
     #expect(app.model.taskViewList.problem == "The list could not be opened.", "a change answers nothing a person was told")
     #expect(idsOverTheSidebar(in: app.model).isEmpty)
     #expect(app.route == .default)

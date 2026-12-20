@@ -1,4 +1,5 @@
 // Apps/Apple/Sources/TodoAppleUI/ListScreen/GlassButton.swift
+import DesignSystem
 import DesignSystemComponents
 import SwiftUI
 
@@ -97,7 +98,9 @@ extension View {
                 glassEffect(.regular.interactive(), in: shape)
             } else {
                 background(Color(glass.surface), in: shape)
-                    .glass(in: shape, edge: Color(glass.line.color), edgeWidth: glass.line.width, shadow: glass.shadow)
+                    .background(.regularMaterial, in: shape)
+                    .overlay { shape.stroke(Color(glass.line.color), lineWidth: glass.line.width) }
+                    .shadow(glass.shadow)
             }
         } else {
             self

@@ -15,7 +15,7 @@ final class StripWalks: Walk {
     /// How far a strip's text stands below the strip's top: SwiftUI's default `.padding()`, 16 points on iOS, which
     /// every strip takes, the window's and the sidebar's in `RootView.sentenceStrip`
     /// (`Apps/Apple/Sources/TodoAppleUI/RootView.swift`) and the list's own in `listsSentence`
-    /// (`Apps/Apple/Sources/TodoAppleUI/ListsScreen/ListsTree.swift`).
+    /// (`Apps/Apple/Sources/TodoAppleUI/ListScreen/ListSurface.swift`).
     private static let stripPadding: CGFloat = 16
 
     // MARK: - The floating "+"

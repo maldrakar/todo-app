@@ -111,10 +111,41 @@ extension TaskViewList.Model {
             }
 
             public struct Item: Equatable, Sendable {
+                /// Keyboard shortcut shown beside a menu item on platforms with a keyboard (such as ⌘N on New task).
+                public struct Shortcut: Equatable, Sendable {
+                    public enum Modifier: Equatable, Sendable {
+                        case command
+                        case shift
+                    }
+
+                    public let key: Character
+                    public let modifiers: [Modifier]
+
+                    public init(key: Character, modifiers: [Modifier]) {
+                        self.key = key
+                        self.modifiers = modifiers
+                    }
+                }
+
                 public let title: String
                 public let icon: Westron.Icon
                 public let isDestructive: Bool
+                public let shortcut: Shortcut?
                 public let action: TaskViewList.UserAction
+
+                public init(
+                    title: String,
+                    icon: Westron.Icon,
+                    isDestructive: Bool,
+                    shortcut: Shortcut? = nil,
+                    action: TaskViewList.UserAction
+                ) {
+                    self.title = title
+                    self.icon = icon
+                    self.isDestructive = isDestructive
+                    self.shortcut = shortcut
+                    self.action = action
+                }
             }
 
             public let sections: [Section]
@@ -185,7 +216,8 @@ extension TaskViewList.Model {
         /// The id of the row whose name field is open, which the view scrolls into sight, and nil when none is drawn.
         public let renaming: ViewID?
 
-        /// Whether a long press lifts a row for the drag: in edit mode, while no name field is open.
+        /// Whether rows can be lifted for the drag: in edit mode, or at any time where the platform has no edit mode,
+        /// while no name field is open.
         public let dragsRows: Bool
 
         /// The sentence of the status line, and nil when there is none or when it is the refusal shown under the
@@ -259,13 +291,13 @@ extension TaskViewList {
             .browsing(Model.Browsing.BrowsingBar(
                 more: hasEditMode ? browsingMoreMenu : nil,
                 search: browsingSearchItem,
-                add: browsingAddMenu
+                add: hasEditMode ? browsingAddMenu : browsingAddMenuWithoutEditMode
             ))
         }
 
         return Model.Browsing(
             items: items, empty: items.isEmpty ? browsingEmptyState : nil, bar: bar, renaming: renaming,
-            dragsRows: isEditing && rename == nil, problem: refusalShown ? nil : problem
+            dragsRows: (isEditing || !hasEditMode) && rename == nil, problem: refusalShown ? nil : problem
         )
     }
 
@@ -352,18 +384,42 @@ extension TaskViewList {
         icon: .magnifier
     )
 
-    private static let browsingAddMenu = Model.Browsing.ToolbarMenu(
-        label: "Add",
-        icon: .plus,
+    private static let browsingAddMenu = makeBrowsingAddMenu(
         variant: .primary,
-        menu: .init(sections: [
-            .init(items: [
-                .init(title: "New task", icon: .checkCircle, isDestructive: false, action: .newTaskMenuItemChosen),
-                .init(title: "New list", icon: .list, isDestructive: false, action: .newListMenuItemChosen(in: nil)),
-                .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
-            ]),
-        ])
+        newTaskShortcut: nil,
+        newListShortcut: nil
     )
+
+    private static let browsingAddMenuWithoutEditMode = makeBrowsingAddMenu(
+        variant: .secondary,
+        newTaskShortcut: .init(key: "n", modifiers: [.command]),
+        newListShortcut: .init(key: "n", modifiers: [.shift, .command])
+    )
+
+    private static func makeBrowsingAddMenu(
+        variant: ButtonVariant,
+        newTaskShortcut: Model.Browsing.ContextMenu.Item.Shortcut?,
+        newListShortcut: Model.Browsing.ContextMenu.Item.Shortcut?
+    ) -> Model.Browsing.ToolbarMenu {
+        Model.Browsing.ToolbarMenu(
+            label: "Add",
+            icon: .plus,
+            variant: variant,
+            menu: .init(sections: [
+                .init(items: [
+                    .init(
+                        title: "New task", icon: .checkCircle, isDestructive: false, shortcut: newTaskShortcut,
+                        action: .newTaskMenuItemChosen
+                    ),
+                    .init(
+                        title: "New list", icon: .list, isDestructive: false, shortcut: newListShortcut,
+                        action: .newListMenuItemChosen(in: nil)
+                    ),
+                    .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
+                ]),
+            ])
+        )
+    }
 
     /// Edit mode's bar, Variant 1 of `iphone-browsing.brief.md` ("Lists — Edit mode & Rename") with Done at the trailing
     /// edge (#275): the neutral "+" menu, without New task while editing, and Done, the check that ends edit mode.

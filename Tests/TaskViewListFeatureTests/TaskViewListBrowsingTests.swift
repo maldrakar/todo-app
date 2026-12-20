@@ -295,9 +295,48 @@ private func browsingBar(_ browsing: Browsing) -> Browsing.BrowsingBar? {
         action: .openInNewWindowMenuItemChosen(projects)
     ))
 
-    // Mac: hasEditMode = false omits More button.
-    let macBrowsing = try makeList(store, capabilities: mac).model.browsing
-    #expect(try #require(browsingBar(macBrowsing)).more == nil)
+    // Mac: hasEditMode = false omits More button, uses secondary Add menu with ⌘N / ⇧⌘N shortcuts, and allows dragging
+    // rows at any time while no rename field is open.
+    let macList = try makeList(store, width: .wide, capabilities: mac)
+    let macBrowsing = macList.model.browsing
+    let macBar = try #require(browsingBar(macBrowsing))
+    #expect(macBar.more == nil)
+    #expect(macBar.add == Browsing.ToolbarMenu(
+        label: "Add", icon: .plus, variant: .secondary,
+        menu: .init(sections: [
+            .init(items: [
+                .init(
+                    title: "New task", icon: .checkCircle, isDestructive: false,
+                    shortcut: .init(key: "n", modifiers: [.command]), action: .newTaskMenuItemChosen
+                ),
+                .init(
+                    title: "New list", icon: .list, isDestructive: false,
+                    shortcut: .init(key: "n", modifiers: [.shift, .command]), action: .newListMenuItemChosen(in: nil)
+                ),
+                .init(title: "New area", icon: .divider, isDestructive: false, action: .newAreaMenuItemChosen),
+            ]),
+        ])
+    ))
+    #expect(macBrowsing.dragsRows == true)
+
+    // Opening a list or area name field on Mac pauses row dragging until it closes.
+    _ = macList.send(.action(.renameMenuItemChosen(projects)))
+    #expect(macList.model.browsing.dragsRows == false)
+    _ = macList.send(.action(.titleFieldCancelled))
+    #expect(macList.model.browsing.dragsRows == true)
+    _ = macList.send(.action(.renameMenuItemChosen(work)))
+    #expect(macList.model.browsing.dragsRows == false)
+    _ = macList.send(.action(.titleFieldCancelled))
+    #expect(macList.model.browsing.dragsRows == true)
+
+    // iPad: hasEditMode = true keeps primary Add menu without shortcuts and only drags rows in edit mode.
+    let padList = try makeList(store, width: .wide, capabilities: iPad)
+    #expect(padList.model.browsing.dragsRows == false)
+    #expect(try #require(browsingBar(padList.model.browsing)).add.variant == .primary)
+    _ = padList.send(.action(.editMenuItemChosen))
+    #expect(padList.model.browsing.dragsRows == true)
+    _ = padList.send(.action(.rowSelected(projects)))
+    #expect(padList.model.browsing.dragsRows == false)
 }
 
 // MARK: - Edit mode

@@ -71,7 +71,7 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
     }
 
     // 1. Non-empty browsing
-    #expect(!module.model.rows.isEmpty && !module.model.isEditing && module.model.renaming == nil)
+    #expect(!module.model.browsing.items.isEmpty && !module.model.isEditing && module.model.renaming == nil)
     try render(module.model)
 
     // 2. Edit mode: grips, area rows, Done and "+"
@@ -140,8 +140,8 @@ extension TypingInAWindow {
     }
     harness.send(empty.action)
     #expect(harness.model.browsing.empty == nil)
-    #expect(harness.model.rows.count == 1)
-    #expect(harness.model.renaming == harness.model.rows.first?.id, "the new list's name field opens")
+    #expect(harness.model.browsing.items.count == 1)
+    #expect(harness.model.renaming == harness.model.browsing.items.first?.id, "the new list's name field opens")
     for _ in 0..<10 {
         harness.pump()
     }
@@ -2350,6 +2350,254 @@ extension TypingInAWindow {
         ruleInk >= 80,
         "Work's Rule line collapsed into a stub: only \(ruleInk) inked pixels across x=160...260 in row \(areaFrame)"
     )
+}
+
+/// On macOS (`hasEditMode == false`, `width == .wide`), `ListsSidebar` renders cleanly across browsing, renaming list
+/// and area, refused name, and empty state in light and dark, draws native compact 28 pt sidebar rows (omitting
+/// `.listRowNavigation()`), keeps unnamed `.area(AreaRule)` dividers comfortably hit-testable (~28 pt), and keeps the
+/// framed `"Search"` field in its bottom bar inert so clicking it never focuses an `NSTextField` (#301).
+extension TypingInAWindow {
+@Test func macListsSidebarRendersCompactRowsAndInertBottomBarSearchField() throws {
+    let store = try makeBrowsingStore()
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let projects = try store.createView(NewTaskView(title: "Projects", parent: work, color: .indigo, icon: "folder"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    _ = try store.createView(NewTaskView(title: "Home", parent: unnamed, color: .orange, icon: "house"))
+
+    let macCaps = WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .wide, day: browsingDay, capabilities: macCaps
+    )
+
+    func render(_ model: TaskViewList.Model) throws {
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let view = ListsSidebar(model: model, send: { _ in })
+                .frame(width: 260, height: 640)
+                .environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: view).cgImage, "ListsSidebar produced no image in \(scheme)")
+            #expect(image.width > 0 && image.height > 0)
+        }
+    }
+
+    try render(module.model)
+
+    // Renaming a list, refusing an empty title, and renaming an area all render cleanly in light & dark.
+    _ = module.send(.action(.renameMenuItemChosen(projects)))
+    try render(module.model)
+    _ = module.send(.action(.titleFieldChanged("")))
+    _ = module.send(.action(.titleFieldSubmitted))
+    #expect(module.model.problem != nil)
+    try render(module.model)
+    _ = module.send(.action(.titleFieldCancelled))
+    _ = module.send(.action(.renameMenuItemChosen(work)))
+    try render(module.model)
+    _ = module.send(.action(.titleFieldCancelled))
+
+    // Mount in a real NSWindow to verify native compact 28 pt Mac sidebar rows, unnamed area divider hit height, and
+    // inert Search field in the bottom bar.
+    let geometry = ListsBrowsingDrag.Geometry()
+    let harness = ListsSidebarHarness(module: module, width: 260, height: 640, geometry: geometry)
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    let projectFrame = try #require(geometry.frames[projects], "Projects row reported no frame")
+    #expect(
+        projectFrame.height >= 26 && projectFrame.height <= 32,
+        "Mac sidebar row should use native compact ~28 pt height, got \(projectFrame.height)"
+    )
+    let unnamedFrame = try #require(geometry.frames[unnamed], "Unnamed area divider reported no frame")
+    #expect(
+        unnamedFrame.height >= .size.target.minimum - 1,
+        "Unnamed area divider hit height \(unnamedFrame.height) is below minimum target \(CGFloat.size.target.minimum)"
+    )
+
+    // Clicking in the bottom bar's inert Search field (left side, near the bottom of the 640 pt sidebar) must NOT
+    // focus any NSTextField / field editor.
+    harness.click(atHostPoint: NSPoint(x: 90, y: 616))
+    for _ in 0..<6 {
+        harness.pump()
+    }
+    #expect(!(harness.window.firstResponder is NSText), "clicking inert Search field focused an NSText field editor")
+    #expect(!(harness.window.firstResponder is NSTextField), "clicking inert Search field focused an NSTextField")
+}
+
+/// `ListsDragCard` renders non-editing Mac list rows (count, no grip) as well as both named and unnamed
+/// `.area(AreaRule)` divider lines cleanly, with visible rule ink crossing the unnamed card (#301).
+@Test func listsDragCardRendersMacListAndNamedAndUnnamedAreaRules() throws {
+    let store = try makeBrowsingStore()
+    try store.createTask(NewTask(title: "Inbox task"))
+    let work = try store.createView(NewTaskView(title: "Work", kind: .area))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .wide, day: browsingDay,
+        capabilities: WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+    )
+
+    let inboxItem = try #require(module.model.browsing.items.first { $0.id == BuiltInTaskViews.inbox })
+    let workItem = try #require(module.model.browsing.items.first { $0.id == work })
+    let unnamedItem = try #require(module.model.browsing.items.first { $0.id == unnamed })
+
+    for item in [inboxItem, workItem, unnamedItem] {
+        let card = ListsDragCard(kind: item.kind, isHighlighted: true, usesNavigationRowStyle: false)
+            .frame(width: 244)
+            .padding(.space100)
+            .background(.background.canvas)
+            .environment(\.colorScheme, .light)
+        let image = try #require(ImageRenderer(content: card).cgImage, "ListsDragCard produced no image for \(item.id)")
+        #expect(image.width > 0 && image.height > 0)
+        if item.id == unnamed {
+            let ink = inkedPixels(in: image, rows: 0..<image.height, columns: 40..<(image.width - 40), threshold: 8)
+            #expect(ink > 100, "unnamed area drag card rendered no visible rule/card ink: \(ink) pixels")
+        }
+    }
+}
+
+/// Live Mac sidebar drag without edit mode (`hasEditMode == false`) through `ListsSidebar(..., geometry:, driver:)`:
+/// lifting a list or an unnamed `.area(AreaRule)` opens the live slot and mounts the floating card, moving updates the
+/// slot, and releasing sends `.rowDropped`, mutates the tree, and settles cleanly (#301).
+@Test func macListsSidebarLiveDragMovesListAndUnnamedAreaAndSettles() throws {
+    let store = try makeBrowsingStore()
+    let alpha = try store.createView(NewTaskView(title: "Alpha", color: .blue, icon: "list"))
+    let beta = try store.createView(NewTaskView(title: "Beta", color: .green, icon: "list"))
+    let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
+    let gamma = try store.createView(NewTaskView(title: "Gamma", parent: unnamed, color: .orange, icon: "house"))
+
+    let macCaps = WindowCapabilities(opensWindowsBeside: true, hasEditMode: false)
+    let module = try TaskViewList(
+        store: store, route: .init(list: nil), width: .wide, day: browsingDay, capabilities: macCaps
+    )
+    let geometry = ListsBrowsingDrag.Geometry()
+    let driver = ListsBrowsingDrag.PhaseDriver()
+    let harness = ListsSidebarHarness(
+        module: module, width: 260, height: 640, geometry: geometry, driver: driver, reduceMotion: true
+    )
+    defer { harness.close() }
+    for _ in 0..<10 {
+        harness.pump()
+    }
+
+    // 1. Live drag of Beta above Alpha without edit mode.
+    let alphaFrame = try #require(geometry.frames[alpha])
+    let betaFrame = try #require(geometry.frames[beta])
+    driver.send(.began(CGPoint(x: betaFrame.midX, y: betaFrame.midY)))
+    for _ in 0..<4 { harness.pump(0.02) }
+    #expect(geometry.slotFrame != nil, "live Mac list drag opened no slot")
+    #expect(geometry.cardFrame != nil, "live Mac list drag mounted no floating card")
+
+    driver.send(.changed(CGPoint(x: alphaFrame.midX, y: alphaFrame.minY + 2)))
+    for _ in 0..<4 { harness.pump(0.02) }
+    driver.send(.ended)
+    for _ in 0..<15 { harness.pump(0.03) }
+
+    let idsAfterListDrag = harness.model.browsing.items.map(\.id)
+    let betaPos = try #require(idsAfterListDrag.firstIndex(of: beta))
+    let alphaPos = try #require(idsAfterListDrag.firstIndex(of: alpha))
+    #expect(betaPos < alphaPos, "Beta did not move above Alpha: \(idsAfterListDrag)")
+    #expect(geometry.slotFrame == nil, "open slot did not clear after drop")
+
+    // 2. Live drag of unnamed area divider above Beta (and Gamma stays where it was).
+    let unnamedFrame = try #require(geometry.frames[unnamed])
+    let movedBetaFrame = try #require(geometry.frames[beta])
+    driver.send(.began(CGPoint(x: unnamedFrame.midX, y: unnamedFrame.midY)))
+    for _ in 0..<4 { harness.pump(0.02) }
+    #expect(geometry.slotFrame != nil, "live Mac unnamed-area drag opened no slot")
+    #expect(geometry.cardFrame != nil, "live Mac unnamed-area drag mounted no floating card")
+
+    driver.send(.changed(CGPoint(x: movedBetaFrame.midX, y: movedBetaFrame.minY + 2)))
+    for _ in 0..<4 { harness.pump(0.02) }
+    driver.send(.ended)
+    for _ in 0..<15 { harness.pump(0.03) }
+
+    let idsAfterAreaDrag = harness.model.browsing.items.map(\.id)
+    let unnamedPos = try #require(idsAfterAreaDrag.firstIndex(of: unnamed))
+    let betaPosAfter = try #require(idsAfterAreaDrag.firstIndex(of: beta))
+    let gammaPosAfter = try #require(idsAfterAreaDrag.firstIndex(of: gamma))
+    #expect(unnamedPos < betaPosAfter, "unnamed area divider did not move above Beta")
+    #expect(gammaPosAfter > betaPosAfter, "Gamma stayed stationary when unnamed area divider moved")
+    #expect(geometry.slotFrame == nil, "open slot did not clear after unnamed area drop")
+}
+}
+
+@MainActor @Observable private final class ListsSidebarHarness {
+    private let module: TaskViewList
+    private let width: CGFloat
+    private let height: CGFloat
+    private let reduceMotion: Bool
+    private(set) var model: TaskViewList.Model
+    @ObservationIgnored private let geometry: ListsBrowsingDrag.Geometry
+    @ObservationIgnored private let driver: ListsBrowsingDrag.PhaseDriver?
+    @ObservationIgnored let window: NSWindow
+
+    init(
+        module: TaskViewList,
+        width: CGFloat = 260,
+        height: CGFloat = 640,
+        geometry: ListsBrowsingDrag.Geometry = ListsBrowsingDrag.Geometry(),
+        driver: ListsBrowsingDrag.PhaseDriver? = nil,
+        reduceMotion: Bool = false
+    ) {
+        self.module = module
+        self.width = width
+        self.height = height
+        self.geometry = geometry
+        self.driver = driver
+        self.reduceMotion = reduceMotion
+        self.model = module.model
+        window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: HarnessView(harness: self))
+        window.orderFront(nil)
+        pump()
+    }
+
+    func send(_ action: TaskViewList.UserAction) {
+        _ = module.send(.action(action))
+        model = module.model
+    }
+
+    func pump(_ duration: TimeInterval = 0.05) {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(duration))
+    }
+
+    func click(atHostPoint hostPoint: NSPoint) {
+        guard let host = window.contentView else { return }
+        let point = host.convert(hostPoint, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return }
+            window.sendEvent(event)
+        }
+    }
+
+    func close() {
+        window.makeFirstResponder(nil)
+        window.close()
+    }
+
+    private struct HarnessView: View {
+        let harness: ListsSidebarHarness
+
+        var body: some View {
+            ListsSidebar(
+                model: harness.model,
+                send: harness.send,
+                geometry: harness.geometry,
+                driver: harness.driver
+            )
+            .frame(width: harness.width, height: harness.height)
+            .environment(\.listsReduceMotionOverride, harness.reduceMotion)
+        }
+    }
 }
 
 @MainActor @Observable private final class ListsScreenScrollHarness {

@@ -22,11 +22,13 @@ func sidebarOn(_ view: ViewID, in store: Store) throws -> TaskViewList.Model {
 }
 
 /// What a row is called on screen, read over its kind as a view reads it: a list's title, and an area's label, nil
-/// for an unnamed area's line.
-private func title(of row: TaskViewList.Model.Row) -> String? {
-    switch row.kind {
-    case .area(let line): line.label?.text
-    case .list(let list): list.title.text
+/// for an unnamed area's rule or an open field.
+private func title(of item: TaskViewList.Model.Browsing.Item) -> String? {
+    switch item.kind {
+    case .area(let rule): rule.label
+    case .areaRow(let row): row.label
+    case .list(let list): list.title
+    case .areaField, .listField: nil
     }
 }
 
@@ -34,8 +36,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     let model = try TaskViewList(
         store: try makeStore(), route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
     ).model
-    #expect(model.rows.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
-    #expect(model.rows.allSatisfy { $0.depth == 0 })
+    #expect(model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
+    #expect(model.browsing.items.allSatisfy { depth(of: $0) == 0 })
     #expect(highlighted(in: model) == [BuiltInTaskViews.inbox])
     #expect(model.problem == nil)
 }
@@ -48,9 +50,9 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     try store.createView(NewTaskView(title: "Deep", parent: reviews))
     let rows = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
-    ).model.rows.dropFirst(5)
+    ).model.browsing.items.dropFirst(5)
     #expect(rows.map(title(of:)) == ["Work", "Reviews", "Deep", "Notes"], "past the five built-in views, depth first and siblings by rank")
-    #expect(rows.map(\.depth) == [0, 1, 2, 1])
+    #expect(rows.map(depth(of:)) == [0, 1, 2, 1])
 }
 
 /// A click declares the list of the view clicked, which the window's stack opens over the sidebar, and the
@@ -105,7 +107,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(highlighted(in: list.model) == [gone], "the click declared the list on its row; this is the setup")
     #expect(list.send(.notOpened(.notFound(gone), stillOpen: on(BuiltInTaskViews.inbox).list)) == nil)
     #expect(list.destination.pushed == on(BuiltInTaskViews.inbox).list)
-    #expect(list.model.rows == open.rows)
+    #expect(list.model.browsing.items == open.browsing.items)
     #expect(highlighted(in: list.model) == [BuiltInTaskViews.inbox])
     #expect(list.model.problem == "The list could not be opened.")
     #expect(list.route == on(BuiltInTaskViews.inbox))
@@ -121,7 +123,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(highlighted(in: made.model).isEmpty)
     #expect(made.send(.notOpened(.notFound(gone), stillOpen: nil)) == nil)
     #expect(made.destination.pushed == nil)
-    #expect(made.model.rows.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
+    #expect(made.model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"])
     #expect(highlighted(in: made.model).isEmpty)
     #expect(made.model.problem == "The list could not be opened.")
     #expect(made.route == .init(list: nil))
@@ -145,10 +147,10 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     _ = list.send(.notOpened(.notFound(gone), stillOpen: on(BuiltInTaskViews.inbox, task: id).list))
     #expect(list.model.problem == "The list could not be opened.", "the sentence is the setup; without it this proves nothing")
     #expect(list.destination.pushed != nil, "the Inbox's list stayed declared; this is the setup")
-    let rows = list.model.rows
+    let rows = list.model.browsing.items
     #expect(list.send(.uncovered) == nil)
     #expect(list.destination.pushed == nil)
-    #expect(list.model.rows.map(title(of:)) == rows.map(title(of:)))
+    #expect(list.model.browsing.items.map(title(of:)) == rows.map(title(of:)))
     #expect(highlighted(in: list.model).isEmpty)
     #expect(list.model.problem == nil)
     #expect(list.route == .init(list: nil))
@@ -161,7 +163,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(renaming.model.problem == "A title cannot be empty.", "the field's refusal is the setup")
     #expect(renaming.send(.uncovered) == nil)
     #expect(renaming.model.problem == "A title cannot be empty.")
-    #expect(renaming.model.rows.first(where: { $0.id == BuiltInTaskViews.today }).flatMap(draft(of:)) == " ", "the field stays open on the draft")
+    #expect(renaming.model.browsing.items.first(where: { $0.id == BuiltInTaskViews.today }).flatMap(draft(of:)) == " ", "the field stays open on the draft")
     #expect(highlighted(in: renaming.model).isEmpty)
     #expect(renaming.destination.pushed == nil)
 }
@@ -228,7 +230,11 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.model.problem == "A title cannot be empty.", "the sentence is the setup; without it this proves nothing")
     let deleted = try changeSet(of: store) { try store.delete(view: BuiltInTaskViews.inbox) }
     #expect(list.send(.changed(deleted)) == nil, "a view a peer deleted is not a choice anybody made")
-    #expect(list.model.rows.map(title(of:)) == ["Today", "Upcoming", "Logbook", "Trash"])
+    #expect(
+        list.model.browsing.items.map(\.id) == [
+            BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook, BuiltInTaskViews.trash,
+        ]
+    )
     #expect(highlighted(in: list.model).isEmpty, "the highlight went with its row")
     #expect(list.destination.pushed == on(BuiltInTaskViews.inbox).list, "a reread leaves the destination to the list's answer")
     let told = list.model
@@ -268,7 +274,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.rowSelected(BuiltInTaskViews.today))) == nil)
     let created = try changeSet(of: store) { try store.createView(NewTaskView(title: "Docs")) }
     #expect(list.send(.changed(created)) == nil)
-    #expect(list.model.rows.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash", "Docs"])
+    #expect(list.model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash", "Docs"])
     // A view that appeared elsewhere is no reason to lose the row the person is on, and no reason to say
     // that anything went wrong.
     #expect(highlighted(in: list.model) == [BuiltInTaskViews.today])
@@ -314,27 +320,27 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     try store.apply(ops)
     let chain = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
-    ).model.rows.filter { $0.id.rawValue.hasPrefix("view-") }
+    ).model.browsing.items.filter { $0.id.rawValue.hasPrefix("view-") }
     #expect(chain.map(\.id.rawValue) == ids, "parents before children, however deep the chain")
-    #expect(chain.map(\.depth) == Array(0..<1_000))
+    #expect(chain.map(depth(of:)) == Array(0..<1_000))
 }
 
 @Test func renameGoesThroughTheDraftIntoTheStore() throws {
     let store = try makeStore()
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(list.send(.action(.renameMenuItemChosen(BuiltInTaskViews.inbox))) == nil)
-    #expect(list.model.rows.first.flatMap(draft(of:)) == "Inbox", "the field opens on the title the person chose the menu item on")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == "Inbox", "the field opens on the title the person chose the menu item on")
     // Every keystroke is a round trip through the module, which is what says the draft is the model's and not
     // something the text field keeps to itself (ADR-0006).
     for typed in ["In", "Ins", "Inside"] {
         #expect(list.send(.action(.titleFieldChanged(typed))) == nil)
-        #expect(list.model.rows.first.flatMap(draft(of:)) == typed)
+        #expect(list.model.browsing.items.first.flatMap(draft(of:)) == typed)
     }
     #expect(list.send(.action(.titleFieldSubmitted)) == nil)
     let stored = try store.view(BuiltInTaskViews.inbox)?.title
     #expect(stored == "Inside", "the last draft is the title, and the three before it never reached the store")
-    #expect(list.model.rows.first.flatMap(title(of:)) == "Inside", "the row is read back out of the store, not patched")
-    #expect(list.model.rows.allSatisfy { draft(of: $0) == nil }, "no field is open on any row once the name is in")
+    #expect(list.model.browsing.items.first.flatMap(title(of:)) == "Inside", "the row is read back out of the store, not patched")
+    #expect(list.model.browsing.items.allSatisfy { draft(of: $0) == nil }, "no field is open on any row once the name is in")
     #expect(list.model.problem == nil)
 }
 
@@ -345,7 +351,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.renameMenuItemChosen(BuiltInTaskViews.today))) == nil)
     #expect(list.send(.action(.titleFieldChanged("Tomorrow"))) == nil)
     #expect(list.send(.action(.titleFieldCancelled)) == nil)
-    #expect(list.model.rows == before.rows, "a cancelled rename leaves the rows it opened on, the drafts included")
+    #expect(list.model.browsing.items == before.browsing.items, "a cancelled rename leaves the rows it opened on, the drafts included")
     #expect(list.model.renaming == nil)
     #expect(list.model.problem == nil)
     #expect(agreeBesideTheTree(list.model, before), "the bar, the menus and the rest are as the field found them")
@@ -366,8 +372,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
         // The store is what the count proves nothing reached: a refusal that wrote first and complained
         // afterwards would leave a nameless view behind on every device (spec, "The sidebar in M2").
         #expect(try store.journal(after: 0).count == written)
-        #expect(list.model.rows.first.flatMap(draft(of:)) == typed, "the field is still open, on the text the person typed")
-        #expect(list.model.rows.first.flatMap(title(of:)) == "Inbox")
+        #expect(list.model.browsing.items.first.flatMap(draft(of:)) == typed, "the field is still open, on the text the person typed")
+        #expect(try store.view(BuiltInTaskViews.inbox)?.title == "Inbox")
     }
 }
 
@@ -384,8 +390,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     let sentence = try #require(list.model.problem)
     #expect(sentence.contains("Work"), "the sentence names the view the field was open on")
     #expect(!sentence.contains("Work in progress"), "it names the view, not the name that never took")
-    #expect(list.model.rows.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"], "the reread dropped it")
-    #expect(list.model.rows.allSatisfy { draft(of: $0) == nil }, "the field closed: there is no row left to type on")
+    #expect(list.model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Logbook", "Trash"], "the reread dropped it")
+    #expect(list.model.browsing.items.allSatisfy { draft(of: $0) == nil }, "the field closed: there is no row left to type on")
     #expect(list.send(.action(.rowSelected(BuiltInTaskViews.today))) == nil)
     #expect(list.model.problem == nil, "a sentence belongs to the event that produced it")
 }
@@ -433,7 +439,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     // A keystroke is the person answering the sentence, and it still takes the sentence away.
     #expect(list.send(.action(.titleFieldChanged("I"))) == nil)
     #expect(list.model.problem == nil)
-    #expect(list.model.rows.first.flatMap(draft(of:)) == "I")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == "I")
 }
 
 @Test func problemSurvivesAChangedEvent() throws {
@@ -448,8 +454,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     // A sentence belongs to the action it answered, and what another device did is no answer to it: a
     // problem cleared by a peer's edit would vanish between a person reading it and acting on it.
     #expect(list.model.problem == problem)
-    #expect(list.model.rows.map(title(of:)).contains("Docs"), "the tree was reread all the same")
-    #expect(list.model.rows.first.flatMap(draft(of:)) == " ", "the field a person is typing in outlives a peer's edit")
+    #expect(list.model.browsing.items.map(title(of:)).contains("Docs"), "the tree was reread all the same")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == " ", "the field a person is typing in outlives a peer's edit")
 }
 
 /// The highlight and the rename are the module's own state, and a reread is what holds them to the rows it
@@ -464,7 +470,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     let deleted = try changeSet(of: store) { try store.delete(view: folder) }
     #expect(list.send(.changed(deleted)) == nil)
     let after = list.model
-    #expect(after.rows.allSatisfy { draft(of: $0) == nil }, "no row is left for the field to be on")
+    #expect(after.browsing.items.allSatisfy { draft(of: $0) == nil }, "no row is left for the field to be on")
     // The same fact by another route says the same thing: a person interrupted mid-name is told why the
     // field went, whether the news came back with their Return or arrived from the peer first.
     let sentence = try #require(after.problem)
@@ -486,8 +492,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.titleFieldLostFocus)) == nil)
     let stored = try store.view(BuiltInTaskViews.logbook)?.title
     #expect(stored == "Done")
-    #expect(list.model.rows.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Done", "Trash"])
-    #expect(list.model.rows.allSatisfy { draft(of: $0) == nil }, "the field is closed, the way Return closes it")
+    #expect(list.model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Upcoming", "Done", "Trash"])
+    #expect(list.model.browsing.items.allSatisfy { draft(of: $0) == nil }, "the field is closed, the way Return closes it")
     #expect(list.model.problem == nil)
 }
 
@@ -501,8 +507,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     // the same two spaces mean two different things.
     #expect(list.send(.action(.titleFieldLostFocus)) == nil)
     #expect(list.model.problem == "A title cannot be empty.")
-    #expect(list.model.rows.first.flatMap(draft(of:)) == "  ", "the field stays open on the text, as it does for Return")
-    #expect(list.model.rows.first.flatMap(title(of:)) == "Inbox")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == "  ", "the field stays open on the text, as it does for Return")
+    #expect(try store.view(BuiltInTaskViews.inbox)?.title == "Inbox")
     #expect(try store.journal(after: 0).count == written)
 }
 
@@ -520,7 +526,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.rowSelected(BuiltInTaskViews.today))) == nil)
     #expect(list.model.problem == sentence)
     #expect(highlighted(in: list.model) == [BuiltInTaskViews.today])
-    #expect(list.model.rows.map(draft(of:)) == ["", nil, nil, nil, nil])
+    #expect(list.model.browsing.items.map(draft(of:)) == ["", nil, nil, nil, nil])
     // The same state reached in the other order, the highlight moved before the refusal, compares the model
     // whole: nothing else moved.
     let reference = try TaskViewList(
@@ -541,8 +547,8 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.renameMenuItemChosen(BuiltInTaskViews.trash))) == nil)
     // One field at a time, and the one a person walked away from takes its draft with it: a name typed
     // into a row nobody is looking at would be written by the next Return, wherever the field had moved.
-    #expect(list.model.rows.map(draft(of:)) == [nil, nil, nil, nil, "Trash"])
-    #expect(list.model.rows.first.flatMap(title(of:)) == "Inbox")
+    #expect(list.model.browsing.items.map(draft(of:)) == [nil, nil, nil, nil, "Trash"])
+    #expect(list.model.browsing.items.first.flatMap(title(of:)) == "Inbox")
     let stored = try store.view(BuiltInTaskViews.inbox)?.title
     #expect(stored == "Inbox", "the dropped draft was never written, since nothing committed it")
 }
@@ -554,12 +560,12 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.action(.titleFieldChanged("  Work in progress \t "))) == nil)
     // What the person typed is what the field shows, padding and all: the trim is about what the store
     // keeps, not about moving text under a caret while it is still being typed.
-    let renaming = list.model.rows.first { $0.id == BuiltInTaskViews.upcoming }
+    let renaming = list.model.browsing.items.first { $0.id == BuiltInTaskViews.upcoming }
     #expect(renaming.flatMap(draft(of:)) == "  Work in progress \t ")
     #expect(list.send(.action(.titleFieldSubmitted)) == nil)
     let stored = try store.view(BuiltInTaskViews.upcoming)?.title
     #expect(stored == "Work in progress", "the ends go, and the space between the words stays")
-    #expect(list.model.rows.map(title(of:)) == ["Inbox", "Today", "Work in progress", "Logbook", "Trash"])
+    #expect(list.model.browsing.items.map(title(of:)) == ["Inbox", "Today", "Work in progress", "Logbook", "Trash"])
     #expect(list.model.problem == nil)
 }
 
@@ -600,7 +606,11 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     try store.delete(view: BuiltInTaskViews.inbox)
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
     #expect(list.destination.pushed == nil)
-    #expect(list.model.rows.map(title(of:)) == ["Today", "Upcoming", "Logbook", "Trash"])
+    #expect(
+        list.model.browsing.items.map(\.id) == [
+            BuiltInTaskViews.today, BuiltInTaskViews.upcoming, BuiltInTaskViews.logbook, BuiltInTaskViews.trash,
+        ]
+    )
     #expect(highlighted(in: list.model).isEmpty)
     #expect(list.model.problem == nil)
     #expect(list.route == .init(list: nil))
@@ -629,7 +639,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
         ]))
     }
     #expect(list.send(.changed(synced)) == nil)
-    #expect(list.model.rows.map(\.id).contains(linked), "the view arrived; without it this proves nothing")
+    #expect(list.model.browsing.items.map(\.id).contains(linked), "the view arrived; without it this proves nothing")
     #expect(highlighted(in: list.model).isEmpty, "a highlight beside no list")
     #expect(list.destination.pushed == nil)
 
@@ -639,7 +649,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(fallback.destination.pushed == nil, "the Inbox is gone before launch; this is the setup")
     let restored = try changeSet(of: bare) { _ = try bare.apply(written(BuiltInTaskViews.inbox, [("deleted", Value(false))])) }
     #expect(fallback.send(.changed(restored)) == nil)
-    #expect(fallback.model.rows.map(\.id).contains(BuiltInTaskViews.inbox), "the Inbox is back; without it this proves nothing")
+    #expect(fallback.model.browsing.items.map(\.id).contains(BuiltInTaskViews.inbox), "the Inbox is back; without it this proves nothing")
     #expect(highlighted(in: fallback.model).isEmpty, "a highlight beside no list")
     #expect(fallback.destination.pushed == nil)
 }
@@ -710,13 +720,13 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.model.problem == "A title cannot be empty.", "the click leaves the field's sentence")
     #expect(list.send(.notOpened(.notFound(gone), stillOpen: on(BuiltInTaskViews.inbox).list)) == nil)
     #expect(list.model.problem == "The list could not be opened.")
-    #expect(list.model.rows.first.flatMap(draft(of:)) == " ", "the field stays open on the draft")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == " ", "the field stays open on the draft")
     #expect(list.send(.action(.titleFieldSubmitted)) == nil)
     #expect(list.model.problem == "A title cannot be empty.", "Return brings the field's refusal back")
     #expect(list.send(.route(on(gone))) == nil)
     #expect(list.send(.notOpened(.notFound(gone), stillOpen: on(BuiltInTaskViews.inbox).list)) == nil)
     #expect(list.model.problem == "The list could not be opened.")
-    #expect(list.model.rows.first.flatMap(draft(of:)) == " ")
+    #expect(list.model.browsing.items.first.flatMap(draft(of:)) == " ")
 }
 
 /// A route to a view the module holds no row for, a link to one that is gone, declares its list on no row, so the
@@ -732,7 +742,7 @@ private func title(of row: TaskViewList.Model.Row) -> String? {
     #expect(list.send(.route(on(gone))) == nil)
     #expect(highlighted(in: list.model).isEmpty, "declared on no row; this is the setup")
     #expect(list.send(.notOpened(.notFound(gone), stillOpen: on(BuiltInTaskViews.today).list)) == nil)
-    #expect(list.model.rows == before.rows)
+    #expect(list.model.browsing.items == before.browsing.items)
     #expect(highlighted(in: list.model) == highlighted(in: before), "the highlight is back on Today")
     #expect(list.model.problem == "The list could not be opened.")
     #expect(list.destination.pushed == on(BuiltInTaskViews.today).list)

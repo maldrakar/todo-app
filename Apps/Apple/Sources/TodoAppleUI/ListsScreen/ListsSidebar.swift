@@ -2,27 +2,20 @@
 import SwiftUI
 import TaskViewListFeature
 
-/// The list of views in the sidebar of a wide window, the Mac's and the iPad's alike, as the canvas's Mac board draws
-/// it (`Mac.dc.html`; Lists screen spec, section 8): the tree (`ListsTree`) on the sidebar colour, which the phone's
-/// Lists screen draws too, with the bar at the bottom of the column (`Bar`), the sentence above the bar, and the
-/// confirmation of a delete as the system's alert (`ListsDialogs`). The module builds
-/// every model it draws for the wide window, with the sidebar's numbers, so it decides nothing the phone's screen does
-/// not: where the platform has edit mode, the iPad's, its rows carry the phone's gestures and its bar is the phone's,
-/// "…", the search capsule and "+", and edit mode's; where it has none, the Mac's, the bar is the board's, the search
-/// field and "+" with its menu's keys, and the pointer drags a row at any time. A secondary click on the Mac and a long
-/// press on the iPad open a row's menu, as `contextMenu` does on each.
-///
-/// The column is the container's, the view's: the board's sidebar colour behind the tree and the bar, the tree 2 pt
-/// below the column's top and its last row 14 above the bar at the end of a scroll (`Mac.dc.html`, the tree's content
-/// padding), and its width, which the split view's column takes (`RootView`). The board's top strip with its traffic
-/// lights and button, its trailing border and its drawn sideways scroll bar are the platform's: the window's title bar
-/// and the split view's own button, divider and scroll bars.
-///
-/// `ListsSidebar` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
-/// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.1 (2026-10-31).
+/// The list of views in the sidebar of a wide window, on macOS and regular-width iPad (`NavigationSplitView` sidebar),
+/// built from `WestronUI` (`ListsBrowsingView`; #301):
+/// - On iPad (`#if !os(macOS)`), comfortable touch rows (`.listRowNavigation()`), edit-mode drag-and-drop via
+///   `ListsDragGesture`, and the size-L Liquid Glass bottom toolbar (`.toolbar(placement: .bottomBar)`), keeping the
+///   column's top navigation bar visible so `NavigationSplitView`'s system Hide/Show Sidebar control stays reachable.
+/// - On macOS (`#if os(macOS)`), compact native 28 pt `WestronUI.ListRow` rows (without `.listRowNavigation()`),
+///   direct pointer drag-and-drop at any time without edit mode (including named and unnamed area dividers), and the
+///   compact Westron bottom bar (inert framed search field + secondary icon-only "+" menu with ⌘N / ⇧⌘N).
+/// - Keyboard navigation (`SidebarKeys`: ↑, ↓, ←, →, Return, ⌘⌫) and delete confirmation alert (`ListsDialogs`).
 struct ListsSidebar: View {
     private let model: TaskViewList.Model
     private let send: (TaskViewList.UserAction) -> Void
+    private let geometry: ListsBrowsingDrag.Geometry
+    private let driver: ListsBrowsingDrag.PhaseDriver?
     #if !os(watchOS)
     /// Whether the tree has the keyboard's focus, which the view alone can know: asked for by every action the tree
     /// sends while no field is open, and when the module says the tree takes the keys back from a field that closed
@@ -30,56 +23,45 @@ struct ListsSidebar: View {
     @FocusState private var isTreeFocused: Bool
     #endif
 
-    init(model: TaskViewList.Model, send: @escaping (TaskViewList.UserAction) -> Void) {
+    init(
+        model: TaskViewList.Model,
+        send: @escaping (TaskViewList.UserAction) -> Void,
+        geometry: ListsBrowsingDrag.Geometry = ListsBrowsingDrag.Geometry(),
+        driver: ListsBrowsingDrag.PhaseDriver? = nil
+    ) {
         self.model = model
         self.send = send
+        self.geometry = geometry
+        self.driver = driver
     }
 
     var body: some View {
         #if os(watchOS)
-        column(ListsTree(model: model, send: send))
+        ListsBrowsingView(
+            browsing: model.browsing,
+            isSidebar: true,
+            send: send,
+            geometry: geometry,
+            driver: driver
+        )
+        .modifier(ListsDialogs(model: model, send: send))
         #else
-        column(
-            ListsTree(model: model) { action in
+        ListsBrowsingView(
+            browsing: model.browsing,
+            isSidebar: true,
+            send: { action in
                 if model.renaming == nil { isTreeFocused = true }
                 send(action)
-            }
-            .modifier(SidebarKeys(isFocused: $isTreeFocused, isFieldOpen: model.renaming != nil, send: send))
-            .onChange(of: model.treeTakesKeysBack) { _, takesKeysBack in
-                if takesKeysBack { isTreeFocused = true }
-            }
+            },
+            geometry: geometry,
+            driver: driver
         )
-        #endif
-    }
-
-    /// The tree on the sidebar colour, with the bar under it and the dialogs over it.
-    private func column(_ tree: some View) -> some View {
-        tree
-            .background(Color(.sidebar))
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear
-                    .frame(height: 2)
-                    .allowsHitTesting(false)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
-            .modifier(ListsDialogs(model: model, send: send))
-    }
-
-    /// The bar at the bottom of the column, on the sidebar colour so that the rows scroll under it unseen, and the
-    /// sentence under the rows above it, where it stays as the phone's does, with the root's strip under the window
-    /// below both (`RootView`); the sentence's strip is the one every module's sentence shares, whose look no
-    /// component's model holds yet (Lists screen plan, Task 8). The 14 pt above them are clear, so that a row scrolled
-    /// under them shows, and take no touch, so that it is still tapped there.
-    private var bottom: some View {
-        VStack(spacing: 0) {
-            if let problem = model.problem {
-                Text(problem).listsSentence(on: .sidebar)
-            }
-            Bar(model.bar, send: send)
-                .frame(maxWidth: .infinity)
-                .background(Color(.sidebar))
+        .modifier(SidebarKeys(isFocused: $isTreeFocused, isFieldOpen: model.renaming != nil, send: send))
+        .onChange(of: model.treeTakesKeysBack) { _, takesKeysBack in
+            if takesKeysBack { isTreeFocused = true }
         }
-        .padding(.top, 14)
+        .modifier(ListsDialogs(model: model, send: send))
+        #endif
     }
 }
 
@@ -100,9 +82,6 @@ struct ListsSidebar: View {
 /// leaves the focus where it went; the tree asks for the focus as that value turns true. The phone's Lists screen has
 /// none of this: a key there would push a list over the screen it was pressed on. Left out on the watch, which has no
 /// `onKeyPress`.
-///
-/// `SidebarKeys` was probed free as `DesignSystem` was: unresolved in a file importing SwiftUI, Foundation and
-/// Observation for macOS 14, iOS 17 and watchOS 10 with Xcode 27.2 (2026-12-09).
 private struct SidebarKeys: ViewModifier {
     let isFocused: FocusState<Bool>.Binding
     let isFieldOpen: Bool

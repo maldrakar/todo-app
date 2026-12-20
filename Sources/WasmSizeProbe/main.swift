@@ -191,23 +191,20 @@ private enum WasmSizeProbe {
         var dropped = "nowhere"
         if let newList, let newArea {
             perform(.action(.taskViewList(.rowDropped(newList, after: newArea, depth: 0))))
-            moved = app.model.taskViewList.rows.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
+            moved = app.model.taskViewList.browsing.items.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
             perform(.action(.taskViewList(.rowDropped(newList, after: BuiltInTaskViews.today, depth: 0))))
-            dropped = app.model.taskViewList.rows.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
+            dropped = app.model.taskViewList.browsing.items.firstIndex { $0.id == newList }.map { "at row \($0)" } ?? "gone"
         }
-        // The bar out of edit mode and in it, which Done ends, and the confirmation of a delete, put up and cancelled.
-        let bar = barLine(of: app.model)
+        // Edit mode, which Done ends, and the confirmation of a delete, put up and cancelled.
         perform(.action(.taskViewList(.editMenuItemChosen)))
-        let editBar = barLine(of: app.model)
         let editBrowsing = browsingLine(of: app.model)
         perform(.action(.taskViewList(.doneButtonTapped)))
         perform(.action(.taskViewList(.deleteMenuItemChosen(BuiltInTaskViews.trash))))
         let asked = app.model.taskViewList.confirmation.map { "\($0.title) \($0.confirm.title) or \($0.cancel.title)" }
         perform(.action(.taskViewList(.deleteCancelled)))
-        let drag = dragLine(of: app.model)
         perform(.action(.taskViewList(.newTaskMenuItemChosen)))
         let askedForQuickEntry = app.model.quickEntry != nil
-        let wideSidebar = sidebarLine(of: app.model)
+        let wideBrowsing = browsingLine(of: app.model)
         // A link, read from its path and followed through the window's stack, with quick entry up over the Inbox;
         // quick entry files a task, whose change reaches the list; a tap on the list's element, in the column,
         // pushes the task, and the way back, the detail's path one shorter, which is empty, pops it and leaves the
@@ -229,8 +226,7 @@ private enum WasmSizeProbe {
         perform(.action(.wentBack(to: [])))
         perform(.widthChanged(.narrow))
         perform(.dayChanged(DeviceDay(day: today.advanced(by: 1), began: day.began + 86_400_000)))
-        let narrowSidebar = sidebarLine(of: app.model)
-        let narrowDrag = dragLine(of: app.model)
+        let narrowBrowsing = browsingLine(of: app.model)
         perform(.action(.quickEntryButtonTapped))
         let drafted = app.model.quickEntry?.draft ?? "none"
         perform(.action(.quickEntry(.cancelButtonTapped)))
@@ -368,13 +364,12 @@ private enum WasmSizeProbe {
         print("journal \(exported.count) operations, first \(exported.first.map { "\($0.entity.rawValue).\($0.field) at \($0.clock.raw)" } ?? "none"), pair \(JournalOperation.pairID(view, review))")
         print("replay changed \(replayed.isEmpty ? 0 : replayed.tasks.count), peer took \(received.changes.tasks.count) tasks and refused \(received.refused), relay holds \(relay.log.count) after \(pushed.changes.isEmpty ? "no pull" : "a pull")")
         print("snapshot \(snapshot.count) bytes, schema \(try restored.schemaVersion()), device \(restored.deviceID.count) characters, clock \(stamp > (exported.last?.clock ?? stamp)), rank \(Rank.between(nil, Rank.initial)) valid \(Rank.isValid(Rank.initial))")
-        print("root \(root.taskViewList.rows.count) rows, renamed \(renamed), new list \(newListDraft), quick entry from the sidebar \(askedForQuickEntry), problem \(root.taskViewList.problem != nil)")
-        print("sidebar wide \(wideSidebar); narrow \(narrowSidebar)")
+        print("root \(root.taskViewList.browsing.items.count) rows, renamed \(renamed), new list \(newListDraft), quick entry from the sidebar \(askedForQuickEntry), problem \(root.taskViewList.problem != nil)")
+        print("browsing wide \(wideBrowsing); narrow \(narrowBrowsing)")
         print("browsing \(browsingLine(of: root)); without edit mode \(browsingLine(of: withoutEditMode.model))")
         print("browsing in edit mode \(editBrowsing); refused \(refusedField); new area \(areaField)")
         print("moved \(moved), then dropped \(dropped)")
-        print("bar \(bar); in edit mode \(editBar); without edit mode \(barLine(of: withoutEditMode.model))")
-        print("asked \(asked ?? "nothing"); drag \(drag), narrow \(narrowDrag)")
+        print("asked \(asked ?? "nothing")")
         print("route \(app.route.path), filed \(filed?.title ?? "none") and pushed \(opened) at \(taskRoute), \(label(root.layout, screens: root.screens)), quick entry \(drafted.isEmpty ? "empty" : drafted) then \(root.quickEntry == nil ? "closed" : "open")")
         print(
             "chain at \(chainRoute): \(chain.joined(separator: " under ")); columns \(columns); wide \(wide); "
@@ -429,65 +424,24 @@ private enum WasmSizeProbe {
         }
     }
 
-    /// The title of the sidebar's row that holds a view, and nil when no list's row does: through one switch over a
-    /// row's kinds, as the sidebar's view has, an area's line holding no list.
+    /// The title of the sidebar's row that holds a view, and nil when no list's row does.
     private static func rowTitle(of id: ViewID, in model: AppModule.Model) -> String? {
-        for row in model.taskViewList.rows where row.id == id {
-            switch row.kind {
-            case .list(let list): return list.title.text
-            case .area: continue
-            }
+        for item in model.taskViewList.browsing.items where item.id == id {
+            if case .list(let list) = item.kind { return list.title }
         }
         return nil
     }
 
-    /// The text of the sidebar's open field, on the row `renaming` names, and nil when no field is open: one switch over
-    /// a row's kinds, as the sidebar's view has.
+    /// The text of the sidebar's open field, on the row `renaming` names, and nil when no field is open.
     private static func fieldText(in model: AppModule.Model) -> String? {
-        for row in model.taskViewList.rows where row.id == model.taskViewList.renaming {
-            switch row.kind {
-            case .area(let line): return line.field?.text
-            case .list(let list): return list.field?.text
+        for item in model.taskViewList.browsing.items where item.id == model.taskViewList.renaming {
+            switch item.kind {
+            case .areaField(let field): return field.text
+            case .listField(let list): return list.field.text
+            case .area, .areaRow, .list: return nil
             }
         }
         return nil
-    }
-
-    /// The sidebar as a line: how many lists it draws and how many of them are folded, its areas by their labels, and
-    /// the first list's tile, count and title: one switch over a row's kinds, as the sidebar's view has, and one over a
-    /// list's accessories, as the row's view has.
-    private static func sidebarLine(of model: AppModule.Model) -> String {
-        var lists = 0
-        var folded = 0
-        var areas: [String] = []
-        var first = "no list"
-        for row in model.taskViewList.rows {
-            switch row.kind {
-            case .area(let line):
-                areas.append(line.label?.text ?? "unnamed")
-            case .list(let list):
-                var count = "uncounted"
-                var isFolded = false
-                for accessory in list.accessories {
-                    switch accessory {
-                    case .text(let text): count = text.text
-                    case .chevron(let chevron): isFolded = chevron.style.rotation != 0
-                    case .grip, .space: continue
-                    }
-                }
-                if lists == 0 {
-                    let emphasis = list.title.style.font.weight == .regular ? "plain" : "emphasized"
-                    let tileStyle = list.tile.style
-                    let tile = "\(tileStyle.side) pt \(tileStyle.color.rawValue) \(list.tile.icon.rawValue) tile"
-                    let menu = list.menu?.sections.flatMap(\.items).map(\.title).joined(separator: "/") ?? "no menu"
-                    let place = "at \(list.style.leading) pt needing \(list.style.need)"
-                    first = "\(list.title.text) \(count) on a \(tile), \(emphasis), \(place), \(menu)"
-                }
-                lists += 1
-                if isFolded { folded += 1 }
-            }
-        }
-        return "\(lists) lists, \(folded) folded, areas \(areas.joined(separator: " and ")), first \(first)"
     }
 
     /// The westron browsing model as a line: visible items (areas and lists with icon, category, count, level, fold,
@@ -566,51 +520,6 @@ private enum WasmSizeProbe {
         let state = "renaming \(browsing.renaming?.rawValue ?? "none"), drags \(browsing.dragsRows), "
             + "problem \(browsing.problem ?? "none")"
         return "\(lists) lists (\(folded) folded, \(selected) selected, \(grips) grips), areas \(areas.joined(separator: ", ")), first \(first), fields \(fields.joined(separator: "; ")), \(empty), \(state), bar \(bar)"
-    }
-
-    /// The sidebar's bar as a line: its controls, a group's buttons among them, with what a press does and how many of
-    /// a menu's items have a shortcut, the search field with its trailing glyph or none, and each on what it stands on,
-    /// and whether a rule runs along its top, through one switch over the bar's items and one over what a control
-    /// stands on, as the bar's view has.
-    private static func barLine(of model: AppModule.Model) -> String {
-        let bar = model.taskViewList.bar
-        let controls = bar.items.flatMap { item in
-            switch item {
-            case .button(let button):
-                return [(button.label.accessibilityLabel, "pressed", button.label.style.fill)]
-            case .menuButton(let button):
-                let items = button.menu.sections.flatMap(\.items)
-                let shortcuts = "a menu of \(items.count) with \(items.compactMap(\.shortcut).count) shortcuts"
-                return [(button.label.accessibilityLabel, shortcuts, button.label.style.fill)]
-            case .search(let field):
-                let glyph = field.trailingGlyph.map(\.icon.rawValue) ?? "nothing"
-                return [(field.placeholder.text, "ending in \(glyph)", field.style.fill)]
-            case .group(let buttons):
-                return buttons.map { ($0.label.accessibilityLabel, "pressed", $0.label.style.fill) }
-            }
-        }
-        let labels = controls.map { name, does, fill in
-            let standing = switch fill {
-            case .container: "on its container"
-            case .color: "filled"
-            }
-            return "\(name) \(does) \(standing)"
-        }
-        let rule = bar.style.rule.map { "under a rule of \($0.width) pt" } ?? "with no rule"
-        return "\(labels.joined(separator: ", ")), \(bar.style.height) pt high \(rule)"
-    }
-
-    /// The look of the sidebar's drag as a line: what marks a drop at depth 2, where it starts, and the card, through
-    /// one switch over the drag's looks, as the drag's view has.
-    private static func dragLine(of model: AppModule.Model) -> String {
-        let drag = model.taskViewList.drag
-        let tile = drag.indent.leading(atDepth: 2)
-        switch drag.look {
-        case .slot(let slot, let card):
-            return "a slot \(slot.height) pt from \(tile - slot.inset), its card at \(card.scale)"
-        case .indicator(let indicator, let card):
-            return "a line \(indicator.line.width) pt from \(tile + indicator.lineOffset), its card \(card.width) wide"
-        }
     }
 
     /// A list standing in the window's stack as a line: its header, its chips and how many are lit, its blocks or its

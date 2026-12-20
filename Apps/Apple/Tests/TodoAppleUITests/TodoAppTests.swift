@@ -257,10 +257,10 @@ import TodoCore
             for hasEditMode in [true, false] {
                 let capabilities = WindowCapabilities(opensWindowsBeside: opensWindowsBeside, hasEditMode: hasEditMode)
                 let host = try app.makeWindow(path: nil, width: .wide, day: testDay, capabilities: capabilities).host
-                let rows = host.model.taskViewList.rows
-                #expect(!rows.isEmpty, "the built-in lists")
-                #expect(rows.allSatisfy { offersANewWindow($0) } == opensWindowsBeside, "\(capabilities)")
-                #expect(rows.contains { offersANewWindow($0) } == opensWindowsBeside, "\(capabilities)")
+                let items = host.model.taskViewList.browsing.items
+                #expect(!items.isEmpty, "the built-in lists")
+                #expect(items.allSatisfy { offersANewWindow($0) } == opensWindowsBeside, "\(capabilities)")
+                #expect(items.contains { offersANewWindow($0) } == opensWindowsBeside, "\(capabilities)")
                 host.send(.taskViewList(.editMenuItemChosen))
                 #expect(host.model.taskViewList.isEditing == hasEditMode, "\(capabilities)")
             }
@@ -283,9 +283,9 @@ import TodoCore
             #expect(shortcuts.contains { $0 != nil } == !capabilities.hasEditMode, "\(capabilities)")
             host.send(.taskViewList(.editMenuItemChosen))
             #expect(AppScene.AddMenu(of: host).menu == published.menu, "in edit mode too")
-            let before = host.model.taskViewList.rows.count
+            let before = host.model.taskViewList.browsing.items.count
             published.send(.newListMenuItemChosen(in: nil))
-            #expect(host.model.taskViewList.rows.count == before + 1, "New List made a list in this window")
+            #expect(host.model.taskViewList.browsing.items.count == before + 1, "New List made a list in this window")
             #expect(host.model.taskViewList.renaming != nil, "with its field open")
         }
     }
@@ -621,11 +621,11 @@ import TodoCore
     }
 }
 
-/// Whether a row of the sidebar is a list whose menu opens it in a new window.
-private func offersANewWindow(_ row: TaskViewList.Model.Row) -> Bool {
-    guard case .list(let list) = row.kind, let menu = list.menu else { return false }
+/// Whether an item of the sidebar is a list whose menu opens it in a new window.
+private func offersANewWindow(_ item: TaskViewList.Model.Browsing.Item) -> Bool {
+    guard case .list(let list) = item.kind, let menu = list.menu else { return false }
     return menu.sections.contains { section in
-        section.items.contains { $0.action == .openInNewWindowMenuItemChosen(row.id) }
+        section.items.contains { $0.action == .openInNewWindowMenuItemChosen(item.id) }
     }
 }
 
@@ -774,7 +774,7 @@ private struct ContentClosure<Content: View>: View {
 @MainActor private func launchAndCreateAList(_ environment: [String: String]) throws -> ViewID {
     let app = try TodoApp.launch(environment: environment)
     let host = try app.makeWindow(path: nil, width: .wide, day: testDay, capabilities: mac).host
-    let before = Set(host.model.taskViewList.rows.map(\.id))
+    let before = Set(host.model.taskViewList.browsing.items.map(\.id))
     host.send(.taskViewList(.newListMenuItemChosen(in: nil)))
-    return try #require(Set(host.model.taskViewList.rows.map(\.id)).subtracting(before).first)
+    return try #require(Set(host.model.taskViewList.browsing.items.map(\.id)).subtracting(before).first)
 }

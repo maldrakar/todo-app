@@ -6,12 +6,15 @@ import SQLiteKit
 import TaskViewListFeature
 import TodoCore
 
-/// The areas' labels a model draws, in order, read off its rows' kinds: a name, "Area" in edit mode for an unnamed
-/// area, and nil for an unnamed area's line outside it.
+/// The areas' labels a model draws, in order: uppercased name, "AREA" in edit mode for an unnamed area, and nil for
+/// an unnamed area's rule outside it.
 private func areaLabels(in model: TaskViewList.Model) -> [String?] {
-    model.rows.compactMap { row in
-        guard case .area(let line) = row.kind else { return nil }
-        return .some(line.label?.text)
+    model.browsing.items.compactMap { item in
+        switch item.kind {
+        case .area(let rule): .some(rule.label)
+        case .areaRow(let row): .some(row.label)
+        case .areaField, .list, .listField: nil
+        }
     }
 }
 
@@ -26,13 +29,13 @@ private func areaLabels(in model: TaskViewList.Model) -> [String?] {
     let clients = try store.createView(NewTaskView(title: "Clients", parent: work))
     let unnamed = try store.createView(NewTaskView(title: "", kind: .area))
     let list = try TaskViewList(store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone)
-    #expect(listRow(inbox, in: list.model).map(drawnCount) == "1", "the Inbox counts its task; this is the setup")
-    #expect(areaLabels(in: list.model) == ["Work", nil])
+    #expect(listItem(inbox, in: list.model).map(drawnCount) == "1", "the Inbox counts its task; this is the setup")
+    #expect(areaLabels(in: list.model) == ["WORK", nil])
     #expect(list.send(.action(.editMenuItemChosen)) == nil)
     #expect(list.model.isEditing)
-    #expect(list.model.rows.compactMap { listRow($0).map(drawnCount) } == Array(repeating: "", count: 6))
-    #expect(areaLabels(in: list.model) == ["Work", "Area"])
-    #expect(list.model.rows.map(\.id) == builtIns + [work, clients, unnamed])
+    #expect(list.model.browsing.items.compactMap { listItem($0).map(drawnCount) } == Array(repeating: "", count: 6))
+    #expect(areaLabels(in: list.model) == ["WORK", "AREA"])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [work, clients, unnamed])
     #expect(list.send(.action(.rowSelected(clients))) == nil)
     #expect(list.destination.pushed == .init(head: .init(view: inbox)), "no list declared")
     let reference = try TaskViewList(
@@ -66,7 +69,7 @@ private func areaLabels(in model: TaskViewList.Model) -> [String?] {
     #expect(try store.view(BuiltInTaskViews.today)?.title == "Tomorrow")
     #expect(list.model == (try sidebarOn(inbox, in: store)))
     #expect(!list.model.isEditing)
-    #expect(listRow(inbox, in: list.model).map(drawnCount) == "1")
+    #expect(listItem(inbox, in: list.model).map(drawnCount) == "1")
 }
 
 /// Where the platform has no edit mode, as on the Mac, nothing offers Edit, and Edit sent all the same moves nothing:
@@ -147,7 +150,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.send(.action(.deleteMenuItemChosen(projects))) == nil)
     #expect(list.model.confirmation?.title == "Delete “Projects”?")
     #expect(list.model.confirmation?.message == "One list inside it goes with it. No task is deleted.")
-    #expect(list.model.rows == before.rows)
+    #expect(list.model.browsing.items == before.browsing.items)
     #expect(try store.journal(after: 0).count == written, "asking writes nothing")
     #expect(list.send(.action(.deleteCancelled)) == nil)
     #expect(list.model == before)
@@ -198,7 +201,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.send(.action(.deleteMenuItemChosen(projects))) == nil)
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model == (try sidebarOn(inbox, in: store)))
-    #expect(list.model.rows.map(\.id) == builtIns + [errands])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [errands])
     #expect(try [projects, home, garden].map { try store.view($0) } == [nil, nil, nil])
     #expect(try store.allTasks(includeTrashed: true).map(\.title) == ["Buy milk"])
 }
@@ -226,7 +229,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.model.confirmation?.message == "Its lists stay.")
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model == (try sidebarOn(inbox, in: store)))
-    #expect(list.model.rows.map(\.id) == builtIns + [errands, work, clients, acme, billing, garden, chores, later, someday])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [errands, work, clients, acme, billing, garden, chores, later, someday])
     #expect(try [garden, chores].map { try store.view($0)?.parent } == [work, work])
 
     #expect(list.send(.action(.deleteMenuItemChosen(work))) == nil)
@@ -234,8 +237,8 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.model.confirmation?.message == "Its lists stay.")
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model == (try sidebarOn(inbox, in: store)))
-    #expect(list.model.rows.map(\.id) == builtIns + [errands, clients, acme, billing, garden, chores, later, someday])
-    #expect(list.model.rows.map(\.depth) == Array(repeating: 0, count: 7) + [1, 0, 0, 0, 0, 0])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [errands, clients, acme, billing, garden, chores, later, someday])
+    #expect(list.model.browsing.items.map(depth(of:)) == Array(repeating: 0, count: 7) + [1, 0, 0, 0, 0, 0])
     #expect(try [clients, billing, garden, chores].map { try store.view($0)?.parent } == [nil, nil, nil, nil])
     #expect(try store.view(work) == nil)
 }
@@ -257,18 +260,18 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model.problem == couldNotSave)
     #expect(list.model.confirmation == nil)
-    #expect(list.model.rows == (try sidebarOn(inbox, in: store)).rows, "the rows read back, Errands gone")
+    #expect(list.model.browsing.items == (try sidebarOn(inbox, in: store)).browsing.items, "the rows read back, Errands gone")
 
     #expect(list.send(.action(.deleteMenuItemChosen(work))) == nil)
     try store.delete(view: billing)
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model.problem == couldNotDeleteArea)
     #expect(list.model.confirmation == nil)
-    #expect(list.model.rows.map(\.id) == builtIns + [clients, work], "Clients moved and the area stayed")
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [clients, work], "Clients moved and the area stayed")
     #expect(list.send(.action(.deleteMenuItemChosen(work))) == nil)
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model == (try sidebarOn(inbox, in: store)))
-    #expect(list.model.rows.map(\.id) == builtIns + [clients])
+    #expect(list.model.browsing.items.map(\.id) == builtIns + [clients])
 }
 
 /// A dialog goes with the row it is up for when a read no longer holds the row, the list a confirmation would delete,
@@ -289,7 +292,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.send(.changed(gone)) == nil)
     let back = try changeSet(of: store) { _ = try store.apply(deleted(errands, false, at: 1_800_000_000_001)) }
     #expect(list.send(.changed(back)) == nil)
-    #expect(list.model.rows.map(\.id).contains(errands), "the list is back; without it this proves nothing")
+    #expect(list.model.browsing.items.map(\.id).contains(errands), "the list is back; without it this proves nothing")
     #expect(list.model.confirmation == nil)
     let reference = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: testDay, capabilities: iPhone
@@ -311,7 +314,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     #expect(list.model.confirmation?.message == "No task is deleted.")
     #expect(list.send(.action(.deleteConfirmed)) == nil)
     #expect(list.model == (try sidebarOn(inbox, in: store)))
-    #expect(list.model.rows.map(\.id) == [inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, work, BuiltInTaskViews.logbook])
+    #expect(list.model.browsing.items.map(\.id) == [inbox, BuiltInTaskViews.today, BuiltInTaskViews.upcoming, work, BuiltInTaskViews.logbook])
 }
 
 /// The confirmation's actions with no confirmation up move nothing, the sentence and an open field included: a tap that
@@ -338,7 +341,7 @@ private let couldNotDeleteArea = "The area could not be deleted, so some of its 
     try tree.store.delete(view: tree.office)
     #expect(dropping.send(.action(.rowDropped(tree.errands, after: tree.office, depth: 1))) == nil)
     #expect(dropping.model.problem == couldNotSave)
-    #expect(dropping.model.rows == (try sidebarOn(inbox, in: tree.store)).rows, "the rows read back, Office gone")
+    #expect(dropping.model.browsing.items == (try sidebarOn(inbox, in: tree.store)).browsing.items, "the rows read back, Office gone")
     #expect(try tree.store.view(tree.errands)?.parent == nil)
 }
 
@@ -387,7 +390,7 @@ private struct Tree {
     #expect(try tree.children(of: tree.home) == [tree.errands, tree.garden])
     #expect(try tree.store.deviceState(collapsedViewsKey, as: [String].self) == [])
     #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
-    #expect(list.model.rows.dropFirst(5).map(\.depth) == [0, 1, 2, 2, 3, 1, 0, 0, 1, 0, 0, 0])
+    #expect(list.model.browsing.items.dropFirst(5).map(depth(of:)) == [0, 1, 2, 2, 3, 1, 0, 0, 1, 0, 0, 0])
 }
 
 /// A row let go at the depth of the row above it becomes that row's next sibling, in the same parent: after Office in
@@ -440,7 +443,7 @@ private struct Tree {
     let list = try tree.sidebar()
     #expect(list.send(.action(.rowDropped(tree.seeds, after: nil, depth: 2))) == nil)
     #expect(try tree.children(of: nil).first == tree.seeds)
-    #expect(list.model.rows.first?.id == tree.seeds)
+    #expect(list.model.browsing.items.first?.id == tree.seeds)
     #expect(list.model == (try sidebarOn(inbox, in: tree.store)))
 }
 

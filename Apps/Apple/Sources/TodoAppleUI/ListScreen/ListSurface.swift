@@ -1,4 +1,5 @@
 // Apps/Apple/Sources/TodoAppleUI/ListScreen/ListSurface.swift
+import DesignSystem
 import DesignSystemComponents
 import SwiftUI
 import TaskListFeature
@@ -278,12 +279,22 @@ struct ListSurface<Buttons: ViewModifier>: View {
         }
     }
 
-    /// What went wrong, drawn as the sidebar's sentence is, across the bottom of the screen, under the content.
+    /// What went wrong, drawn across the bottom of the screen, under the content.
     @ViewBuilder private var sentence: some View {
         if let problem = model.problem {
             Text(problem)
                 .listsSentence(on: model.style.background)
         }
+    }
+}
+
+private extension Text {
+    /// The sentence under a list screen's rows, across the width, in the ink, on the colour of the chrome it stands in.
+    func listsSentence(on background: DesignSystem.Color) -> some View {
+        foregroundStyle(Color(.ink))
+            .padding()
+            .frame(maxWidth: .infinity)
+            .background(Color(background))
     }
 }
 

@@ -79,6 +79,7 @@ extension TypingInAWindow {
     private(set) var model: TaskViewList.Model
     private(set) var sent: [TaskViewList.UserAction] = []
     @ObservationIgnored private let module: TaskViewList
+    @ObservationIgnored let geometry = ListsBrowsingDrag.Geometry()
     @ObservationIgnored let window: NSWindow
 
     init() throws {
@@ -106,11 +107,13 @@ extension TypingInAWindow {
         model = module.model
     }
 
-    /// A click in the middle of a row, which stands where the rows above it end, 2 pt under the column's top.
+    /// A click in the middle of a row, read from the frame the row reported in tree coordinates.
     func click(_ id: ViewID) async {
-        let above = model.rows.prefix { $0.id != id }.map(Self.height).reduce(2, +)
-        let row = model.rows.first { $0.id == id }.map(Self.height) ?? 0
-        let point = NSPoint(x: 100, y: window.frame.height - above - row / 2)
+        guard let host = window.contentView, let frame = geometry.frames[id] else {
+            Issue.record("no frame reported for \(id)")
+            return
+        }
+        let point = host.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -131,14 +134,6 @@ extension TypingInAWindow {
         }
         await settleTheRunLoopAndTheMainQueue()
     }
-
-    private static func height(_ row: TaskViewList.Model.Row) -> CGFloat {
-        switch ListsTreeItem.items(of: [row]).first {
-        case .list(_, let list): list.style.height
-        case .area(_, let line): line.style.height
-        case .slot, nil: 0
-        }
-    }
 }
 
 /// The sidebar drawn from the model it holds, sending to it.
@@ -146,6 +141,6 @@ private struct SidebarView: View {
     let sidebar: Sidebar
 
     var body: some View {
-        ListsSidebar(model: sidebar.model, send: sidebar.send)
+        ListsSidebar(model: sidebar.model, send: sidebar.send, geometry: sidebar.geometry)
     }
 }

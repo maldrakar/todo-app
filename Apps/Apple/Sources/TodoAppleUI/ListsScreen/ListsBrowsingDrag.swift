@@ -27,6 +27,53 @@ import WestronUI
 /// `horizontalOffset` tracks the finger 1:1 without clamping. An area's slot stands at any top-level (`depth == 0`)
 /// boundary — the top, between top-level blocks, before another area, or at the end — always at depth 0.
 struct ListsBrowsingDrag: Equatable {
+    /// A stage of the press that drives the drag, iOS's long press or grip pan or macOS's pointer drag, with the
+    /// location in the tree's own coordinates where it has one: the press begins, moves, ends once, or is cancelled
+    /// once.
+    enum Phase {
+        case began(CGPoint)
+        case changed(CGPoint)
+        case ended
+        case cancelled
+    }
+
+    /// One contiguous top-level (`depth == 0`) block among stationary rows: the `depth == 0` row and every visible
+    /// `depth > 0` descendant under it, with the vertical union of their reported frames.
+    struct TopLevelBlock {
+        let range: Range<Int>
+        let minY: CGFloat
+        let maxY: CGFloat
+
+        var height: CGFloat { maxY - minY }
+    }
+
+    /// Partitions stationary rows into contiguous `depth == 0` blocks whose frames were reported, in visual order.
+    static func topLevelBlocks<Row>(
+        in rows: [Row], depth: (Row) -> Int, frame: (Row) -> CGRect?
+    ) -> [TopLevelBlock] {
+        var blocks: [TopLevelBlock] = []
+        var start = 0
+        while start < rows.count {
+            var end = start + 1
+            while end < rows.count, depth(rows[end]) > 0 {
+                end += 1
+            }
+            var minY: CGFloat?
+            var maxY: CGFloat?
+            for index in start..<end {
+                if let rect = frame(rows[index]) {
+                    minY = minY.map { min($0, rect.minY) } ?? rect.minY
+                    maxY = maxY.map { max($0, rect.maxY) } ?? rect.maxY
+                }
+            }
+            if let minY, let maxY {
+                blocks.append(TopLevelBlock(range: start..<end, minY: minY, maxY: maxY))
+            }
+            start = end
+        }
+        return blocks
+    }
+
     /// What the drag reads of a visible row: its id, its depth, whether it is an area, and whether it has a disclosure
     /// chevron beside its grip.
     struct Entry: Identifiable, Equatable {
@@ -148,7 +195,7 @@ struct ListsBrowsingDrag: Equatable {
     /// once and puts the row down; and a cancel puts it down and reports nothing. A stage with no row lifted moves
     /// nothing.
     static func after(
-        _ phase: ListsDrag.Phase, from drag: ListsBrowsingDrag?, among entries: [Entry], frames: [ViewID: CGRect],
+        _ phase: Phase, from drag: ListsBrowsingDrag?, among entries: [Entry], frames: [ViewID: CGRect],
         slotFrame: CGRect? = nil, indent: CGFloat, layoutDirection: LayoutDirection = .leftToRight
     ) -> (drag: ListsBrowsingDrag?, drop: TaskViewList.UserAction?) {
         switch phase {
@@ -223,7 +270,7 @@ struct ListsBrowsingDrag: Equatable {
         if let slotFrame, spans(slotFrame) {
             // Over the open slot, it stays put so neighbors never oscillate.
         } else if isArea {
-            let blocks = ListsDrag.topLevelBlocks(in: rest, depth: \.depth, frame: { frames[$0.id] })
+            let blocks = Self.topLevelBlocks(in: rest, depth: \.depth, frame: { frames[$0.id] })
             if let hit = blocks.first(where: { $0.minY <= cardMidY && cardMidY < $0.maxY }) {
                 let travel = max(hit.height / 4, hit.height / 2 - liftedHeight / 4)
                 if hit.range.lowerBound < previous {
@@ -515,14 +562,14 @@ extension ListsBrowsingDrag {
     @MainActor @Observable
     final class PhaseDriver {
         private(set) var sequence: Int = 0
-        @ObservationIgnored private var pending: [ListsDrag.Phase] = []
+        @ObservationIgnored private var pending: [ListsBrowsingDrag.Phase] = []
 
-        func send(_ phase: ListsDrag.Phase) {
+        func send(_ phase: ListsBrowsingDrag.Phase) {
             pending.append(phase)
             sequence += 1
         }
 
-        func drain() -> [ListsDrag.Phase] {
+        func drain() -> [ListsBrowsingDrag.Phase] {
             let phases = pending
             pending.removeAll()
             return phases
