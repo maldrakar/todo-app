@@ -78,13 +78,14 @@ struct ListsBrowsingView: View {
     /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
     /// and animates smoothly instead of snapping in a single frame (#287).
     @State private var renamingReveal = ListsRenamingReveal()
-    #if os(iOS) || os(macOS)
+    #if os(iOS)
     @State private var scrollViewport = BrowsingScrollViewport()
     @State private var scrollInsetHeight: CGFloat = 0
     #endif
     #if os(macOS)
-    @State private var macScrollContentHeight: CGFloat = 0
-    @State private var macRevealTask: Task<Void, Never>?
+    @State private var macClipShrinkHeight: CGFloat = 0
+    @State private var macClipShrinkCount: UInt64 = 0
+    @State private var macShrinkRevealTask: Task<Void, Never>?
     #endif
 
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
@@ -159,8 +160,7 @@ struct ListsBrowsingView: View {
                 insertionCleanupTask?.cancel()
                 insertionCleanupTask = nil
                 #if os(macOS)
-                macRevealTask?.cancel()
-                macRevealTask = nil
+                cancelMacShrinkReveal()
                 #endif
             }
             .background(.background.canvas)
@@ -223,9 +223,6 @@ struct ListsBrowsingView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onAppear {
-                    #if os(macOS)
-                    syncMacScrollBaseline(for: browsing.renaming)
-                    #endif
                     performReveal(
                         renamingReveal.renamingChanged(
                             to: browsing.renaming,
@@ -237,9 +234,7 @@ struct ListsBrowsingView: View {
                 }
                 .onChange(of: browsing.renaming) { _, id in
                     #if os(macOS)
-                    macRevealTask?.cancel()
-                    macRevealTask = nil
-                    syncMacScrollBaseline(for: id)
+                    cancelMacShrinkReveal()
                     #endif
                     performReveal(
                         renamingReveal.renamingChanged(
@@ -251,6 +246,11 @@ struct ListsBrowsingView: View {
                     )
                 }
                 .onChange(of: viewport) { oldViewport, newViewport in
+                    #if os(macOS)
+                    if newViewport.height != oldViewport.height {
+                        cancelMacShrinkReveal()
+                    }
+                    #endif
                     let isWide = browsing.renaming.map { (naturalRowWidths[$0] ?? 0) > newViewport.width } ?? false
                     performReveal(
                         renamingReveal.viewportChanged(
@@ -262,13 +262,38 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                    #if os(macOS)
+                    if oldViewport.height > 0,
+                       newViewport.height < oldViewport.height,
+                       let id = browsing.renaming
+                    {
+                        scheduleMacShrinkReveal(for: id, shrunkHeight: newViewport.height, with: scroller)
+                    }
+                    #endif
                 }
+                #if os(macOS)
+                .onChange(of: macClipShrinkCount) {
+                    guard let id = browsing.renaming,
+                          macClipShrinkHeight > 0,
+                          viewport.height > 0
+                    else { return }
+                    let height = min(viewport.height, macClipShrinkHeight)
+                    performReveal(.reveal(id, height: height), with: scroller)
+                    scheduleMacShrinkReveal(for: id, shrunkHeight: height, with: scroller)
+                }
+                .onChange(of: insertion) { oldInsertion, newInsertion in
+                    guard let settled = oldInsertion,
+                          newInsertion == nil,
+                          browsing.renaming == settled.id,
+                          viewport.height > 0
+                    else { return }
+                    performReveal(.reveal(settled.id, height: viewport.height), with: scroller)
+                }
+                #endif
                 #if os(iOS)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
                     syncScrollInsetHeight(with: scroller)
                 }
-                #endif
-                #if os(iOS) || os(macOS)
                 .onChange(of: scrollInsetHeight) { _, newHeight in
                     performReveal(
                         renamingReveal.scrollHeightChanged(
@@ -278,16 +303,6 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
-                }
-                #endif
-                #if os(macOS)
-                .onChange(of: macScrollContentHeight) { oldHeight, newHeight in
-                    if oldHeight > 0, newHeight < oldHeight, let id = browsing.renaming {
-                        let height = currentScrollVisibleHeight ?? viewport.height
-                        if height > 0 {
-                            performReveal(.reveal(id, height: height), with: scroller)
-                        }
-                    }
                 }
                 #endif
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
@@ -301,24 +316,12 @@ struct ListsBrowsingView: View {
     }
 
     private var currentScrollVisibleHeight: CGFloat? {
-        #if os(iOS) || os(macOS)
+        #if os(iOS)
         scrollViewport.visibleHeight
         #else
         nil
         #endif
     }
-
-    #if os(macOS)
-    private func syncMacScrollBaseline(for renamingID: ViewID?) {
-        guard renamingID != nil else { return }
-        if let docHeight = scrollViewport.documentHeight, docHeight > 0 {
-            macScrollContentHeight = docHeight
-        }
-        if let visHeight = scrollViewport.visibleHeight, visHeight > 0 {
-            scrollInsetHeight = visHeight
-        }
-    }
-    #endif
 
     #if os(iOS)
     private func syncScrollInsetHeight(with scroller: ScrollViewProxy) {
@@ -350,12 +353,6 @@ struct ListsBrowsingView: View {
         scrollToRenaming(id, isWide: isWide, with: scroller)
     }
 
-    private func usesNaturalInsertionTarget(for id: ViewID) -> Bool {
-        drag == nil && settling == nil
-            && (insertion?.id == id || mountedItems.pendingInsertion?.id == id)
-            && (browsing.items.count <= Self.eagerStackLimit || geometry.frames[id] != nil)
-    }
-
     private func scrollToTarget(
         _ id: ViewID,
         useNaturalTarget: Bool,
@@ -370,7 +367,9 @@ struct ListsBrowsingView: View {
     }
 
     private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
-        let useNaturalTarget = usesNaturalInsertionTarget(for: id)
+        let useNaturalTarget = drag == nil && settling == nil
+            && (insertion?.id == id || mountedItems.pendingInsertion?.id == id)
+            && (browsing.items.count <= Self.eagerStackLimit || geometry.frames[id] != nil)
         let anchor: UnitPoint = isWide ? .trailing : .leading
         #if os(iOS)
         withAnimation(reduceMotion ? nil : .move) {
@@ -378,41 +377,32 @@ struct ListsBrowsingView: View {
         }
         #else
         scrollToTarget(id, useNaturalTarget: useNaturalTarget, anchor: anchor, with: scroller)
-        #if os(macOS)
-        scheduleMacPostLayoutReveal(id: id, with: scroller)
-        #endif
         #endif
     }
 
     #if os(macOS)
-    /// Re-verifies reveal once AppKit commits a shrunk `NSScrollView` clip/document layout (for example when a
-    /// shallow tree clamped by `.frame(minHeight: viewport.height)` transitions from non-scrollable to scrollable).
-    private func scheduleMacPostLayoutReveal(id: ViewID, with scroller: ScrollViewProxy) {
-        macRevealTask?.cancel()
-        macRevealTask = Task { @MainActor in
+    private func cancelMacShrinkReveal() {
+        macShrinkRevealTask?.cancel()
+        macShrinkRevealTask = nil
+        macClipShrinkHeight = 0
+    }
+
+    /// Re-verifies reveal on the next main-actor turn after `NSHostingView` commits a shrunk `viewport.height`
+    /// to `NSScrollView`.
+    private func scheduleMacShrinkReveal(
+        for id: ViewID,
+        shrunkHeight: CGFloat,
+        with scroller: ScrollViewProxy
+    ) {
+        macShrinkRevealTask?.cancel()
+        macShrinkRevealTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, browsing.renaming == id else { return }
-            let height = currentScrollVisibleHeight ?? viewport.height
-            guard height > 0 else { return }
-            let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
-            if !isWide, let frame = geometry.frames[id] {
-                if let visible = scrollViewport.visibleRect {
-                    let leadingInSight = layoutDirection == .rightToLeft
-                        ? frame.maxX <= visible.maxX
-                        : frame.minX >= visible.minX
-                    if frame.minY >= visible.minY && frame.maxY <= visible.maxY && leadingInSight {
-                        return
-                    }
-                } else if geometry.shows(frame, in: height, layoutDirection: layoutDirection) {
-                    return
-                }
-            }
-            scrollToTarget(
-                id,
-                useNaturalTarget: usesNaturalInsertionTarget(for: id),
-                anchor: isWide ? .trailing : .leading,
-                with: scroller
-            )
+            guard !Task.isCancelled,
+                  browsing.renaming == id,
+                  viewport.height > 0,
+                  viewport.height <= shrunkHeight
+            else { return }
+            performReveal(.reveal(id, height: viewport.height), with: scroller)
         }
     }
     #endif
@@ -649,16 +639,11 @@ struct ListsBrowsingView: View {
                 geometry.contentTop = 0
             }
             geometry.contentWidth = scroll.size.width
-            #if os(iOS) || os(macOS)
-            if renamingReveal.pendingInsetRevealID != nil || browsing.renaming != nil,
+            #if os(iOS)
+            if renamingReveal.pendingInsetRevealID != nil,
                let height = scrollViewport.visibleHeight, height > 0, height != scrollInsetHeight
             {
                 scrollInsetHeight = height
-            }
-            #endif
-            #if os(macOS)
-            if browsing.renaming != nil, scroll.size.height > 0, scroll.size.height != macScrollContentHeight {
-                macScrollContentHeight = scroll.size.height
             }
             #endif
         }
@@ -689,10 +674,17 @@ struct ListsBrowsingView: View {
                 }
             }
         }
-        #if os(iOS) || os(macOS)
-        .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
+        #if os(macOS)
+        .background {
+            MacScrollClipHeightObserver { newHeight in
+                guard browsing.renaming != nil else { return }
+                macClipShrinkHeight = newHeight
+                macClipShrinkCount += 1
+            }
+        }
         #endif
         #if os(iOS)
+        .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
@@ -3142,52 +3134,82 @@ private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
     }
 }
 #elseif os(macOS)
-/// Weak reference to `ListsBrowsingView`'s enclosing `NSScrollView`, exposing its live clip-view visible height and
-/// document height without retaining the view hierarchy.
-@MainActor
-private final class BrowsingScrollViewport {
-    weak var scrollView: NSScrollView?
+/// Observes `NSView.frameDidChangeNotification` on `ListsBrowsingView`'s enclosing `NSScrollView.contentView` so macOS
+/// can re-verify renaming-row reveal once AppKit finishes shrinking the clip view (for example when a shallow tree
+/// clamped by `.frame(minHeight: viewport.height)` becomes scrollable only after resize). Never fires on steady-state
+/// scroll or viewport growth.
+private struct MacScrollClipHeightObserver: NSViewRepresentable {
+    let onShrink: @MainActor (CGFloat) -> Void
 
-    var visibleHeight: CGFloat? {
-        guard let scrollView else { return nil }
-        let height = scrollView.contentView.bounds.height
-        return height > 0 ? height : nil
-    }
-
-    var documentHeight: CGFloat? {
-        guard let height = scrollView?.documentView?.frame.height, height > 0 else { return nil }
-        return height
-    }
-
-    var visibleRect: CGRect? {
-        guard let scrollView, scrollView.documentView?.isFlipped == true else { return nil }
-        return scrollView.documentVisibleRect
-    }
-}
-
-/// Attaches `BrowsingScrollViewport` to the tree's enclosing `NSScrollView` once mounted in a window.
-private struct BrowsingScrollViewportAnchor: NSViewRepresentable {
-    let viewport: BrowsingScrollViewport
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
-        view.viewport = viewport
+        view.coordinator = context.coordinator
         return view
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
-        nsView.viewport = viewport
+        context.coordinator.onShrink = onShrink
         if nsView.window != nil {
-            viewport.scrollView = nsView.enclosingScrollView
+            context.coordinator.attach(to: nsView.enclosingScrollView)
         }
     }
 
+    static func dismantleNSView(_ nsView: AnchorView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
     final class AnchorView: NSView {
-        var viewport: BrowsingScrollViewport?
+        weak var coordinator: Coordinator?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            viewport?.scrollView = window != nil ? enclosingScrollView : nil
+            if window != nil {
+                coordinator?.attach(to: enclosingScrollView)
+            } else {
+                coordinator?.detach()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onShrink: (@MainActor (CGFloat) -> Void)?
+        private weak var contentView: NSView?
+        private var lastHeight: CGFloat = 0
+
+        func attach(to scrollView: NSScrollView?) {
+            let clipView = scrollView?.contentView
+            guard contentView !== clipView else { return }
+            detach()
+            guard let clipView else { return }
+            clipView.postsFrameChangedNotifications = true
+            contentView = clipView
+            lastHeight = clipView.bounds.height
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleFrameChange),
+                name: NSView.frameDidChangeNotification,
+                object: clipView
+            )
+        }
+
+        func detach() {
+            NotificationCenter.default.removeObserver(self)
+            contentView = nil
+            lastHeight = 0
+        }
+
+        @objc private func handleFrameChange(_ notification: Notification) {
+            guard let clipView = contentView else { return }
+            let height = clipView.bounds.height
+            guard height > 0 else { return }
+            let shrank = lastHeight > 0 && height < lastHeight
+            lastHeight = height
+            if shrank {
+                onShrink?(height)
+            }
         }
     }
 }
