@@ -1045,28 +1045,18 @@ private func inkedPixels(
     )
     #expect(reducedOvershoot == .init(height: 144, rowOffsetsY: [0, 48, 96]))
 
-    // 8. Follower row selection and upward collapse cushion: only rows strictly below `.curtain`, active only for
-    //    `progress < 0` under normal motion.
-    let flatEntries: [ListsBrowsingDrag.Drawn<TaskViewList.Model.Browsing.Item>] = initialItems.map { .row($0) }
-    #expect(ListsDisclosureCurtain.followerRowIDs(in: flatEntries).isEmpty)
-    #expect(ListsDisclosureCurtain.followerRowIDs(in: collapsedEntries) == Set([archive, q4, spare]))
-    #expect(ListsDisclosureCurtain.followerRowIDs(in: expandedEntries) == Set([archive, q4, spare]))
-
-    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0, reboundSpan: 100, reduceMotion: false) == 0)
-    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 0.5, reboundSpan: 100, reduceMotion: false) == 0)
-    #expect(ListsDisclosureCurtain.followerOffsetY(progress: 1.05, reboundSpan: 100, reduceMotion: false) == 0)
-    #expect(
-        abs(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: false) + 4.6)
-            < 0.001
-    )
-    #expect(ListsDisclosureCurtain.followerOffsetY(progress: -0.046, reboundSpan: 100, reduceMotion: true) == 0)
-
-    // 9. Animation and fallback settle selection: westron's `.fold` spring under normal motion, instant height + `.fade`
-    //    opacity under Reduce Motion, and fallback delay long enough not to preempt `.removed` overshoot settle.
-    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: true) == nil)
-    #expect(ListsDisclosureCurtain.chevronAnimation(reduceMotion: false) == .fold)
-    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: true) == .fade)
-    #expect(ListsDisclosureCurtain.curtainAnimation(reduceMotion: false) == .fold)
+    // 8. Animation and fallback settle selection: bouncy `.unfold` (`motion.unfold`) on expand, non-spring 200 ms
+    //    `.fold` (`motion.fold`) on collapse, instant chevron + `.fade` under Reduce Motion, and fallback delay long
+    //    enough not to preempt `.removed` overshoot settle.
+    #expect(Animation.unfold != Animation.fold)
+    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: true) == nil)
+    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: true) == nil)
+    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: true, reduceMotion: false) == .unfold)
+    #expect(ListsDisclosureCurtain.chevronAnimation(isExpanding: false, reduceMotion: false) == .fold)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: true) == .fade)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: true) == .fade)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: true, reduceMotion: false) == .unfold)
+    #expect(ListsDisclosureCurtain.curtainAnimation(isExpanding: false, reduceMotion: false) == .fold)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: false) - 0.85) < 0.001)
     #expect(abs(ListsDisclosureCurtain.fallbackSettleDuration(reduceMotion: true) - 0.2) < 0.001)
 }
@@ -1319,7 +1309,6 @@ private func inkedPixels(
         return nil
     }
     #expect(curtainLevels == [5, 5, 5, 6, 6])
-    #expect(ListsDisclosureCurtain.followerRowIDs(in: drawn) == Set([rori, habana, wow, area]))
 
     let rowHeight: CGFloat = 48
     let rowHeights = Array(repeating: rowHeight, count: curtainItems.count)
