@@ -122,6 +122,7 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
     }
 
     func close() {
+        window.makeFirstResponder(nil)
         window.close()
     }
 
@@ -151,8 +152,8 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
 /// steady-state vertical, horizontal, 2D diagonal, and edit-mode horizontal scrolling must trigger zero
 /// `ListsBrowsingView.body` evaluations, zero row body evaluations, zero `gripFrameWrites`, and zero
 /// `NaturalMinWidth` measurements, while keeping pinned edit-mode grip hit-testing accurate after scrolling sideways.
-@MainActor
-@Test func listsBrowsingViewSteadyStateScrollingCausesZeroBodyRowAndGripChurn() throws {
+extension TypingInAWindow {
+    @Test func listsBrowsingViewSteadyStateScrollingCausesZeroBodyRowAndGripChurn() throws {
     let (store, deepestID, _, areaID) = try makeDeepScrollStore()
     let module = try TaskViewList(
         store: store, route: .init(list: nil), width: .narrow, day: perfDay, capabilities: perfPhone
@@ -336,6 +337,7 @@ private let perfPhone = WindowCapabilities(opensWindowsBeside: false, hasEditMod
     #expect(harness.probe.rowBodyEvaluations == 0, "post-insertion scroll evaluated row bodies")
     #expect(harness.probe.gripFrameWrites == 0, "post-insertion scroll wrote grip frames")
     #expect(harness.probe.naturalMinWidthMeasurements == 0, "post-insertion scroll re-measured NaturalMinWidth")
+    }
 }
 
 private final class FrameRecorder: @unchecked Sendable {
@@ -370,7 +372,10 @@ private func hostForLayout<Content: View>(_ view: Content) {
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: view)
     window.orderFront(nil)
-    defer { window.close() }
+    defer {
+        window.makeFirstResponder(nil)
+        window.close()
+    }
     for _ in 0..<3 {
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))

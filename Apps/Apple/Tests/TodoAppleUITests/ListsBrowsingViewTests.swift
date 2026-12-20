@@ -108,7 +108,7 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
 /// light and dark (westron's `patterns/empty-state.md`): the tile, the words and the button stand in the middle of the
 /// screen, on the canvas, where no tree row is. Its button sends the model's action, which makes a list and opens its
 /// name field, and the screen moves to the tree with the field in its scroll view.
-@MainActor
+extension TypingInAWindow {
 @Test func listsScreenDrawsTheEmptyStateAndItsNewListButtonMakesAList() throws {
     let store = try makeBrowsingStore()
     for id in [
@@ -146,6 +146,7 @@ private let browsingPhone = WindowCapabilities(opensWindowsBeside: false, hasEdi
         harness.pump()
     }
     #expect(harness.enclosingScrollView() != nil, "the tree mounted its scroll view")
+}
 }
 
 /// The empty state stands without a scroll view where the screen has room for it, and scrolls where it is taller than
@@ -455,7 +456,7 @@ private func inkedPixels(
 /// Choosing `New list` while browsing a tree taller than the viewport opens the new list's westron name field at the end
 /// of the tree and scrolls it into view rather than leaving the scroll view at `y = 0`; `New area` from edit mode's "+"
 /// does the same with the new area's field.
-@MainActor
+extension TypingInAWindow {
 @Test func listsScreenScrollsToNewListFieldWhenTransitioningFromBrowsing() throws {
     let store = try makeBrowsingStore()
     for index in 1...25 {
@@ -705,6 +706,7 @@ private func inkedPixels(
         fieldFrame.minY >= -1 && fieldFrame.maxY <= 350 + 1,
         "revealed tall-tree field \(fieldFrame) is outside the 350 pt shrunk viewport"
     )
+}
 }
 
 /// `ListsRenamingReveal` defers keyboard-shrink reveals while `UIScrollView`'s inset-adjusted visible height still
@@ -1493,7 +1495,7 @@ private func inkedPixels(
 /// same `browsing.items` update) or starting inline rename on a descendant while an expand curtain is in flight must
 /// NOT trap the live rename field inside `SubtreeCurtain`, so `ScrollViewProxy.scrollTo(.row(id))` targets it from
 /// frame 1 and the focused `TextField` is never torn down when a curtain settles (#289).
-@MainActor
+extension TypingInAWindow {
 @Test func listsDisclosureCurtainNeverWrapsActiveRenameFieldOnCollapsedNewListOrMidFlightRename() throws {
     let store = try makeBrowsingStore()
     for index in 1...15 {
@@ -1597,6 +1599,7 @@ private func inkedPixels(
         "new child NSTextField was torn down and recreated mid-typing"
     )
     #expect(geometry.frames[createdID] != nil, "new child field reported its frame at top-level identity")
+}
 }
 
 /// `.listRowNavigation()` is scoped to list rows (resolving resting list titles to `body.medium` and selected list
@@ -1704,7 +1707,7 @@ private func inkedPixels(
 /// Framed `WestronUI` `TextField` sets `typography.body.regular`'s font internally (overriding an outer
 /// `.textRole(.body.medium)`), while `.fontWeight(.medium)` on `ListsListNameRow` composes into the resolved font so
 /// the renaming field draws Medium glyphs matching resting `.listRowNavigation()` list titles (#289).
-@MainActor
+extension TypingInAWindow {
 @Test func listsListNameRowAppliesMediumWeightOverFramedTextField() throws {
     func measureField(in view: some View) throws -> (ink: Int, fontWeight: Int) {
         let width: CGFloat = 340
@@ -1791,6 +1794,7 @@ private func inkedPixels(
         nameRow.fontWeight == medium.fontWeight,
         "ListsListNameRow font weight (\(nameRow.fontWeight)) did not match Medium (\(medium.fontWeight))"
     )
+}
 }
 
 /// `ListsInsertedRow` detects newly created `.listField` and `.areaField` rows absent from prior mounted items,
@@ -1940,7 +1944,7 @@ private func inkedPixels(
 /// unbroken identity across animation settle), jumps Frame 0 directly to full height under Reduce Motion, leaves
 /// existing-row renames unaffected, and reveals a newly inserted lower row cleanly when the viewport shrinks for a
 /// keyboard without under-scrolling.
-@MainActor
+extension TypingInAWindow {
 @Test func listsBrowsingViewAnimatesNewListAndAreaInsertionWithReduceMotionAndFullHeightKeyboardReveal() throws {
     // Part A: Frame 0 unfold, unbroken field identity across settle, Reduce Motion, existing rename, and New area.
     let store = try makeBrowsingStore()
@@ -2091,6 +2095,7 @@ private func inkedPixels(
             && lowerRowFrame.maxY - lowerScroll.documentVisibleRect.minY <= 350 + 1,
         "lower-row natural frame \(lowerRowFrame) was under-scrolled at y = \(lowerScroll.documentVisibleRect.minY) in the 350 pt shrunk viewport"
     )
+}
 }
 
 /// In edit mode on a wide tree (`contentWidth > viewport.width`), an area row pins its trailing grip inside the visible
@@ -2261,6 +2266,7 @@ private func inkedPixels(
     }
 
     func close() {
+        window.makeFirstResponder(nil)
         window.close()
     }
 
