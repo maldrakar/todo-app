@@ -2095,7 +2095,12 @@ private func inkedPixels(in image: CGImage, rows: Range<Int>) -> Int {
         lowerFieldFrame.minY >= -1 && lowerFieldFrame.maxY <= 350 + 1,
         "lower-row inserted field \(lowerFieldFrame) was under-scrolled outside the 350 pt shrunk viewport"
     )
-    #expect(lowerGeometry.frames[insertedBottomID] != nil)
+    let lowerRowFrame = try #require(lowerGeometry.frames[insertedBottomID], "bottom inserted row reported no frame")
+    #expect(
+        lowerRowFrame.minY - lowerScroll.documentVisibleRect.minY >= -1
+            && lowerRowFrame.maxY - lowerScroll.documentVisibleRect.minY <= 350 + 1,
+        "lower-row natural frame \(lowerRowFrame) was under-scrolled at y = \(lowerScroll.documentVisibleRect.minY) in the 350 pt shrunk viewport"
+    )
 }
 
 @MainActor @Observable private final class ListsScreenScrollHarness {

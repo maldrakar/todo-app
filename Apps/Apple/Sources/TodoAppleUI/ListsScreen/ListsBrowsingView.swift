@@ -5,6 +5,8 @@ import TodoCore
 import WestronUI
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Opt-in layout and body-evaluation counter attached via environment in scroll performance tests (`nil` in production
@@ -76,9 +78,13 @@ struct ListsBrowsingView: View {
     /// updates so `ScrollViewProxy.scrollTo` waits until the scroll view's insets reflect a rising software keyboard
     /// and animates smoothly instead of snapping in a single frame (#287).
     @State private var renamingReveal = ListsRenamingReveal()
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     @State private var scrollViewport = BrowsingScrollViewport()
     @State private var scrollInsetHeight: CGFloat = 0
+    #endif
+    #if os(macOS)
+    @State private var macScrollContentHeight: CGFloat = 0
+    @State private var macRevealTask: Task<Void, Never>?
     #endif
 
     /// The drag in progress, from the lift to the release, and nil while no row is lifted.
@@ -152,6 +158,10 @@ struct ListsBrowsingView: View {
                 curtainCleanupTask = nil
                 insertionCleanupTask?.cancel()
                 insertionCleanupTask = nil
+                #if os(macOS)
+                macRevealTask?.cancel()
+                macRevealTask = nil
+                #endif
             }
             .background(.background.canvas)
             .foregroundStyle(.text.primary)
@@ -213,6 +223,9 @@ struct ListsBrowsingView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onAppear {
+                    #if os(macOS)
+                    syncMacScrollBaseline(for: browsing.renaming)
+                    #endif
                     performReveal(
                         renamingReveal.renamingChanged(
                             to: browsing.renaming,
@@ -223,6 +236,11 @@ struct ListsBrowsingView: View {
                     )
                 }
                 .onChange(of: browsing.renaming) { _, id in
+                    #if os(macOS)
+                    macRevealTask?.cancel()
+                    macRevealTask = nil
+                    syncMacScrollBaseline(for: id)
+                    #endif
                     performReveal(
                         renamingReveal.renamingChanged(
                             to: id,
@@ -249,6 +267,8 @@ struct ListsBrowsingView: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
                     syncScrollInsetHeight(with: scroller)
                 }
+                #endif
+                #if os(iOS) || os(macOS)
                 .onChange(of: scrollInsetHeight) { _, newHeight in
                     performReveal(
                         renamingReveal.scrollHeightChanged(
@@ -258,6 +278,16 @@ struct ListsBrowsingView: View {
                         ),
                         with: scroller
                     )
+                }
+                #endif
+                #if os(macOS)
+                .onChange(of: macScrollContentHeight) { oldHeight, newHeight in
+                    if oldHeight > 0, newHeight < oldHeight, let id = browsing.renaming {
+                        let height = currentScrollVisibleHeight ?? viewport.height
+                        if height > 0 {
+                            performReveal(.reveal(id, height: height), with: scroller)
+                        }
+                    }
                 }
                 #endif
                 .onChange(of: browsing.renaming.flatMap { naturalRowWidths[$0] }) {
@@ -271,12 +301,24 @@ struct ListsBrowsingView: View {
     }
 
     private var currentScrollVisibleHeight: CGFloat? {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         scrollViewport.visibleHeight
         #else
         nil
         #endif
     }
+
+    #if os(macOS)
+    private func syncMacScrollBaseline(for renamingID: ViewID?) {
+        guard renamingID != nil else { return }
+        if let docHeight = scrollViewport.documentHeight, docHeight > 0 {
+            macScrollContentHeight = docHeight
+        }
+        if let visHeight = scrollViewport.visibleHeight, visHeight > 0 {
+            scrollInsetHeight = visHeight
+        }
+    }
+    #endif
 
     #if os(iOS)
     private func syncScrollInsetHeight(with scroller: ScrollViewProxy) {
@@ -308,26 +350,72 @@ struct ListsBrowsingView: View {
         scrollToRenaming(id, isWide: isWide, with: scroller)
     }
 
-    private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
-        let useNaturalTarget = (insertion?.id == id || mountedItems.pendingInsertion?.id == id)
+    private func usesNaturalInsertionTarget(for id: ViewID) -> Bool {
+        drag == nil && settling == nil
+            && (insertion?.id == id || mountedItems.pendingInsertion?.id == id)
             && (browsing.items.count <= Self.eagerStackLimit || geometry.frames[id] != nil)
-        let anchor: UnitPoint = isWide ? .trailing : .leading
-        #if os(iOS)
-        withAnimation(reduceMotion ? nil : .move) {
-            if useNaturalTarget {
-                scroller.scrollTo(ListsInsertedRow.ScrollTarget(id: id), anchor: anchor)
-            } else {
-                scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: anchor)
-            }
-        }
-        #else
+    }
+
+    private func scrollToTarget(
+        _ id: ViewID,
+        useNaturalTarget: Bool,
+        anchor: UnitPoint,
+        with scroller: ScrollViewProxy
+    ) {
         if useNaturalTarget {
             scroller.scrollTo(ListsInsertedRow.ScrollTarget(id: id), anchor: anchor)
         } else {
             scroller.scrollTo(ListsBrowsingDrag.DrawnID.row(id), anchor: anchor)
         }
+    }
+
+    private func scrollToRenaming(_ id: ViewID, isWide: Bool, with scroller: ScrollViewProxy) {
+        let useNaturalTarget = usesNaturalInsertionTarget(for: id)
+        let anchor: UnitPoint = isWide ? .trailing : .leading
+        #if os(iOS)
+        withAnimation(reduceMotion ? nil : .move) {
+            scrollToTarget(id, useNaturalTarget: useNaturalTarget, anchor: anchor, with: scroller)
+        }
+        #else
+        scrollToTarget(id, useNaturalTarget: useNaturalTarget, anchor: anchor, with: scroller)
+        #if os(macOS)
+        scheduleMacPostLayoutReveal(id: id, with: scroller)
+        #endif
         #endif
     }
+
+    #if os(macOS)
+    /// Re-verifies reveal once AppKit commits a shrunk `NSScrollView` clip/document layout (for example when a
+    /// shallow tree clamped by `.frame(minHeight: viewport.height)` transitions from non-scrollable to scrollable).
+    private func scheduleMacPostLayoutReveal(id: ViewID, with scroller: ScrollViewProxy) {
+        macRevealTask?.cancel()
+        macRevealTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, browsing.renaming == id else { return }
+            let height = currentScrollVisibleHeight ?? viewport.height
+            guard height > 0 else { return }
+            let isWide = (naturalRowWidths[id] ?? 0) > viewport.width
+            if !isWide, let frame = geometry.frames[id] {
+                if let visible = scrollViewport.visibleRect {
+                    let leadingInSight = layoutDirection == .rightToLeft
+                        ? frame.maxX <= visible.maxX
+                        : frame.minX >= visible.minX
+                    if frame.minY >= visible.minY && frame.maxY <= visible.maxY && leadingInSight {
+                        return
+                    }
+                } else if geometry.shows(frame, in: height, layoutDirection: layoutDirection) {
+                    return
+                }
+            }
+            scrollToTarget(
+                id,
+                useNaturalTarget: usesNaturalInsertionTarget(for: id),
+                anchor: isWide ? .trailing : .leading,
+                with: scroller
+            )
+        }
+    }
+    #endif
 
     /// The tree's own coordinate space, in which the rows report their frames and the drag's finger is read.
     private nonisolated static let treeSpace = "ListsBrowsingView.tree"
@@ -437,11 +525,14 @@ struct ListsBrowsingView: View {
                     isOutgoing: false,
                     isInsertedField: isInsertedRow
                 )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if let rowInsertion, height > 0 {
+                        updateInsertionNaturalHeight(height, for: rowInsertion)
+                    }
+                }
                 .modifier(
                     InsertedRowRevealModifier(
-                        rowID: item.id,
                         progress: rowInsertion.map(effectiveInsertionProgress(for:)) ?? 1,
-                        targetNaturalHeight: rowInsertion.map(effectiveInsertionNaturalHeight(for:)) ?? 0,
                         isActive: isInsertedRow,
                         generation: rowInsertion?.generation ?? 0,
                         reduceMotion: reduceMotion,
@@ -449,14 +540,18 @@ struct ListsBrowsingView: View {
                             if let rowInsertion {
                                 animateInsertion(rowInsertion)
                             }
-                        },
-                        onNaturalHeightChange: { height in
-                            if let rowInsertion {
-                                updateInsertionNaturalHeight(height, for: rowInsertion)
-                            }
                         }
                     )
                 )
+                .background(alignment: .topLeading) {
+                    if let rowInsertion {
+                        Color.clear
+                            .frame(height: effectiveInsertionNaturalHeight(for: rowInsertion))
+                            .id(ListsInsertedRow.ScrollTarget(id: item.id))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .opacity(settling?.id == item.id ? 0 : 1)
                 .modifier(
                     SubtreeFollowerModifier(
@@ -554,11 +649,16 @@ struct ListsBrowsingView: View {
                 geometry.contentTop = 0
             }
             geometry.contentWidth = scroll.size.width
-            #if os(iOS)
-            if renamingReveal.pendingInsetRevealID != nil,
+            #if os(iOS) || os(macOS)
+            if renamingReveal.pendingInsetRevealID != nil || browsing.renaming != nil,
                let height = scrollViewport.visibleHeight, height > 0, height != scrollInsetHeight
             {
                 scrollInsetHeight = height
+            }
+            #endif
+            #if os(macOS)
+            if browsing.renaming != nil, scroll.size.height > 0, scroll.size.height != macScrollContentHeight {
+                macScrollContentHeight = scroll.size.height
             }
             #endif
         }
@@ -589,8 +689,10 @@ struct ListsBrowsingView: View {
                 }
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         .background { BrowsingScrollViewportAnchor(viewport: scrollViewport) }
+        #endif
+        #if os(iOS)
         .background { BrowsingHorizontalSwipeGuard(isEnabled: !browsing.dragsRows && drag == nil) }
         // The drag is UIKit's long press on a row body or an immediate pan from a row's grip, enabled in
         // edit mode while no name field is open, where no row has a menu.
@@ -2764,14 +2866,11 @@ struct ListsInsertedRow: Equatable {
 /// while preserving unbroken view identity for its `TextField` and reporting its full natural frame from Frame 0.
 /// Inactive rows pass sizing, placement, and opacity straight through with zero vertical clipping.
 private struct InsertedRowRevealModifier: ViewModifier, Animatable {
-    let rowID: ViewID
     nonisolated var progress: CGFloat
-    let targetNaturalHeight: CGFloat
     let isActive: Bool
     let generation: UInt64
     let reduceMotion: Bool
     let onReadyToAnimate: (UInt64) -> Void
-    let onNaturalHeightChange: (CGFloat) -> Void
 
     nonisolated var animatableData: CGFloat {
         get { progress }
@@ -2785,11 +2884,6 @@ private struct InsertedRowRevealModifier: ViewModifier, Animatable {
             reduceMotion: reduceMotion
         ) {
             content
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if isActive, height > 0 {
-                        onNaturalHeightChange(height)
-                    }
-                }
         }
         .clipShape(
             InsertedRowClipShape(
@@ -2797,15 +2891,6 @@ private struct InsertedRowRevealModifier: ViewModifier, Animatable {
                 bleed: .space800
             )
         )
-        .background(alignment: .topLeading) {
-            if isActive {
-                Color.clear
-                    .frame(height: targetNaturalHeight)
-                    .id(ListsInsertedRow.ScrollTarget(id: rowID))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .opacity(isActive ? ListsInsertedRow.opacity(progress: progress) : 1)
         .onAppear {
             if isActive {
@@ -3052,6 +3137,56 @@ private struct BrowsingScrollViewportAnchor: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            viewport?.scrollView = window != nil ? enclosingScrollView : nil
+        }
+    }
+}
+#elseif os(macOS)
+/// Weak reference to `ListsBrowsingView`'s enclosing `NSScrollView`, exposing its live clip-view visible height and
+/// document height without retaining the view hierarchy.
+@MainActor
+private final class BrowsingScrollViewport {
+    weak var scrollView: NSScrollView?
+
+    var visibleHeight: CGFloat? {
+        guard let scrollView else { return nil }
+        let height = scrollView.contentView.bounds.height
+        return height > 0 ? height : nil
+    }
+
+    var documentHeight: CGFloat? {
+        guard let height = scrollView?.documentView?.frame.height, height > 0 else { return nil }
+        return height
+    }
+
+    var visibleRect: CGRect? {
+        guard let scrollView, scrollView.documentView?.isFlipped == true else { return nil }
+        return scrollView.documentVisibleRect
+    }
+}
+
+/// Attaches `BrowsingScrollViewport` to the tree's enclosing `NSScrollView` once mounted in a window.
+private struct BrowsingScrollViewportAnchor: NSViewRepresentable {
+    let viewport: BrowsingScrollViewport
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.viewport = viewport
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.viewport = viewport
+        if nsView.window != nil {
+            viewport.scrollView = nsView.enclosingScrollView
+        }
+    }
+
+    final class AnchorView: NSView {
+        var viewport: BrowsingScrollViewport?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
             viewport?.scrollView = window != nil ? enclosingScrollView : nil
         }
     }
